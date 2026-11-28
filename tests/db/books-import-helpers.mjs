@@ -63,7 +63,7 @@ export const SAMPLE = frozen({
     ledger('Shiv Lifts', 'vendor', -8000),
     ledger('Om Electricals', 'vendor'),
     ledger('Lift', 'fixed_asset', 300000,
-      { asset_type: 'Plant & machinery (pump, generator, lift)', put_to_use: '2020-04-01', acc_dep: 100000 }),
+      { asset_type: 'Plant & Machinery', put_to_use: '2020-04-01', acc_dep: 100000 }),
     ledger('Accumulated Depreciation', 'acc_dep', -100000),
   ], 2),
   lines: numbered([

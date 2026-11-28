@@ -20295,12 +20295,11 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
             LIMIT 1
         ) led ON true
         LEFT JOIN ven ON r.head = 'vendor' AND ven.norm = r.norm
-        -- a fixed asset: the asset-type ledger of that name ('Plant & machinery (pump, generator, lift)' names 'Plant & Machinery')
+        -- a fixed asset: the asset-type ledger of that name (the template lists asset_ledgers() names)
         LEFT JOIN LATERAL (
             SELECT a.code FROM acc a
             WHERE r.head = 'fixed_asset' AND a.is_active AND a.gkey = 'fixed_assets' AND a.code <> '1590'
-              AND a.norm IN (import_norm(r.asset_type), import_norm(regexp_replace(r.asset_type, '\s*\([^()]*\)\s*$', '')))
-              AND a.norm <> ''
+              AND a.norm = import_norm(r.asset_type) AND a.norm <> ''
             ORDER BY a.code
             LIMIT 1
         ) ast ON true
