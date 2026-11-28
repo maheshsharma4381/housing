@@ -1,5 +1,5 @@
 -- ============================================================================
--- SAHVAAS: ALL MIGRATIONS CONSOLIDATED (001 + 002 + 003 + 004 + 005 + 006 + 007 + 008 + 009 + 010 + 011 + 012 + 013 + 014 + 015 + 016 + 017 + 018 + 019 + 020 + 021 + 022 + 023 + 024 + 025 + 026 + 027 + 028 + 029 + 030 + 031 + 032 + 033 + 034 + 035 + 036 + 037 + 038 + 039 + 040 + 041 + 042 + 043 + 044 + 045)
+-- SAHVAAS: ALL MIGRATIONS CONSOLIDATED (001 + 002 + 003 + 004 + 005 + 006 + 007 + 008 + 009 + 010 + 011 + 012 + 013 + 014 + 015 + 016 + 017 + 018 + 019 + 020 + 021 + 022 + 023 + 024 + 025 + 026 + 027 + 028 + 029 + 030 + 031 + 032 + 033 + 034 + 035 + 036 + 037 + 038 + 039 + 040 + 041 + 042 + 043 + 044 + 045 + 046)
 -- Generated from the individual files - edit those, then regenerate this file.
 -- Run once on a FRESH Supabase project (SQL Editor).
 -- ============================================================================
@@ -20070,3 +20070,598 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 GRANT EXECUTE ON FUNCTION public.committee_history(UUID) TO authenticated;
+
+
+-- ============================================================================
+-- 046 BOOKS IMPORT: a society's year so far, voucher by voucher, from Excel
+--   The CA or the society's Accountant uploads the Sahvaas import template
+--   (Ledgers with their 31 March openings, every voucher up to the cut-off date
+--   D, and the old trial balance on D). The rows wait in a draft; Sahvaas names
+--   what each ledger row becomes and lists every problem by sheet and row.
+--   Amounts: debit positive, credit negative.
+--   1. Draft tables (written only through the functions below)
+--   2. Helpers: names, flats, heads
+--   3. Name resolution: what each Ledgers row becomes
+--   4. Problems
+--   5. Template data, upload and mapping
+--   6. Read: books_import()
+-- ============================================================================
+
+-- ============================================================================
+-- 1. DRAFT TABLES
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS book_imports (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id UUID NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+    status VARCHAR(16) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted', 'approved', 'undone')),
+    as_of DATE NOT NULL,
+    fy_start DATE NOT NULL,
+    file_name TEXT,
+    ledger_map JSONB NOT NULL DEFAULT '{}'::jsonb, -- the CA's choices: normalised ledger name -> ledger code
+    prepared_by UUID REFERENCES profiles(id),
+    submitted_by UUID REFERENCES profiles(id),
+    submitted_at TIMESTAMPTZ,
+    decided_by UUID REFERENCES profiles(id),
+    decided_at TIMESTAMPTZ,
+    decision_note TEXT,
+    undone_by UUID REFERENCES profiles(id),
+    undone_at TIMESTAMPTZ,
+    undo_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+-- One import at a time; an undone one makes way for the next
+CREATE UNIQUE INDEX IF NOT EXISTS uq_book_import_society ON book_imports (society_id) WHERE status <> 'undone';
+
+CREATE TABLE IF NOT EXISTS book_import_ledgers (
+    import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
+    row_no INT NOT NULL,
+    name TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    head VARCHAR(16) NOT NULL CHECK (head IN ('income', 'expense', 'bank', 'cash', 'fund', 'duties_taxes', 'other_liability',
+                                              'investment', 'loans_advances', 'other_asset', 'member', 'vendor', 'fixed_asset', 'acc_dep')),
+    flat_label TEXT,
+    asset_type TEXT,
+    put_to_use DATE,
+    acc_dep NUMERIC(14,2) NOT NULL DEFAULT 0,
+    opening NUMERIC(14,2) NOT NULL DEFAULT 0,
+    PRIMARY KEY (import_id, row_no)
+);
+
+CREATE TABLE IF NOT EXISTS book_import_lines (
+    import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
+    row_no INT NOT NULL,
+    entry_date DATE NOT NULL,
+    voucher_type TEXT,
+    voucher_no TEXT NOT NULL,
+    ledger_name TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    amount NUMERIC(14,2) NOT NULL,
+    narration TEXT,
+    reference TEXT,
+    PRIMARY KEY (import_id, row_no)
+);
+
+CREATE TABLE IF NOT EXISTS book_import_tb (
+    import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
+    row_no INT NOT NULL,
+    name TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    amount NUMERIC(14,2) NOT NULL,
+    PRIMARY KEY (import_id, row_no)
+);
+
+ALTER TABLE book_imports ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_imports_select ON book_imports;
+CREATE POLICY book_imports_select ON book_imports
+    FOR SELECT USING (can_view_financials(society_id) OR can_manage_accounts(society_id));
+
+ALTER TABLE book_import_ledgers ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_import_ledgers_select ON book_import_ledgers;
+CREATE POLICY book_import_ledgers_select ON book_import_ledgers
+    FOR SELECT USING (EXISTS (SELECT 1 FROM book_imports b WHERE b.id = import_id
+                              AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
+
+ALTER TABLE book_import_lines ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_import_lines_select ON book_import_lines;
+CREATE POLICY book_import_lines_select ON book_import_lines
+    FOR SELECT USING (EXISTS (SELECT 1 FROM book_imports b WHERE b.id = import_id
+                              AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
+
+ALTER TABLE book_import_tb ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_import_tb_select ON book_import_tb;
+CREATE POLICY book_import_tb_select ON book_import_tb
+    FOR SELECT USING (EXISTS (SELECT 1 FROM book_imports b WHERE b.id = import_id
+                              AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
+
+REVOKE INSERT, UPDATE, DELETE ON book_imports, book_import_ledgers, book_import_lines, book_import_tb FROM PUBLIC, anon, authenticated;
+
+-- ============================================================================
+-- 2. HELPERS
+-- ============================================================================
+-- Names match ignoring case, spaces and punctuation
+CREATE OR REPLACE FUNCTION public.import_norm(p TEXT)
+RETURNS TEXT AS $$
+    SELECT lower(regexp_replace(coalesce(p, ''), '[^a-zA-Z0-9]', '', 'g'))
+$$ LANGUAGE sql IMMUTABLE;
+
+-- What Sahvaas calls a flat, without "Flat ": '101', or 'A-101' when another wing has a 101
+CREATE OR REPLACE FUNCTION public.import_flat_label(p_unit_id UUID)
+RETURNS TEXT AS $$
+    SELECT regexp_replace(party_name(u.society_id, 'flat', u.id::text), '^Flat ', '')
+    FROM units u WHERE u.id = p_unit_id
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- Every normalised name a Flat cell may give a flat: its number or its wing and number, with or without "Flat"
+-- (so its label, '101' or 'A-101', and what Sahvaas shows, 'Flat 101', both match)
+CREATE OR REPLACE FUNCTION public.import_flat_keys(p_society_id UUID)
+RETURNS TABLE (unit_id UUID, k TEXT) AS $$
+    SELECT DISTINCT u.id, x.k
+    FROM units u
+    JOIN wings w ON w.id = u.wing_id
+    CROSS JOIN LATERAL unnest(ARRAY[import_norm(u.unit_number), import_norm(w.name || u.unit_number)]) AS n(k)
+    CROSS JOIN LATERAL (VALUES (n.k), ('flat' || n.k)) AS x(k)
+    WHERE u.society_id = p_society_id AND n.k <> ''
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The flat a Flat cell names: by its label, by its number when unique, or by wing and number. NULL when none or several.
+CREATE OR REPLACE FUNCTION public.import_flat_unit(p_society_id UUID, p_label TEXT)
+RETURNS UUID AS $$
+    SELECT CASE WHEN count(DISTINCT f.unit_id) = 1 THEN (array_agg(f.unit_id))[1] END
+    FROM import_flat_keys(p_society_id) f
+    WHERE f.k = import_norm(p_label)
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The group (system_key) a ledger head's ledgers sit under; NULL for members, vendors and fixed assets
+CREATE OR REPLACE FUNCTION public.import_head_group(p_head TEXT)
+RETURNS TEXT AS $$
+    SELECT CASE p_head
+        WHEN 'income' THEN 'income'
+        WHEN 'expense' THEN 'expenses'
+        WHEN 'bank' THEN 'bank_accounts'
+        WHEN 'cash' THEN 'cash_in_hand'
+        WHEN 'fund' THEN 'capital_funds'
+        WHEN 'duties_taxes' THEN 'duties_taxes'
+        WHEN 'other_liability' THEN 'current_liabilities'
+        WHEN 'investment' THEN 'investments'
+        WHEN 'loans_advances' THEN 'loans_advances'
+        WHEN 'other_asset' THEN 'current_assets'
+    END
+$$ LANGUAGE sql IMMUTABLE;
+
+-- The import the preparer may change: locked, and still a draft
+CREATE OR REPLACE FUNCTION public.book_import_draft(p_import_id UUID)
+RETURNS book_imports AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+BEGIN
+    SELECT * INTO v_imp FROM book_imports WHERE id = p_import_id AND status <> 'undone' FOR UPDATE;
+    IF v_imp.id IS NULL OR NOT can_manage_accounts(v_imp.society_id) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can prepare the import';
+    END IF;
+    IF v_imp.status = 'submitted' THEN
+        RAISE EXCEPTION 'The import is waiting for the committee: withdraw it to make changes';
+    ELSIF v_imp.status = 'approved' THEN
+        RAISE EXCEPTION 'The import is already approved: correct a voucher instead';
+    END IF;
+    RETURN v_imp;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 3. NAME RESOLUTION: what each Ledgers row becomes
+--   target: L:<code> an existing ledger · N:<norm> a ledger to create · F:<unit_id> a flat
+--           V:<vendor_id> a vendor · W:<norm> a vendor to create · A:<code> an asset-type ledger · L:1590
+--   action: match, create or problem (the row's first problem)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.book_import_targets(p_import_id UUID)
+RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id UUID, vendor_id UUID, action TEXT, problem TEXT) AS $$
+    WITH imp AS (
+        SELECT b.id, b.society_id, b.fy_start, b.ledger_map FROM book_imports b WHERE b.id = p_import_id
+    ),
+    acc AS (
+        SELECT a.code::text AS code, a.name::text AS name, a.is_active, import_norm(a.name) AS norm, account_group_key(a.group_id) AS gkey
+        FROM accounts a JOIN imp ON a.society_id = imp.society_id
+    ),
+    ven AS (
+        SELECT import_norm(v.name) AS norm, count(*) AS n, (array_agg(v.id))[1] AS id
+        FROM vendors v JOIN imp ON v.society_id = imp.society_id
+        GROUP BY 1
+    ),
+    -- import_flat_unit, with the flats' keys worked out once for every Member row
+    fk AS MATERIALIZED (
+        SELECT f.* FROM imp CROSS JOIN LATERAL import_flat_keys(imp.society_id) f
+    ),
+    lrows AS (
+        SELECT l.*, import_head_group(l.head) AS gkey,
+               l.row_no > min(l.row_no) OVER (PARTITION BY l.norm) AS dup
+        FROM book_import_ledgers l WHERE l.import_id = p_import_id
+    ),
+    resolved AS (
+        SELECT r.*, imp.society_id, imp.fy_start, led.code AS led_code, led.name AS led_name, led.gkey AS led_gkey,
+               flat.unit_id AS unit, ven.n AS ven_n, ven.id AS ven_id, ast.code AS asset_code
+        FROM lrows r
+        CROSS JOIN imp
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN count(DISTINCT f.unit_id) = 1 THEN (array_agg(f.unit_id))[1] END AS unit_id
+            FROM fk f WHERE r.head = 'member' AND f.k = import_norm(coalesce(r.flat_label, r.name))
+        ) flat ON true
+        -- a ledger head: the CA's mapping wins, else a ledger of the same name (active, under the head's group, first)
+        LEFT JOIN LATERAL (
+            SELECT a.code, a.name, a.gkey FROM acc a
+            WHERE r.gkey IS NOT NULL AND (a.code = imp.ledger_map ->> r.norm OR a.norm = r.norm)
+            ORDER BY coalesce(a.code = imp.ledger_map ->> r.norm, false) DESC, a.is_active DESC,
+                     coalesce(a.gkey = r.gkey, false) DESC, a.code
+            LIMIT 1
+        ) led ON true
+        LEFT JOIN ven ON r.head = 'vendor' AND ven.norm = r.norm
+        -- a fixed asset: the asset-type ledger of that name ('Plant & machinery (pump, generator, lift)' names 'Plant & Machinery')
+        LEFT JOIN LATERAL (
+            SELECT a.code FROM acc a
+            WHERE r.head = 'fixed_asset' AND a.is_active AND a.gkey = 'fixed_assets' AND a.code <> '1590'
+              AND a.norm IN (import_norm(r.asset_type), import_norm(regexp_replace(r.asset_type, '\s*\([^()]*\)\s*$', '')))
+              AND a.norm <> ''
+            ORDER BY a.code
+            LIMIT 1
+        ) ast ON true
+    ),
+    judged AS (
+        SELECT x.*,
+            CASE
+                WHEN x.dup THEN format('Two ledgers are named "%s"', x.name)
+                WHEN x.head = 'member' AND x.unit IS NULL THEN format('Flat "%s" is not in Sahvaas', coalesce(x.flat_label, x.name))
+                WHEN x.head = 'vendor' AND x.ven_n > 1 THEN format('Two vendors in Sahvaas are named "%s"', x.name)
+                WHEN x.led_code IS NOT NULL AND x.led_gkey IS DISTINCT FROM x.gkey THEN
+                    format('"%s" is already a %s ledger in Sahvaas: choose that head, or map it to another ledger', x.led_name,
+                           (SELECT g.name FROM account_groups g WHERE g.society_id = x.society_id AND g.system_key = x.led_gkey))
+                WHEN x.head = 'fixed_asset' AND x.asset_code IS NULL THEN 'Choose an asset type from the list'
+                WHEN x.head = 'fixed_asset' AND (x.opening < 0 OR x.opening < x.acc_dep) THEN
+                    'A fixed asset''s opening is its cost, a debit at least its accumulated depreciation'
+                WHEN x.head = 'fixed_asset' AND x.opening <> 0 AND (x.put_to_use IS NULL OR x.put_to_use >= x.fy_start) THEN
+                    format('Enter the put-to-use date (on or before %s)', to_char(x.fy_start - 1, 'DD-Mon-YYYY'))
+                WHEN x.head IN ('income', 'expense') AND x.opening <> 0 THEN 'Income and expense ledgers have no opening balance'
+            END AS problem,
+            CASE
+                WHEN x.gkey IS NOT NULL THEN coalesce('L:' || x.led_code, 'N:' || x.norm)
+                WHEN x.head = 'member' THEN 'F:' || x.unit
+                WHEN x.head = 'vendor' THEN CASE WHEN x.ven_n = 1 THEN 'V:' || x.ven_id ELSE 'W:' || x.norm END
+                WHEN x.head = 'fixed_asset' THEN 'A:' || x.asset_code
+                ELSE 'L:1590'
+            END AS target
+        FROM resolved x
+    )
+    SELECT j.row_no, j.name, j.head::text, j.target,
+           CASE WHEN j.gkey IS NOT NULL THEN j.led_code WHEN j.head = 'fixed_asset' THEN j.asset_code WHEN j.head = 'acc_dep' THEN '1590' END,
+           j.unit,
+           CASE WHEN j.ven_n = 1 THEN j.ven_id END,
+           CASE WHEN j.problem IS NOT NULL THEN 'problem' WHEN j.target ~ '^[NW]:' THEN 'create' ELSE 'match' END,
+           j.problem
+    FROM judged j
+    ORDER BY j.row_no
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 4. PROBLEMS: File, Ledgers, Transactions; in sheet then row order
+--    A voucher is the lines with the same date, voucher type (any case) and voucher no.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.book_import_problem_list(p_import_id UUID)
+RETURNS TABLE (sheet TEXT, row_no INT, message TEXT, ord BIGINT) AS $$
+    WITH imp AS (
+        SELECT b.* FROM book_imports b WHERE b.id = p_import_id
+    ),
+    led AS (
+        SELECT l.* FROM book_import_ledgers l WHERE l.import_id = p_import_id
+    ),
+    heads AS (  -- the head of each ledger name (its first row)
+        SELECT DISTINCT ON (l.norm) l.norm, l.head FROM led l ORDER BY l.norm, l.row_no
+    ),
+    lines AS (
+        SELECT li.*, h.head FROM book_import_lines li LEFT JOIN heads h ON h.norm = li.norm WHERE li.import_id = p_import_id
+    ),
+    found AS (
+        -- File
+        SELECT 0 AS sheet_no, NULL::int AS row_no, 1 AS seq, 'Opening balances are already in the books for this society' AS message
+        FROM imp
+        WHERE EXISTS (SELECT 1 FROM opening_balances ob WHERE ob.society_id = imp.society_id AND ob.status IN ('submitted', 'approved'))
+           OR EXISTS (SELECT 1 FROM journal_entries j WHERE j.society_id = imp.society_id AND j.reference_event_type LIKE 'opening.%')
+        UNION ALL
+        SELECT 0, NULL, 2, format('Sahvaas already has entries dated on or before %s: choose an earlier cut-off date', to_char(imp.as_of, 'DD-Mon-YYYY'))
+        FROM imp
+        WHERE EXISTS (SELECT 1 FROM journal_entries j WHERE j.society_id = imp.society_id AND j.entry_date <= imp.as_of
+                      AND coalesce(j.reference_event_type, '') NOT LIKE 'import.%')
+        UNION ALL
+        -- the openings are dated the 31 March before the year starts, so a lock on that day blocks them too
+        SELECT 0, NULL, 3, format('The books up to %s are locked', to_char(books_locked_until(imp.society_id), 'DD-Mon-YYYY'))
+        FROM imp
+        WHERE books_locked_until(imp.society_id) >= imp.fy_start - 1
+        UNION ALL
+        SELECT 0, NULL, 4, 'The opening balances do not balance: debits and credits differ by ' || money_text(sum(l.opening))
+        FROM led l
+        HAVING sum(l.opening) <> 0
+        UNION ALL
+        SELECT 0, NULL, 5, format('Accumulated depreciation openings (%s) do not equal the Accumulated depreciation column (%s)',
+                                  money_text(-sum(l.opening) FILTER (WHERE l.head = 'acc_dep')),
+                                  money_text(sum(l.acc_dep) FILTER (WHERE l.head = 'fixed_asset')))
+        FROM led l
+        HAVING coalesce(-sum(l.opening) FILTER (WHERE l.head = 'acc_dep'), 0) <> coalesce(sum(l.acc_dep) FILTER (WHERE l.head = 'fixed_asset'), 0)
+        UNION ALL
+        -- Ledgers
+        SELECT 1, t.row_no, 1, t.problem FROM book_import_targets(p_import_id) t WHERE t.problem IS NOT NULL
+        UNION ALL
+        -- Transactions
+        SELECT 2, li.row_no, 1, format('Ledger "%s" is not in the Ledgers sheet', li.ledger_name)
+        FROM lines li WHERE li.head IS NULL
+        UNION ALL
+        SELECT 2, li.row_no, 2, format('Date must be between %s and %s', to_char(imp.fy_start, 'DD-Mon-YYYY'), to_char(imp.as_of, 'DD-Mon-YYYY'))
+        FROM lines li CROSS JOIN imp WHERE li.entry_date < imp.fy_start OR li.entry_date > imp.as_of
+        UNION ALL
+        SELECT 2, min(li.row_no), 3,
+               format('Voucher %s does not balance: debits and credits differ by %s',
+                      concat_ws(' ', (array_agg(li.voucher_type ORDER BY li.row_no))[1], li.voucher_no) || ' of ' || to_char(li.entry_date, 'DD-Mon-YYYY'),
+                      money_text(sum(li.amount)))
+        FROM lines li
+        GROUP BY li.entry_date, lower(coalesce(li.voucher_type, '')), li.voucher_no
+        HAVING sum(li.amount) <> 0
+        UNION ALL
+        -- the register keeps depreciation and sales; only purchases come in
+        SELECT 2, li.row_no, 4, 'Record depreciation or a sale in the asset register after go-live'
+        FROM lines li WHERE (li.head = 'fixed_asset' AND li.amount < 0) OR (li.head = 'acc_dep' AND li.amount <> 0)
+    )
+    SELECT CASE f.sheet_no WHEN 0 THEN 'File' WHEN 1 THEN 'Ledgers' ELSE 'Transactions' END, f.row_no, f.message,
+           row_number() OVER (ORDER BY f.sheet_no, f.row_no NULLS FIRST, f.seq)
+    FROM found f
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- [{sheet, row, message}], at most 200
+CREATE OR REPLACE FUNCTION public.book_import_problems(p_import_id UUID)
+RETURNS JSONB AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object('sheet', p.sheet, 'row', p.row_no, 'message', p.message) ORDER BY p.ord), '[]'::jsonb)
+    FROM book_import_problem_list(p_import_id) p
+    WHERE p.ord <= 200
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 5. TEMPLATE DATA, UPLOAD AND MAPPING (the CA or the society's Accountant)
+-- ============================================================================
+-- The TemplateData the browser fills the template with: every active ledger a row can use (members, vendors
+-- and asset types have their own rows and lists), the flats, the vendors and the asset types.
+CREATE OR REPLACE FUNCTION public.books_import_template_data(p_society_id UUID)
+RETURNS JSONB AS $$
+BEGIN
+    IF NOT can_manage_accounts(p_society_id) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can prepare the import';
+    END IF;
+    RETURN jsonb_build_object(
+        'society_name', (SELECT name FROM societies WHERE id = p_society_id),
+        'ledgers', coalesce((
+            SELECT jsonb_agg(jsonb_build_object('name', a.name, 'head', h.head) ORDER BY a.code)
+            FROM accounts a
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN a.code = '1590' THEN 'acc_dep' ELSE (
+                    SELECT k FROM unnest(ARRAY['income', 'expense', 'bank', 'cash', 'fund', 'duties_taxes', 'other_liability',
+                                               'investment', 'loans_advances', 'other_asset']) k
+                    WHERE import_head_group(k) = account_group_key(a.group_id)) END AS head
+            ) h
+            WHERE a.society_id = p_society_id AND a.is_active AND h.head IS NOT NULL), '[]'::jsonb),
+        'flats', coalesce((
+            SELECT jsonb_agg(import_flat_label(u.id) ORDER BY w.name, u.unit_number)
+            FROM units u JOIN wings w ON w.id = u.wing_id
+            WHERE u.society_id = p_society_id), '[]'::jsonb),
+        'vendors', coalesce((
+            SELECT jsonb_agg(DISTINCT v.name ORDER BY v.name) FROM vendors v WHERE v.society_id = p_society_id), '[]'::jsonb),
+        'asset_types', coalesce((
+            SELECT jsonb_agg(a.name ORDER BY a.code) FROM accounts a
+            WHERE a.society_id = p_society_id AND is_asset_ledger(p_society_id, a.code)), '[]'::jsonb)
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+
+-- Starts the draft, or resets it to a draft: the ledgers and trial balance are replaced, the lines are
+-- removed (add_books_import_lines sends them again) and the CA's mapping choices stay.
+--   p_ledgers [{row, name, head, flat, asset_type, put_to_use, acc_dep, opening}]   p_tb [{row, name, amount}]
+CREATE OR REPLACE FUNCTION public.save_books_import(p_society_id UUID, p_as_of DATE, p_file_name TEXT, p_ledgers JSONB, p_tb JSONB)
+RETURNS UUID AS $$
+DECLARE
+    v_id UUID;
+BEGIN
+    IF NOT can_manage_accounts(p_society_id) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can prepare the import';
+    END IF;
+    SELECT id INTO v_id FROM book_imports WHERE society_id = p_society_id AND status <> 'undone';
+    IF v_id IS NOT NULL THEN
+        PERFORM book_import_draft(v_id);
+    END IF;
+    IF p_as_of IS NULL OR p_as_of >= current_date THEN
+        RAISE EXCEPTION 'The cut-off date must be before today';
+    END IF;
+
+    IF v_id IS NULL THEN
+        INSERT INTO book_imports (society_id, status, as_of, fy_start, file_name, prepared_by)
+        VALUES (p_society_id, 'draft', p_as_of, fy_start_of(p_as_of), nullif(btrim(p_file_name), ''), auth.uid())
+        RETURNING id INTO v_id;
+    ELSE
+        UPDATE book_imports
+        SET status = 'draft', as_of = p_as_of, fy_start = fy_start_of(p_as_of), file_name = nullif(btrim(p_file_name), ''),
+            prepared_by = auth.uid(), updated_at = timezone('utc'::text, now())
+        WHERE id = v_id;
+        DELETE FROM book_import_ledgers WHERE import_id = v_id;
+        DELETE FROM book_import_lines WHERE import_id = v_id;
+        DELETE FROM book_import_tb WHERE import_id = v_id;
+    END IF;
+
+    INSERT INTO book_import_ledgers (import_id, row_no, name, norm, head, flat_label, asset_type, put_to_use, acc_dep, opening)
+    SELECT v_id, (x ->> 'row')::int, btrim(x ->> 'name'), import_norm(x ->> 'name'), x ->> 'head',
+           nullif(btrim(x ->> 'flat'), ''), nullif(btrim(x ->> 'asset_type'), ''), (x ->> 'put_to_use')::date,
+           round(coalesce((x ->> 'acc_dep')::numeric, 0), 2), round(coalesce((x ->> 'opening')::numeric, 0), 2)
+    FROM jsonb_array_elements(coalesce(p_ledgers, '[]'::jsonb)) x;
+
+    INSERT INTO book_import_tb (import_id, row_no, name, norm, amount)
+    SELECT v_id, (x ->> 'row')::int, btrim(x ->> 'name'), import_norm(x ->> 'name'), round(coalesce((x ->> 'amount')::numeric, 0), 2)
+    FROM jsonb_array_elements(coalesce(p_tb, '[]'::jsonb)) x;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'books_import.saved', 'books_import', v_id::text,
+            jsonb_build_object('as_of', p_as_of, 'file_name', p_file_name,
+                               'ledgers', jsonb_array_length(coalesce(p_ledgers, '[]'::jsonb)), 'tb', jsonb_array_length(coalesce(p_tb, '[]'::jsonb))));
+    RETURN v_id;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Adds a chunk of Transactions rows; returns the lines now in the draft.
+--   p_lines [{row, date, voucher_type, voucher_no, ledger, amount, narration, reference}]
+CREATE OR REPLACE FUNCTION public.add_books_import_lines(p_import_id UUID, p_lines JSONB)
+RETURNS INT AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_count INT;
+BEGIN
+    v_imp := book_import_draft(p_import_id);
+    IF jsonb_array_length(coalesce(p_lines, '[]'::jsonb)) > 5000 THEN
+        RAISE EXCEPTION 'Send at most 5,000 lines at a time';
+    END IF;
+
+    -- a chunk sent twice (a retry) replaces its rows
+    INSERT INTO book_import_lines (import_id, row_no, entry_date, voucher_type, voucher_no, ledger_name, norm, amount, narration, reference)
+    SELECT v_imp.id, (x ->> 'row')::int, (x ->> 'date')::date, nullif(btrim(x ->> 'voucher_type'), ''), btrim(x ->> 'voucher_no'),
+           btrim(x ->> 'ledger'), import_norm(x ->> 'ledger'), round(coalesce((x ->> 'amount')::numeric, 0), 2),
+           nullif(btrim(x ->> 'narration'), ''), nullif(btrim(x ->> 'reference'), '')
+    FROM jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) x
+    ON CONFLICT (import_id, row_no) DO UPDATE
+    SET entry_date = EXCLUDED.entry_date, voucher_type = EXCLUDED.voucher_type, voucher_no = EXCLUDED.voucher_no,
+        ledger_name = EXCLUDED.ledger_name, norm = EXCLUDED.norm, amount = EXCLUDED.amount,
+        narration = EXCLUDED.narration, reference = EXCLUDED.reference;
+
+    SELECT count(*) INTO v_count FROM book_import_lines WHERE import_id = v_imp.id;
+    IF v_count > 50000 THEN
+        RAISE EXCEPTION 'An import holds at most 50,000 lines';
+    END IF;
+    UPDATE book_imports SET updated_at = timezone('utc'::text, now()) WHERE id = v_imp.id;
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Points a Ledgers row (by its normalised name) at an existing ledger instead of the one Sahvaas chose;
+-- a NULL code clears the choice. Kept across re-uploads.
+CREATE OR REPLACE FUNCTION public.map_books_import_ledger(p_import_id UUID, p_norm TEXT, p_code TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_norm TEXT := import_norm(p_norm);
+BEGIN
+    v_imp := book_import_draft(p_import_id);
+    IF p_code IS NULL THEN
+        UPDATE book_imports SET ledger_map = ledger_map - v_norm, updated_at = timezone('utc'::text, now()) WHERE id = v_imp.id;
+    ELSE
+        IF NOT EXISTS (SELECT 1 FROM accounts WHERE society_id = v_imp.society_id AND code = p_code) THEN
+            RAISE EXCEPTION 'Unknown ledger %', p_code;
+        END IF;
+        UPDATE book_imports SET ledger_map = ledger_map || jsonb_build_object(v_norm, p_code), updated_at = timezone('utc'::text, now())
+        WHERE id = v_imp.id;
+    END IF;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_imp.society_id, auth.uid(), 'books_import.saved', 'books_import', v_imp.id::text,
+            jsonb_build_object('mapped', v_norm, 'code', p_code));
+    RETURN books_import(v_imp.society_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 6. READ: the import that is not undone, its counts, problems and ledger rows
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.books_import(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_ledgers JSONB := '[]'::jsonb;
+    v_counts JSONB;
+    v_problem_count INT := 0;
+    v_problems JSONB := '[]'::jsonb;
+BEGIN
+    IF NOT (can_view_financials(p_society_id) OR can_manage_accounts(p_society_id)) THEN
+        RAISE EXCEPTION 'You do not have access to this society''s accounts';
+    END IF;
+    SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone';
+
+    IF v_imp.id IS NOT NULL THEN
+        WITH t AS (SELECT * FROM book_import_targets(v_imp.id))
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+                   'row', t.row_no, 'name', t.name, 'head', t.head, 'action', t.action, 'code', t.code,
+                   'sahvaas_name', CASE
+                       WHEN t.action = 'problem' THEN NULL
+                       WHEN t.code IS NOT NULL THEN (SELECT a.name FROM accounts a WHERE a.society_id = p_society_id AND a.code = t.code)
+                       WHEN t.unit_id IS NOT NULL THEN party_name(p_society_id, 'flat', t.unit_id::text)
+                       WHEN t.vendor_id IS NOT NULL THEN party_name(p_society_id, 'vendor', t.vendor_id::text)
+                       ELSE t.name END
+               ) ORDER BY t.row_no), '[]'::jsonb),
+               jsonb_build_object(
+                   'ledgers', count(*),
+                   'new_ledgers', count(DISTINCT t.target) FILTER (WHERE t.action = 'create' AND t.target LIKE 'N:%'),
+                   'new_vendors', count(DISTINCT t.target) FILTER (WHERE t.action = 'create' AND t.target LIKE 'W:%'))
+        INTO v_ledgers, v_counts
+        FROM t;
+
+        v_counts := v_counts || jsonb_build_object(
+            -- one register asset per fixed-asset opening and per purchase in the period
+            'assets', (SELECT count(*) FROM book_import_ledgers WHERE import_id = v_imp.id AND head = 'fixed_asset' AND opening > 0)
+                    + (SELECT count(*) FROM book_import_lines li
+                       JOIN (SELECT DISTINCT ON (l.norm) l.norm, l.head FROM book_import_ledgers l
+                             WHERE l.import_id = v_imp.id ORDER BY l.norm, l.row_no) h ON h.norm = li.norm
+                       WHERE li.import_id = v_imp.id AND li.amount > 0 AND h.head = 'fixed_asset'),
+            'vouchers', (SELECT count(*) FROM (SELECT DISTINCT entry_date, lower(coalesce(voucher_type, '')), voucher_no
+                                               FROM book_import_lines WHERE import_id = v_imp.id) v),
+            'lines', (SELECT count(*) FROM book_import_lines WHERE import_id = v_imp.id));
+
+        IF v_imp.status IN ('draft', 'submitted') THEN
+            SELECT count(*), coalesce(jsonb_agg(jsonb_build_object('sheet', p.sheet, 'row', p.row_no, 'message', p.message)
+                                                ORDER BY p.ord) FILTER (WHERE p.ord <= 200), '[]'::jsonb)
+            INTO v_problem_count, v_problems
+            FROM book_import_problem_list(v_imp.id) p;
+        END IF;
+    END IF;
+
+    RETURN jsonb_build_object(
+        'status', coalesce(v_imp.status, 'none'),
+        'id', v_imp.id,
+        'as_of', v_imp.as_of,
+        'fy_start', v_imp.fy_start,
+        'file_name', v_imp.file_name,
+        'counts', v_counts,
+        'problem_count', v_problem_count,
+        'problems', v_problems,
+        'ledgers', v_ledgers,
+        'match', NULL,          -- Task 4: the trial balance match, once there are no problems
+        'prepared_by_name', (SELECT full_name FROM profiles WHERE id = v_imp.prepared_by),
+        'submitted_by_name', (SELECT full_name FROM profiles WHERE id = v_imp.submitted_by),
+        'submitted_at', v_imp.submitted_at,
+        'decision_note', v_imp.decision_note,
+        'totals', NULL,         -- Task 5
+        'can_undo', false,      -- Task 7
+        'undo_blocker', NULL,   -- Task 7
+        'corrections', '[]'::jsonb -- Task 6
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- GRANTS
+-- ============================================================================
+REVOKE ALL ON FUNCTION public.import_norm(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_flat_label(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_flat_keys(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_flat_unit(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_head_group(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_draft(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_targets(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_problem_list(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_problems(UUID) FROM PUBLIC, anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.books_import_template_data(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.add_books_import_lines(UUID, JSONB) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.map_books_import_ledger(UUID, TEXT, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.books_import(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.books_import_template_data(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.add_books_import_lines(UUID, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.map_books_import_ledger(UUID, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.books_import(UUID) TO authenticated;
