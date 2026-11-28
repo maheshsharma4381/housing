@@ -84,11 +84,11 @@ test('every imported journal balances and carries the old voucher', async () => 
     FROM journal_entries j LEFT JOIN ledger_entries l ON l.journal_entry_id = j.id
     WHERE j.society_id = $1 AND j.reference_event_type LIKE 'import.%'
     GROUP BY j.id ORDER BY j.entry_number`, [s.societyId])).rows;
-  assert.equal(journals.length, 8);
-  assert.deepEqual(journals.map((j) => j.type), ['import.opening', ...Array(7).fill('import.voucher')]);
+  assert.equal(journals.length, 9);
+  assert.deepEqual(journals.map((j) => j.type), ['import.opening', ...Array(7).fill('import.voucher'), 'import.asset_netting']);
   assert.deepEqual(journals.filter((j) => Number(j.total) !== 0 || j.lines < 2), []);
   assert.deepEqual(journals.map((j) => j.date),
-    ['2026-03-31', '2026-05-01', '2026-05-01', '2026-05-08', '2026-06-10', '2026-06-20', '2026-07-01', '2026-08-15']);
+    ['2026-03-31', '2026-05-01', '2026-05-01', '2026-05-08', '2026-06-10', '2026-06-20', '2026-07-01', '2026-08-15', '2026-10-01']);
 
   const r1 = journals.find((j) => j.narration.startsWith('Imported Receipt R-1'));
   assert.equal(r1.narration, 'Imported Receipt R-1: Maintenance received');
@@ -103,7 +103,8 @@ test('every imported journal balances and carries the old voucher', async () => 
   assert.deepEqual(vouchers.filter((v) => v.status !== 'posted'), []);
   const opening = vouchers.find((v) => v.voucher_key === 'opening');
   assert.deepEqual([opening.voucher_type, opening.voucher_no, opening.date], ['Opening', null, '2026-03-31']);
-  assert.deepEqual(journals.map((j) => [j.id, j.event]).sort(), vouchers.map((v) => [v.journal_entry_id, v.id]).sort());
+  const voucherJournals = journals.filter((j) => j.type !== 'import.asset_netting');
+  assert.deepEqual(voucherJournals.map((j) => [j.id, j.event]).sort(), vouchers.map((v) => [v.journal_entry_id, v.id]).sort());
 });
 
 test('go-live turns balances into payable items', async () => {
@@ -220,6 +221,42 @@ test('the register agrees with the ledgers', async () => {
   assert.equal(Number(reg.dep), -byCode['1590']);
 });
 
+test('imported opening assets are held at their written-down value from go-live', async () => {
+  const s = await society();
+  await approve(s);
+  // on D the asset ledgers still match the old books
+  const onD = (await trialBalance(s)).byCode;
+  assert.deepEqual([onD['1500'], onD['1590']], [350000, -100000]);
+  // from go-live the opening Lift is at its written-down value (2,00,000, plus the 50,000 bought in the year) and 1590 is nil
+  const live = (await trialBalance(s, '2026-10-01')).byCode;
+  assert.deepEqual([live['1500'], live['1590'] ?? 0], [250000, 0]);
+  const netting = (await db.query(`SELECT j.entry_date::text AS date, j.reference_event_id AS event, a.code, l.amount
+    FROM journal_entries j JOIN ledger_entries l ON l.journal_entry_id = j.id JOIN accounts a ON a.id = l.account_id
+    WHERE j.society_id = $1 AND j.reference_event_type = 'import.asset_netting' ORDER BY a.code`, [s.societyId])).rows;
+  assert.deepEqual(netting.map((n) => [n.date, n.event, n.code, Number(n.amount)]),
+    [['2026-10-01', await importId(s), '1500', -100000], ['2026-10-01', await importId(s), '1590', 100000]]);
+
+  // so the register's own rules hold: disposing of the opening Lift for nothing takes its written-down value off 1500
+  const lift = (await db.query(`SELECT id FROM fixed_assets WHERE society_id = $1 AND name = 'Lift'`, [s.societyId])).rows[0].id;
+  await q(s.secretary, `SELECT public.dispose_asset($1,current_date,0,'bank','Scrapped')`, [lift]);
+  const after = (await trialBalance(s, '2999-12-31')).byCode;
+  assert.deepEqual([after['1500'], after['1590'] ?? 0], [50000, 0]);
+
+  // no accumulated depreciation, no netting
+  const t = await society();
+  const d = copyOf();
+  ledgerRow(d, 'Lift').acc_dep = 0;
+  ledgerRow(d, 'Accumulated Depreciation').opening = 0;
+  ledgerRow(d, 'Income & Expenditure Account').opening = -317000;
+  tbRow(d, 'Income & Expenditure Account').amount = -317000;
+  d.tb = d.tb.filter((r) => r.name !== 'Accumulated Depreciation');
+  await approve(t, d);
+  const none = await db.query(`SELECT count(*)::int AS n FROM journal_entries WHERE society_id = $1 AND reference_event_type = 'import.asset_netting'`,
+    [t.societyId]);
+  assert.equal(none.rows[0].n, 0);
+  assert.equal((await trialBalance(t, '2026-10-01')).byCode['1500'], 350000);
+});
+
 test('a rounding difference posts one round-off', async () => {
   const s = await society();
   const d = copyOf();
@@ -247,7 +284,8 @@ test("last year's balance sheet column is filled", async () => {
   const byCode = Object.fromEntries(rows.map((r) => [r.account_code, Number(r.amount)]));
   assert.equal(byCode['3000'], -60000);
   assert.equal(byCode['1200'], 4000);
-  assert.deepEqual([byCode['2300'], byCode['2000'], byCode['1500'], byCode['1590'], byCode['1100']], [-1000, -8000, 300000, -100000, 2000]);
+  // the asset type at its written-down value, and no accumulated depreciation line (as go-live holds them)
+  assert.deepEqual([byCode['2300'], byCode['2000'], byCode['1500'], byCode['1590'], byCode['1100']], [-1000, -8000, 200000, undefined, 2000]);
   assert.equal(rows.reduce((t, r) => t + Number(r.amount), 0), 0);
 
   // figures the committee already saved are kept
@@ -290,7 +328,7 @@ test('approval runs once', async () => {
   await approve(s);
   await assert.rejects(decide(s, s.treasurer, true), { message: 'There is no import waiting for approval' });
   const n = await db.query(`SELECT count(*)::int AS n FROM journal_entries WHERE society_id = $1 AND reference_event_type LIKE 'import.%'`, [s.societyId]);
-  assert.equal(n.rows[0].n, 8);
+  assert.equal(n.rows[0].n, 9);
 });
 
 test('the summary opening and the import exclude each other', async () => {
@@ -316,7 +354,7 @@ test('a locked year refuses import journals', async () => {
   await val(s.treasurer, 'SELECT public.decide_adjustment($1,true)', [proposal.id]);
   assert.equal((await db.query('SELECT public.books_locked_until($1)::text AS d', [s.societyId])).rows[0].d, '2026-03-31');
   for (const type of ['import.opening', 'import.voucher', 'import.round_off', 'import.advance_moved', 'import.voucher_reversed',
-    'import.voucher_corrected', 'import.undone']) {
+    'import.voucher_corrected', 'import.undone', 'import.asset_netting']) {
     await assert.rejects(db.query(`SELECT public.post_journal($1,'2025-06-01',$2,gen_random_uuid(),'Late import',$3)`,
       [s.societyId, type, JSON.stringify([{ code: '1100', amount: 1 }, { code: '3000', amount: -1 }])]), /The books up to/, type);
   }

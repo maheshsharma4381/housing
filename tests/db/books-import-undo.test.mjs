@@ -53,8 +53,12 @@ const payables = async (s) => (await db.query(`SELECT v.name, e.status, e.subtot
   .map((e) => [e.name, e.status, Number(e.subtotal)]);
 
 // The import's own journals; every one is reversed by an import.undone keyed by its id
-const IMPORT_TYPES = ['import.opening', 'import.voucher', 'import.round_off', 'import.advance_moved', 'import.voucher_reversed',
-  'import.voucher_corrected'];
+const IMPORT_TYPES = ['import.opening', 'import.voucher', 'import.round_off', 'import.asset_netting', 'import.advance_moved',
+  'import.voucher_reversed', 'import.voucher_corrected'];
+
+/** Last year's balance sheet column for 31-Mar-2026, by code */
+const priorYear = async (s) => Object.fromEntries((await db.query(`SELECT account_code, amount FROM prior_year_balances
+  WHERE society_id = $1 AND fy_end = '2026-03-31'`, [s.societyId])).rows.map((r) => [r.account_code, Number(r.amount)]));
 
 /** Every journal of the society in number order, each with its lines as sorted [code, amount, party] */
 async function journals(s) {
@@ -156,9 +160,12 @@ test('undo brings the books back to before the import', async () => {
   const after = await undo(s, 'Wrong file');
   assert.deepEqual([after.status, after.id, after.can_undo, after.undo_blocker], ['none', null, false, null]);
 
-  // nothing is left on any ledger, on the cut-off date or later
+  // nothing is left on any ledger, on the cut-off date, on go-live or later
   assert.deepEqual(await trialBalance(s, '2026-09-30'), []);
+  assert.deepEqual(await trialBalance(s, '2026-10-01'), []);
   assert.deepEqual(await trialBalance(s, '2999-12-31'), []);
+  // nor in last year's balance sheet column, which the approval filled
+  assert.deepEqual(await priorYear(s), {});
   assert.deepEqual(await balances(s, 'flat', '2026-09-30'), [['Flat 101', 0], ['Flat 102', 0], ['Flat 103', 0]]);
   assert.deepEqual(await balances(s, 'flat'), [['Flat 101', 0], ['Flat 102', 0], ['Flat 103', 0]]);
   assert.deepEqual(await balances(s, 'vendor'), [['Om Electricals', 0], ['Shiv Lifts', 0]]);
@@ -172,7 +179,7 @@ test('undo brings the books back to before the import', async () => {
 
   // every import journal reversed on its own date; the journals stay numbered and the running balances add up
   const { originals } = await assertAllReversed(s, 'Wrong file', countBefore);
-  assert.deepEqual(originals.map((o) => o.type), ['import.opening', ...Array(7).fill('import.voucher')]);
+  assert.deepEqual(originals.map((o) => o.type), ['import.opening', ...Array(7).fill('import.voucher'), 'import.asset_netting']);
   await assertRunningBalances(s);
 
   // the import is marked undone, by whom and why; the preparer hears of it, no resident does
@@ -203,8 +210,11 @@ test('the same file can be imported again, and undone again', async () => {
   const first = await importId(s);
   await undo(s, 'Wrong file');
 
+  assert.deepEqual(await priorYear(s), {});
   const b = await approve(s);
   assert.equal(b.status, 'approved');
+  // last year's balance sheet column is filled again
+  assert.deepEqual([(await priorYear(s))['1500'], (await priorYear(s))['3000']], [200000, -60000]);
   const tb = Object.fromEntries((await q(s.secretary, 'SELECT code, debit - credit AS amount FROM public.trial_balance($1,$2)',
     [s.societyId, '2026-09-30'])).map((r) => [r.code, Number(r.amount)]));
   assert.deepEqual([tb['1200'], tb['2000'], tb['1500'], tb['1590'], tb['3000']], [5000, -8000, 350000, -100000, -60400]);
@@ -220,10 +230,29 @@ test('the same file can be imported again, and undone again', async () => {
 
   await undo(s, 'Still the wrong year');
   assert.deepEqual(await trialBalance(s, '2999-12-31'), []);
+  assert.deepEqual(await priorYear(s), {});
   assert.deepEqual((await openingBills(s)).map((r) => r[3]), ['cancelled', 'cancelled', 'cancelled', 'cancelled']);
   assert.deepEqual(await payables(s), [['Shiv Lifts', 'voided', 8000], ['Shiv Lifts', 'voided', 8000]]);
   await assertInStep(s);
   await assertRunningBalances(s);
+});
+
+test('figures the committee saved stay, and the summary opening is shut after an undo', async () => {
+  // the committee saved last year's column before the import: the approval kept it, and so does the undo
+  const s = await society();
+  await q(s.secretary, `SELECT public.save_prior_year_balances($1,'2026-03-31',$2)`,
+    [s.societyId, JSON.stringify([{ code: '1100', amount: 5 }, { code: '3000', amount: -5 }])]);
+  await approve(s);
+  await undo(s);
+  assert.deepEqual(await priorYear(s), { 1100: 5, 3000: -5 });
+
+  // the 026 summary path is refused (its dues cycle and OB- numbers would clash): the corrected file comes in as an import
+  await q(s.ca, 'SELECT public.save_opening_balance($1,$2,$3,$4,$5,$6,$7)', [s.societyId, '2026-03-31', '2026-03-31',
+    JSON.stringify([{ code: '1100', amount: 1000, side: 'assets' }, { code: '3000', amount: -1000, side: 'liabilities' }]), '[]', '[]', '[]']);
+  await assert.rejects(q(s.ca, 'SELECT public.submit_opening_balance($1)', [s.societyId]),
+    { message: 'A books import was undone for this society: import the corrected file instead' });
+  await uploadImport(db, s.ca, s.societyId);
+  assert.equal((await show(s)).status, 'draft');
 });
 
 test('undo reverses corrections, the round-off and held advances too', async () => {

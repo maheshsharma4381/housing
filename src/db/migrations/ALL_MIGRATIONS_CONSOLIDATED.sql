@@ -20907,7 +20907,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 --    One journal per voucher: import.opening on the 31 March before the year (each target's openings added:
 --    members on 1200 and vendors on 2000 as party lines, asset types at cost, 1590 at the accumulated
 --    depreciation), import.voucher on each voucher's date, and import.round_off on D. Go-live (D + 1) then
---    turns each flat's and vendor's balance on D into the app's own items, as 026 does.
+--    holds the opening assets at their written-down value (import.asset_netting) and turns each flat's and vendor's
+--    balance on D into the app's own items, as 026 does.
 -- ============================================================================
 -- Each voucher of an approved import and the journal that holds it; the opening is one too
 CREATE TABLE IF NOT EXISTS book_import_vouchers (
@@ -20934,6 +20935,8 @@ ALTER TABLE billing_cycles ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENC
 ALTER TABLE opening_advances ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
 ALTER TABLE fixed_assets ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+-- Whether the approval filled last year's balance sheet column (an undo then removes it)
+ALTER TABLE book_imports ADD COLUMN IF NOT EXISTS prior_year_filled BOOLEAN NOT NULL DEFAULT false;
 
 -- A voucher's key: its date, voucher type (any case) and voucher no, the grouping the checks use
 CREATE OR REPLACE FUNCTION public.book_import_voucher_key(p_date DATE, p_type TEXT, p_no TEXT)
@@ -21140,7 +21143,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- The committee approves (the books are posted and go live) or sends the import back with a reason.
 -- Approval re-checks the import, then: 1 ledgers, vendors and register assets; 2 import.opening; 3 import.voucher
--- for each voucher in date order; 4 import.round_off; 5 go-live; 6 last year's balance sheet column; 7 approved.
+-- for each voucher in date order; 4 import.round_off; 5 go-live (import.asset_netting, flats, vendors); 6 last year's
+-- balance sheet column; 7 approved.
 CREATE OR REPLACE FUNCTION public.decide_books_import(p_society_id UUID, p_approve BOOLEAN, p_note TEXT DEFAULT NULL)
 RETURNS JSONB AS $$
 DECLARE
@@ -21158,6 +21162,7 @@ DECLARE
     v_accounts JSONB;
     v_vouchers JSONB;
     v_prior JSONB;
+    v_prior_filled BOOLEAN := false;
 BEGIN
     IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
         RAISE EXCEPTION 'Only the society committee can approve the import';
@@ -21349,7 +21354,21 @@ BEGIN
     PERFORM post_journal(p_society_id, v_imp.as_of, 'import.round_off', v_imp.id,
         'Imported round-off to the old trial balance as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY'), v_lines);
 
-    -- 5. Go-live: each flat's and vendor's balance on D (each target ends on the old figure) becomes the app's own items
+    -- 5. Go-live (Ruling R14). The opening assets come into the register's model: an asset type ledger holds an opening
+    -- asset at its written-down value and 1590 only the depreciation Sahvaas posts (dispose_asset, 028, relies on it).
+    -- So on D + 1 (the first open day, as the advance moves) 1590 is debited and each asset type credited by its
+    -- opening assets' accumulated depreciation; on D both still match the old books. Nothing when none have any.
+    SELECT jsonb_build_array(jsonb_build_object('code', '1590', 'amount', coalesce(sum(f.dep), 0)))
+           || coalesce(jsonb_agg(jsonb_build_object('code', f.account_code, 'amount', -f.dep) ORDER BY f.account_code), '[]'::jsonb)
+    INTO v_lines
+    FROM (SELECT a.account_code::text AS account_code, sum(a.cost - a.opening_wdv) AS dep
+          FROM fixed_assets a WHERE a.book_import_id = v_imp.id AND a.opening_as_of IS NOT NULL
+          GROUP BY a.account_code HAVING sum(a.cost - a.opening_wdv) <> 0) f;
+    PERFORM post_journal(p_society_id, greatest(v_imp.as_of + 1, books_locked_until(p_society_id) + 1), 'import.asset_netting', v_imp.id,
+        'Imported opening assets at their written-down value: accumulated depreciation as on '
+            || to_char(v_imp.fy_start - 1, 'DD-Mon-YYYY') || ' set off against cost', v_lines);
+
+    -- Each flat's and vendor's balance on D (each target ends on the old figure) becomes the app's own items
     FOR v_row IN
         SELECT u.id, x.ends
         FROM (SELECT substr(r ->> 'key', 3)::uuid AS unit_id, (r ->> 'ours')::numeric + (r ->> 'difference')::numeric AS ends
@@ -21371,24 +21390,27 @@ BEGIN
         PERFORM import_set_vendor_payable(v_imp.id, v_row.id, v_row.ends);
     END LOOP;
 
-    -- 6. Last year's balance sheet column from the openings, unless one is saved: ledgers and asset types at their
-    -- openings, flats' debits to 1200 and credits to 2300, vendors net to 2000
+    -- 6. Last year's balance sheet column from the openings, unless one is saved: ledgers at their openings, asset
+    -- types at their written-down value and no 1590 line (as go-live holds them, R14), flats' debits to 1200 and
+    -- credits to 2300, vendors net to 2000. It balances: the accumulated depreciation column equals the 1590 openings.
     IF NOT EXISTS (SELECT 1 FROM prior_year_balances WHERE society_id = p_society_id AND fy_end = v_imp.fy_start - 1) THEN
         INSERT INTO prior_year_balances (society_id, fy_end, account_code, amount, entered_by)
         SELECT p_society_id, v_imp.fy_start - 1, x.code, sum(x.amount), auth.uid()
         FROM (
             SELECT CASE WHEN o.code = '1200' AND o.amount < 0 THEN '2300' ELSE o.code END AS code, o.amount
-            FROM (SELECT v_named -> l.norm ->> 'code' AS code, v_named -> l.norm ->> 'party' AS party, sum(l.opening) AS amount
-                  FROM book_import_ledgers l WHERE l.import_id = v_imp.id GROUP BY 1, 2) o
+            FROM (SELECT v_named -> l.norm ->> 'code' AS code, v_named -> l.norm ->> 'party' AS party,
+                         sum(l.opening - CASE WHEN l.head = 'fixed_asset' THEN l.acc_dep ELSE 0 END) AS amount
+                  FROM book_import_ledgers l WHERE l.import_id = v_imp.id AND l.head <> 'acc_dep' GROUP BY 1, 2) o
         ) x
         GROUP BY x.code
         HAVING sum(x.amount) <> 0;
+        v_prior_filled := true;  -- so an undo removes it (R15)
     END IF;
 
     -- 7. Approved; the preparer hears of it (no resident does)
     UPDATE book_imports
     SET status = 'approved', decided_by = auth.uid(), decided_at = timezone('utc'::text, now()), decision_note = v_note,
-        updated_at = timezone('utc'::text, now())
+        prior_year_filled = v_prior_filled, updated_at = timezone('utc'::text, now())
     WHERE id = v_imp.id;
     INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
     VALUES (p_society_id, auth.uid(), 'books_import.approved', 'books_import', v_imp.id::text,
@@ -21413,7 +21435,8 @@ BEGIN
         IF NEW.reference_event_type IN ('adjustment.approved', 'opening.balance', 'opening.catchup', 'opening.parties',
                                         'opening_advance.applied', 'depreciation.run',
                                         'import.opening', 'import.voucher', 'import.round_off', 'import.advance_moved',
-                                        'import.voucher_reversed', 'import.voucher_corrected', 'import.undone') THEN
+                                        'import.voucher_reversed', 'import.voucher_corrected', 'import.undone',
+                                        'import.asset_netting') THEN
             RAISE EXCEPTION 'The books up to % are locked after audit — date this entry on or after %',
                 to_char(v_lock, 'DD Mon YYYY'), to_char(v_lock + 1, 'DD Mon YYYY');
         END IF;
@@ -21424,7 +21447,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
--- from 033_flat_bills.sql; + a books import that is submitted or approved comes first (Ruling R2: a draft never blocks)
+-- from 033_flat_bills.sql; + a books import that is submitted or approved comes first (Ruling R2: a draft never blocks),
+-- and one undone shuts this path (R16: its opening dues cycle and OB- bill numbers would clash with this one's)
 CREATE OR REPLACE FUNCTION public.opening_balance_problem(p_society_id UUID)
 RETURNS TEXT AS $$
 DECLARE
@@ -21438,6 +21462,9 @@ DECLARE
 BEGIN
     IF EXISTS (SELECT 1 FROM book_imports WHERE society_id = p_society_id AND status IN ('submitted', 'approved')) THEN
         RETURN 'This society is bringing its books in from Excel: finish or undo that import first';
+    END IF;
+    IF EXISTS (SELECT 1 FROM book_imports WHERE society_id = p_society_id AND status = 'undone') THEN
+        RETURN 'A books import was undone for this society: import the corrected file instead';
     END IF;
     SELECT * INTO v_ob FROM opening_balances WHERE society_id = p_society_id;
     IF NOT FOUND OR (jsonb_array_length(v_ob.audited_lines) = 0 AND jsonb_array_length(v_ob.catchup_lines) = 0
@@ -21935,10 +21962,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- ============================================================================
 -- 12. UNDO: THE IMPORT TAKEN BACK WHILE NOTHING IN THE APP DEPENDS ON IT
 --    The committee, with a reason. Every journal of the import (the opening, the vouchers, the round-off, go-live's
---    advance moves and uses, and each correction's reversal and new lines) is reversed by an import.undone journal
---    keyed by it, on its own date. The opening dues bills are cancelled, the held advances removed, the opening
---    payables and register assets voided. Created ledgers and vendors stay. The import is marked undone, so a new
---    one can start.
+--    asset netting and advance moves and uses, and each correction's reversal and new lines) is reversed by an
+--    import.undone journal keyed by it, on its own date. The opening dues bills are cancelled, the held advances
+--    removed, the opening payables and register assets voided, and last year's balance sheet column removed when the
+--    approval filled it. Created ledgers and vendors stay. The import is marked undone, so a new one can start.
 -- ============================================================================
 -- What in the app relies on the import, so it cannot be undone (NULL: nothing does), in this order
 CREATE OR REPLACE FUNCTION public.book_import_undo_blocker(p_import_id UUID)
@@ -21990,6 +22017,7 @@ DECLARE
     v_advances INT;
     v_payables INT;
     v_assets INT;
+    v_prior_rows INT := 0;
 BEGIN
     IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
         RAISE EXCEPTION 'Only the society committee can undo the import';
@@ -22023,7 +22051,7 @@ BEGIN
         WHERE j.society_id = p_society_id
           AND (   (j.reference_event_type IN ('import.opening', 'import.voucher')
                    AND j.reference_event_id IN (SELECT v.id FROM book_import_vouchers v WHERE v.import_id = v_imp.id))
-               OR (j.reference_event_type = 'import.round_off' AND j.reference_event_id = v_imp.id)
+               OR (j.reference_event_type IN ('import.round_off', 'import.asset_netting') AND j.reference_event_id = v_imp.id)
                OR (j.reference_event_type IN ('import.advance_moved', 'opening_advance.applied')
                    AND j.reference_event_id IN (SELECT a.id FROM opening_advances a WHERE a.book_import_id = v_imp.id))
                OR (j.reference_event_type IN ('import.voucher_reversed', 'import.voucher_corrected')
@@ -22080,6 +22108,11 @@ BEGIN
     UPDATE fixed_assets SET status = 'voided', updated_at = timezone('utc'::text, now())
     WHERE book_import_id = v_imp.id AND status <> 'voided';
     GET DIAGNOSTICS v_assets = ROW_COUNT;
+    -- last year's balance sheet column, when the approval filled it (R15): the next import fills it again
+    IF v_imp.prior_year_filled THEN
+        DELETE FROM prior_year_balances WHERE society_id = p_society_id AND fy_end = v_imp.fy_start - 1;
+        GET DIAGNOSTICS v_prior_rows = ROW_COUNT;
+    END IF;
 
     -- 4. Undone; the preparer hears of it (no resident does)
     UPDATE book_imports
@@ -22089,7 +22122,7 @@ BEGIN
     INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
     VALUES (p_society_id, auth.uid(), 'books_import.undone', 'books_import', v_imp.id::text,
             jsonb_build_object('journals', (SELECT count(*) FROM jsonb_object_keys(v_rev)), 'bills', v_bills,
-                               'advances', v_advances, 'payables', v_payables, 'assets', v_assets),
+                               'advances', v_advances, 'payables', v_payables, 'assets', v_assets, 'prior_year', v_prior_rows),
             v_reason);
     -- no society on it: the preparer is often the society's CA, who is not a member (as decide_books_import)
     PERFORM notify_users(NULL, ARRAY[v_imp.prepared_by, v_imp.submitted_by], 'books_import', 'Books import undone: ' || v_reason,
