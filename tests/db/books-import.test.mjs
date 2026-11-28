@@ -1,10 +1,11 @@
-// 046 part 1: the books import draft. The CA uploads the workbook's rows; Sahvaas resolves every
-// ledger name to a ledger, flat, vendor or asset type and lists every problem by sheet and row.
+// 046 parts 1 and 2: the books import draft. The CA uploads the workbook's rows; Sahvaas resolves every
+// ledger name to a ledger, flat, vendor or asset type, lists every problem by sheet and row, matches the
+// old trial balance row by row, and a matching draft is submitted to the committee (or withdrawn).
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, asUser } from './harness.mjs';
 import { approveOpening } from './opening-helpers.mjs';
-import { makeImportSociety, SAMPLE, copyOf, uploadImport, shiftYear } from './books-import-helpers.mjs';
+import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, shiftYear } from './books-import-helpers.mjs';
 
 let db;
 let A;
@@ -261,4 +262,166 @@ test('the draft is read by the committee and the CA, and written only through th
   await assert.rejects(show(A, A.r101), /do not have access/);
   await assert.rejects(q(A.ca, `UPDATE book_imports SET status = 'approved' WHERE society_id = $1`, [A.societyId]), /permission denied/);
   await assert.rejects(q(A.ca, 'DELETE FROM book_import_lines'), /permission denied/);
+});
+
+// ---------------------------------------------------------------- part 2: the trial balance match, submit and withdraw
+
+const matchOf = async (change = () => {}, s = A) => {
+  const d = copyOf();
+  change(d);
+  await upload(s, d);
+  return (await show(s)).match;
+};
+const tbRow = (d, name) => d.tb.find((r) => r.name === name);
+const named = (m, name) => m.rows.find((r) => r.name === name);
+const pick = (r, keys) => Object.fromEntries(keys.map((k) => [k, r[k]]));
+
+test('the sample matches row by row', async () => {
+  const m = await matchOf();
+  assert.deepEqual(m.rows.filter((r) => r.status !== 'match'), []);
+  assert.deepEqual([m.their_debit, m.their_credit, m.our_debit, m.our_credit, m.total_difference, m.can_submit, m.blocker],
+    [390000, 390000, 390000, 390000, 0, true, null]);
+  assert.deepEqual(m.rows.find((r) => r.key === `F:${A.u101}`),
+    { key: `F:${A.u101}`, name: 'Flat 101', old_names: ['Sharma 101'], theirs: 4000, ours: 4000, difference: 0, status: 'match', hint: null });
+  assert.deepEqual(pick(named(m, 'Plant & Machinery'), ['key', 'old_names', 'theirs', 'ours']),
+    { key: 'A:1500', old_names: ['Lift'], theirs: 350000, ours: 350000 });
+  // a vendor whose lines cancel out and that the old trial balance leaves out is a match at nil
+  assert.deepEqual(pick(named(m, 'Om Electricals'), ['key', 'theirs', 'ours', 'status']),
+    { key: 'W:omelectricals', theirs: null, ours: 0, status: 'match' });
+  // the database's own read gives the same
+  assert.deepEqual((await db.query('SELECT public.book_import_match(id) AS m FROM book_imports WHERE society_id = $1',
+    [A.societyId])).rows[0].m, m);
+
+  // no match while there are problems
+  const b = await (async () => {
+    const d = copyOf();
+    d.ledgers.find((l) => l.name === 'HDFC Bank').opening = 80500;
+    await upload(A, d);
+    return show(A);
+  })();
+  assert.deepEqual([b.problem_count, b.match], [1, null]);
+  const id = (await db.query('SELECT id FROM book_imports WHERE society_id = $1', [A.societyId])).rows[0].id;
+  assert.deepEqual(pick((await db.query('SELECT public.book_import_match($1) AS m', [id])).rows[0].m, ['can_submit', 'blocker']),
+    { can_submit: false, blocker: 'Fix the problems first' });
+  await assert.rejects(q(A.ca, 'SELECT public.book_import_match($1)', [id]), /permission denied/);
+});
+
+test('a missing voucher is pointed at', async () => {
+  const m = await matchOf((d) => { tbRow(d, 'HDFC Bank').amount = 23000; });
+  const hdfc = named(m, 'HDFC Bank');
+  assert.deepEqual(pick(hdfc, ['key', 'old_names', 'theirs', 'ours', 'difference', 'status', 'hint']), {
+    key: 'N:hdfcbank', old_names: ['HDFC Bank'], theirs: 23000, ours: 18000, difference: 5000, status: 'mismatch',
+    hint: 'Voucher Payment P-3 of 01-Jul-2026 (₹5,000.00) may be missing here or entered twice' });
+  assert.equal(m.rows[0], hdfc, 'rows that are not a match come first');
+  assert.deepEqual(m.rows.slice(1).filter((r) => r.status !== 'match'), []);
+  assert.deepEqual([m.their_debit, m.our_debit, m.total_difference], [395000, 390000, 5000]);
+  assert.equal(m.can_submit, false);
+  assert.equal(m.blocker, 'The trial balance does not match: differences add up to ₹5,000.00');
+
+  // a line that is the difference wins over an earlier one that is half of it, and the earliest by date is named:
+  // HDFC's lines now include −2,500 (C-1, 15 April), −5,000 (C-2, 25 June, a later row) and −5,000 (P-3, 1 July)
+  const more = await matchOf((d) => {
+    const next = d.lines.length + 2;
+    d.lines.push(...[['2026-04-15', 'C-1', 2500], ['2026-06-25', 'C-2', 5000]].flatMap(([date, no, amount], i) => [
+      { row: next + 2 * i, date, voucher_type: 'Contra', voucher_no: no, ledger: 'Cash in Hand', amount, narration: null, reference: null },
+      { row: next + 2 * i + 1, date, voucher_type: 'Contra', voucher_no: no, ledger: 'HDFC Bank', amount: -amount, narration: null, reference: null },
+    ]));
+    tbRow(d, 'HDFC Bank').amount = 15500;
+    tbRow(d, 'Cash in Hand').amount = 9500;
+  });
+  assert.deepEqual(pick(named(more, 'HDFC Bank'), ['ours', 'difference', 'hint']), { ours: 10500, difference: 5000,
+    hint: 'Voucher Contra C-2 of 25-Jun-2026 (₹5,000.00) may be missing here or entered twice' });
+});
+
+test('a swapped line is pointed at', async () => {
+  const m = await matchOf((d) => { tbRow(d, 'Lift AMC').amount = -10000; });
+  assert.deepEqual(pick(named(m, 'Lift AMC'), ['difference', 'status', 'hint']),
+    { difference: -20000, status: 'mismatch', hint: 'Debit and credit may be swapped on voucher Journal J-1 of 10-Jun-2026' });
+
+  // a difference no line explains
+  const other = await matchOf((d) => { tbRow(d, 'Security Charges').amount = 5100; });
+  assert.deepEqual(pick(named(other, 'Security Charges'), ['difference', 'status', 'hint']),
+    { difference: 100, status: 'mismatch', hint: "Compare this ledger's statement with the old software" });
+});
+
+test('names only in one trial balance', async () => {
+  const m = await matchOf((d) => d.tb.push({ row: d.tb.length + 4, name: 'Petty Cash', amount: 50 }));
+  assert.deepEqual(m.rows[0], { key: 'X:pettycash', name: 'Petty Cash', old_names: ['Petty Cash'], theirs: 50, ours: null,
+    difference: 50, status: 'only_theirs', hint: '"Petty Cash" is not in the Ledgers sheet' });
+
+  const without = await matchOf((d) => { d.tb = d.tb.filter((r) => r.name !== 'Cash in Hand'); });
+  assert.deepEqual(without.rows[0], { key: 'L:1100', name: 'Cash in Hand', old_names: ['Cash in Hand'], theirs: null, ours: 2000,
+    difference: -2000, status: 'only_ours', hint: 'The old trial balance does not list this' });
+  assert.deepEqual([without.their_debit, without.their_credit, without.our_debit, without.our_credit], [388000, 390000, 390000, 390000]);
+});
+
+test('paise differences up to a rupee may go ahead', async () => {
+  const m = await matchOf((d) => { tbRow(d, 'Maintenance Charges').amount = -3600.40; });
+  assert.deepEqual(pick(named(m, 'Maintenance Charges'), ['difference', 'status']), { difference: -0.4, status: 'mismatch' });
+  assert.deepEqual([m.total_difference, m.can_submit, m.blocker], [0.4, true, null]);
+
+  const over = await matchOf((d) => { tbRow(d, 'Maintenance Charges').amount = -3602; });
+  assert.deepEqual([over.total_difference, over.can_submit, over.blocker],
+    [2, false, 'The trial balance does not match: differences add up to ₹2.00']);
+});
+
+test('fixed assets must match exactly', async () => {
+  const lift = await matchOf((d) => { tbRow(d, 'Lift').amount = 350000.50; });
+  assert.deepEqual([lift.total_difference, lift.can_submit, lift.blocker], [0.5, false, 'Fixed assets must match the old trial balance exactly']);
+
+  const dep = await matchOf((d) => { tbRow(d, 'Accumulated Depreciation').amount = -100000.50; });
+  assert.deepEqual(pick(dep.rows[0], ['key', 'difference']), { key: 'L:1590', difference: -0.5 });
+  assert.deepEqual([dep.can_submit, dep.blocker], [false, 'Fixed assets must match the old trial balance exactly']);
+});
+
+test('two old ledgers on one flat are added', async () => {
+  const m = await matchOf((d) => {
+    d.ledgers.push({ row: d.ledgers.length + 2, name: 'Sharma 101 (parking)', head: 'member', flat: '101', asset_type: null, put_to_use: null,
+      acc_dep: 0, opening: 500 });
+    d.ledgers.find((l) => l.name === 'Income & Expenditure Account').opening = -217500;
+    tbRow(d, 'Income & Expenditure Account').amount = -217500;
+    d.tb.push({ row: d.tb.length + 4, name: 'Sharma 101 (parking)', amount: 500 });
+  });
+  const flat = m.rows.filter((r) => r.key === `F:${A.u101}`);
+  assert.deepEqual(flat, [{ key: `F:${A.u101}`, name: 'Flat 101', old_names: ['Sharma 101', 'Sharma 101 (parking)'],
+    theirs: 4500, ours: 4500, difference: 0, status: 'match', hint: null }]);
+  assert.equal(m.can_submit, true);
+});
+
+test('submit needs a match; withdraw returns the draft', async () => {
+  const S = await makeImportSociety(db, 's');
+  const submit = (user = S.ca) => q(user, 'SELECT public.submit_books_import($1)', [S.societyId]);
+  const withdraw = (user = S.ca) => q(user, 'SELECT public.withdraw_books_import($1)', [S.societyId]);
+  await assert.rejects(submit(), /Only a draft can be submitted/);
+
+  const mismatched = copyOf();
+  tbRow(mismatched, 'HDFC Bank').amount = 23000;
+  await upload(S, mismatched);
+  await assert.rejects(submit(), { message: 'The trial balance does not match: differences add up to ₹5,000.00' });
+
+  // a summary opening (026) waiting for the committee is a problem for the import, so it cannot be submitted (Ruling R2);
+  // withdrawn to a draft, it no longer blocks
+  await upload(S, SAMPLE);
+  await q(S.ca, 'SELECT public.save_opening_balance($1,$2,$3,$4,$5,$6,$7)', [S.societyId, '2026-03-31', '2026-03-31',
+    JSON.stringify([{ code: '1000', amount: 1000, side: 'assets' }, { code: '3000', amount: -1000, side: 'liabilities' }]), '[]', '[]', '[]']);
+  await q(S.ca, 'SELECT public.submit_opening_balance($1)', [S.societyId]);
+  await assert.rejects(submit(), { message: 'Fix the problems first' });
+  await q(S.ca, 'SELECT public.reopen_opening_balance($1)', [S.societyId]);
+
+  await assert.rejects(submit(S.treasurer), /Only the society's CA or accountant can prepare the import/);
+  const b = await submitImport(db, S.ca, S.societyId);
+  assert.deepEqual([b.status, b.problem_count, b.match.can_submit], ['submitted', 0, true]);
+  assert.ok(b.submitted_at);
+  await assert.rejects(upload(S, SAMPLE), /The import is waiting for the committee: withdraw it to make changes/);
+  await assert.rejects(submit(), /Only a draft can be submitted/);
+
+  await assert.rejects(withdraw(S.treasurer), /Only the society's CA or accountant can prepare the import/);
+  const w = (await withdraw())[0].withdraw_books_import;
+  assert.deepEqual([w.status, w.submitted_at, w.submitted_by_name], ['draft', null, null]);
+  await assert.rejects(withdraw(), /Only a submitted import can be withdrawn/);
+  await upload(S, SAMPLE);
+
+  const audit = await db.query(`SELECT action FROM audit_logs WHERE entity_type = 'books_import' AND entity_id = $1
+    AND action IN ('books_import.submitted', 'books_import.withdrawn') ORDER BY "timestamp"`, [b.id]);
+  assert.deepEqual(audit.rows.map((r) => r.action), ['books_import.submitted', 'books_import.withdrawn']);
 });

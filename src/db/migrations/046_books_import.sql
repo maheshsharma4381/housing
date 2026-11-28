@@ -11,6 +11,8 @@
 --   4. Problems
 --   5. Template data, upload and mapping
 --   6. Read: books_import()
+--   7. Trial balance match
+--   8. Submit and withdraw
 -- ============================================================================
 
 -- ============================================================================
@@ -503,6 +505,7 @@ DECLARE
     v_counts JSONB;
     v_problem_count INT := 0;
     v_problems JSONB := '[]'::jsonb;
+    v_match JSONB;
 BEGIN
     IF NOT (can_view_financials(p_society_id) OR can_manage_accounts(p_society_id)) THEN
         RAISE EXCEPTION 'You do not have access to this society''s accounts';
@@ -510,7 +513,7 @@ BEGIN
     SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone';
 
     IF v_imp.id IS NOT NULL THEN
-        -- the targets once, for the ledger rows, the counts and the problems
+        -- the targets once, for the ledger rows, the counts, the problems and the match
         SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) INTO v_targets FROM book_import_targets(v_imp.id) t;
 
         WITH t AS (
@@ -549,6 +552,9 @@ BEGIN
                                                 ORDER BY p.ord) FILTER (WHERE p.ord <= 200), '[]'::jsonb)
             INTO v_problem_count, v_problems
             FROM book_import_problem_list(v_imp.id, v_targets) p;
+            IF v_problem_count = 0 THEN
+                v_match := book_import_match_of(v_imp.id, v_targets, 0);
+            END IF;
         END IF;
     END IF;
 
@@ -562,7 +568,7 @@ BEGIN
         'problem_count', v_problem_count,
         'problems', v_problems,
         'ledgers', v_ledgers,
-        'match', NULL,          -- Task 4: the trial balance match, once there are no problems
+        'match', v_match,       -- the trial balance match, once there are no problems
         'prepared_by_name', (SELECT full_name FROM profiles WHERE id = v_imp.prepared_by),
         'submitted_by_name', (SELECT full_name FROM profiles WHERE id = v_imp.submitted_by),
         'submitted_at', v_imp.submitted_at,
@@ -576,6 +582,201 @@ END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
+-- 7. TRIAL BALANCE MATCH
+--    Ours: each target's openings plus its lines on or before D. Theirs: the Trial Balance rows, through their
+--    name to a Ledgers row's target (X:<norm> when the name is not in Ledgers). Old rows on one target are added.
+--    A row is a match when equal to the paisa; otherwise only_theirs (X:), only_ours (no Trial Balance row) or a
+--    mismatch, with a hint. Rows that are not a match come first, then in sheet order.
+--    p_targets: as for book_import_problem_list; p_problem_count: the import's problems (only 0 may be submitted).
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.book_import_match_of(p_import_id UUID, p_targets JSONB, p_problem_count BIGINT)
+RETURNS JSONB AS $$
+    WITH imp AS (
+        SELECT b.society_id, b.as_of FROM book_imports b WHERE b.id = p_import_id
+    ),
+    led AS (    -- each Ledgers row with its target
+        SELECT l.row_no, l.name, l.norm, l.opening, t.target
+        FROM book_import_ledgers l
+        JOIN jsonb_to_recordset(coalesce(p_targets, '[]'::jsonb)) AS t(row_no INT, target TEXT) ON t.row_no = l.row_no
+        WHERE l.import_id = p_import_id
+    ),
+    names AS (  -- a ledger name's target: its first row's
+        SELECT DISTINCT ON (l.norm) l.norm, l.target FROM led l ORDER BY l.norm, l.row_no
+    ),
+    lines AS (
+        SELECT n.target, li.row_no, li.entry_date, li.voucher_type, li.voucher_no, li.amount
+        FROM book_import_lines li JOIN names n ON n.norm = li.norm
+        WHERE li.import_id = p_import_id AND li.entry_date <= (SELECT imp.as_of FROM imp)
+    ),
+    moved AS (
+        SELECT li.target, sum(li.amount) AS amount FROM lines li GROUP BY li.target
+    ),
+    ours AS (
+        SELECT l.target, min(l.row_no) AS first_row, array_agg(l.name ORDER BY l.row_no) AS old_names, sum(l.opening) AS opening
+        FROM led l GROUP BY l.target
+    ),
+    theirs AS (
+        SELECT x.target, min(x.row_no) AS first_row, array_agg(x.name ORDER BY x.row_no) AS old_names, sum(x.amount) AS amount
+        FROM (
+            SELECT CASE WHEN n.norm IS NULL THEN 'X:' || tb.norm ELSE n.target END AS target, tb.row_no, tb.name, tb.amount
+            FROM book_import_tb tb LEFT JOIN names n ON n.norm = tb.norm
+            WHERE tb.import_id = p_import_id
+        ) x
+        GROUP BY x.target
+    ),
+    joined AS (
+        SELECT coalesce(o.target, th.target) AS key, o.first_row, th.first_row AS tb_row,
+               coalesce(o.old_names, th.old_names) AS old_names, th.amount AS theirs,
+               CASE WHEN o.target IS NOT NULL THEN o.opening + coalesce(mv.amount, 0) END AS ours
+        FROM ours o
+        FULL JOIN theirs th ON th.target = o.target
+        LEFT JOIN moved mv ON mv.target = o.target
+    ),
+    rated AS (
+        SELECT d.*,
+               CASE WHEN d.difference = 0 THEN 'match' WHEN d.ours IS NULL THEN 'only_theirs'
+                    WHEN d.theirs IS NULL THEN 'only_ours' ELSE 'mismatch' END AS status
+        FROM (SELECT j.*, coalesce(j.theirs, 0) - coalesce(j.ours, 0) AS difference FROM joined j) d
+    ),
+    -- every mismatch's difference by key, in one value worked out once, so the lines are read once
+    -- (a join of the mismatches to the lines can read every line once per mismatch)
+    wanted AS (
+        SELECT jsonb_object_agg(r.key, abs(r.difference)) AS diff FROM rated r WHERE r.status = 'mismatch'
+    ),
+    -- a mismatch's earliest line whose amount is the difference (missing or twice), else half of it (swapped)
+    explained AS (
+        SELECT DISTINCT ON (c.target) c.target AS key, abs(c.amount) = c.want AS once, c.amount,
+               concat_ws(' ', c.voucher_type, c.voucher_no) || ' of ' || to_char(c.entry_date, 'DD-Mon-YYYY') AS voucher
+        FROM (SELECT li.*, ((SELECT w.diff FROM wanted w) ->> li.target)::numeric AS want FROM lines li) c
+        WHERE c.want IN (abs(c.amount), 2 * abs(c.amount))
+        ORDER BY c.target, abs(c.amount) = c.want DESC, c.entry_date, c.row_no
+    ),
+    -- what Sahvaas calls each flat, by party_name's rule ('Flat 101'; 'Flat A-101' when another wing has a 101),
+    -- worked out once for the society rather than once per flat
+    flat_names AS (
+        SELECT 'F:' || u.id AS key,
+               'Flat ' || CASE WHEN count(*) OVER (PARTITION BY u.unit_number) > 1 THEN w.name || '-' ELSE '' END || u.unit_number AS name
+        FROM units u JOIN wings w ON w.id = u.wing_id
+        WHERE u.society_id = (SELECT imp.society_id FROM imp)
+    ),
+    shown AS (
+        SELECT r.*,
+            CASE
+                WHEN r.key ~ '^[LA]:' THEN (SELECT a.name FROM accounts a WHERE a.society_id = imp.society_id AND a.code = substr(r.key, 3))
+                WHEN r.key LIKE 'F:%' THEN f.name
+                WHEN r.key LIKE 'V:%' THEN party_name(imp.society_id, 'vendor', substr(r.key, 3))
+                ELSE r.old_names[1]
+            END AS name,
+            CASE r.status
+                WHEN 'only_theirs' THEN format('"%s" is not in the Ledgers sheet', r.old_names[1])
+                WHEN 'only_ours' THEN 'The old trial balance does not list this'
+                WHEN 'mismatch' THEN CASE
+                    WHEN e.once THEN format('Voucher %s (%s) may be missing here or entered twice', e.voucher, money_text(e.amount))
+                    WHEN e.key IS NOT NULL THEN format('Debit and credit may be swapped on voucher %s', e.voucher)
+                    ELSE 'Compare this ledger''s statement with the old software'
+                END
+            END AS hint
+        FROM rated r
+        CROSS JOIN imp
+        LEFT JOIN explained e ON e.key = r.key
+        LEFT JOIN flat_names f ON f.key = r.key
+    ),
+    summed AS (
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+                   'key', s.key, 'name', s.name, 'old_names', to_jsonb(s.old_names), 'theirs', s.theirs, 'ours', s.ours,
+                   'difference', s.difference, 'status', s.status, 'hint', s.hint
+               ) ORDER BY s.status = 'match', s.first_row NULLS LAST, s.tb_row), '[]'::jsonb) AS rows,
+               coalesce(sum(s.ours) FILTER (WHERE s.ours > 0), 0) AS our_debit,
+               coalesce(-sum(s.ours) FILTER (WHERE s.ours < 0), 0) AS our_credit,
+               coalesce(sum(abs(s.difference)), 0) AS total_difference,
+               -- a round-off cannot change the asset register
+               coalesce(bool_or(s.difference <> 0 AND (s.key LIKE 'A:%' OR s.key = 'L:1590')), false) AS asset_differs
+        FROM shown s
+    ),
+    their_tb AS (  -- the old trial balance's own totals, row by row
+        SELECT coalesce(sum(tb.amount) FILTER (WHERE tb.amount > 0), 0) AS debit,
+               coalesce(-sum(tb.amount) FILTER (WHERE tb.amount < 0), 0) AS credit
+        FROM book_import_tb tb WHERE tb.import_id = p_import_id
+    )
+    SELECT jsonb_build_object(
+        'rows', s.rows,
+        'their_debit', t.debit, 'their_credit', t.credit, 'our_debit', s.our_debit, 'our_credit', s.our_credit,
+        'total_difference', s.total_difference,
+        'can_submit', p_problem_count IS NOT DISTINCT FROM 0 AND s.total_difference <= 1 AND NOT s.asset_differs,
+        'blocker', CASE
+            WHEN p_problem_count IS DISTINCT FROM 0 THEN 'Fix the problems first'
+            WHEN s.total_difference > 1 THEN format('The trial balance does not match: differences add up to %s', money_text(s.total_difference))
+            WHEN s.asset_differs THEN 'Fixed assets must match the old trial balance exactly'
+        END)
+    FROM summed s CROSS JOIN their_tb t
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The match on its own (submit and approval): the targets once, and the problems counted from them
+CREATE OR REPLACE FUNCTION public.book_import_match(p_import_id UUID)
+RETURNS JSONB AS $$
+    WITH t AS (
+        SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) AS j FROM book_import_targets(p_import_id) x
+    )
+    SELECT book_import_match_of(p_import_id, t.j, (SELECT count(*) FROM book_import_problem_list(p_import_id, t.j)))
+    FROM t
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 8. SUBMIT AND WITHDRAW (the CA or the society's Accountant)
+--    A draft goes to the committee only with no problems and a matching trial balance.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.submit_books_import(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_match JSONB;
+BEGIN
+    IF NOT can_manage_accounts(p_society_id) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can prepare the import';
+    END IF;
+    SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone' FOR UPDATE;
+    IF v_imp.status IS DISTINCT FROM 'draft' THEN
+        RAISE EXCEPTION 'Only a draft can be submitted';
+    END IF;
+    v_match := book_import_match(v_imp.id);
+    IF NOT (v_match ->> 'can_submit')::boolean THEN
+        RAISE EXCEPTION '%', v_match ->> 'blocker';
+    END IF;
+
+    UPDATE book_imports
+    SET status = 'submitted', submitted_by = auth.uid(), submitted_at = timezone('utc'::text, now()),
+        updated_at = timezone('utc'::text, now())
+    WHERE id = v_imp.id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'books_import.submitted', 'books_import', v_imp.id::text,
+            jsonb_build_object('total_difference', v_match -> 'total_difference'));
+    RETURN books_import(p_society_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.withdraw_books_import(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+BEGIN
+    IF NOT can_manage_accounts(p_society_id) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can prepare the import';
+    END IF;
+    SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone' FOR UPDATE;
+    IF v_imp.status IS DISTINCT FROM 'submitted' THEN
+        RAISE EXCEPTION 'Only a submitted import can be withdrawn';
+    END IF;
+
+    UPDATE book_imports
+    SET status = 'draft', submitted_by = NULL, submitted_at = NULL, updated_at = timezone('utc'::text, now())
+    WHERE id = v_imp.id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'books_import.withdrawn', 'books_import', v_imp.id::text, '{}'::jsonb);
+    RETURN books_import(p_society_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
 -- GRANTS
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.import_norm(TEXT) FROM PUBLIC, anon, authenticated;
@@ -587,14 +788,20 @@ REVOKE ALL ON FUNCTION public.book_import_draft(UUID) FROM PUBLIC, anon, authent
 REVOKE ALL ON FUNCTION public.book_import_targets(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_problem_list(UUID, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_problems(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_match_of(UUID, JSONB, BIGINT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_match(UUID) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.books_import_template_data(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.add_books_import_lines(UUID, JSONB) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.map_books_import_ledger(UUID, TEXT, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.books_import(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.submit_books_import(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.withdraw_books_import(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.books_import_template_data(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.add_books_import_lines(UUID, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.map_books_import_ledger(UUID, TEXT, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.books_import(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.submit_books_import(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.withdraw_books_import(UUID) TO authenticated;
