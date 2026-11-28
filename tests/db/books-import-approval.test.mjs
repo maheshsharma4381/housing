@@ -18,6 +18,10 @@ const society = async () => {
 };
 const approve = (s, data = SAMPLE, approver = s.secretary) => approveImport(db, s.ca, approver, s.societyId, data);
 const decide = (s, user, yes, note = null) => q(user, 'SELECT public.decide_books_import($1,$2,$3)', [s.societyId, yes, note]);
+const show = (s) => val(s.ca, 'SELECT public.books_import($1)', [s.societyId]);
+const pickMatch = (b) => [b.match.can_submit, b.match.blocker];
+const groupId = async (s, key) =>
+  (await db.query('SELECT id FROM account_groups WHERE society_id = $1 AND system_key = $2', [s.societyId, key])).rows[0].id;
 const importId = async (s) => (await db.query(`SELECT id FROM book_imports WHERE society_id = $1 AND status <> 'undone'`, [s.societyId])).rows[0].id;
 const tbRow = (d, name) => d.tb.find((r) => r.name === name);
 const ledgerRow = (d, name) => d.ledgers.find((l) => l.name === name);
@@ -336,4 +340,57 @@ test('an inactive Sahvaas ledger is a problem, so approval never meets one', asy
   await val(s.ca, 'SELECT public.map_books_import_ledger($1,$2,$3)', [id, 'securitycharges', null]);
   const fixed = await val(s.ca, 'SELECT public.map_books_import_ledger($1,$2,$3)', [id, 'liftamc', '5000']);
   assert.deepEqual(fixed.problems, []);
+});
+
+test('the round-off uses an income or expense ledger of that name; one elsewhere stops it', async () => {
+  const rounded = copyOf();
+  tbRow(rounded, 'Maintenance Charges').amount = -3600.40;
+  const blocker = 'A ledger named "Round Off" already exists outside Income and Expenses: rename it before importing';
+
+  // an active income ledger spelt another way takes the round-off; no second ledger is made
+  const s = await society();
+  const code = await val(s.ca, 'SELECT public.create_ledger($1,$2,$3)', [s.societyId, await groupId(s, 'income'), 'Round-off']);
+  await approve(s, rounded);
+  assert.equal((await trialBalance(s)).byCode[code], 0.40);
+  assert.equal((await db.query(`SELECT count(*)::int AS n FROM accounts WHERE society_id = $1 AND public.import_norm(name) = 'roundoff'`,
+    [s.societyId])).rows[0].n, 1);
+
+  // a "Round Off" outside Income and Expenses blocks the import, but only when a round-off is needed
+  const t = await society();
+  await val(t.ca, 'SELECT public.create_ledger($1,$2,$3)', [t.societyId, await groupId(t, 'current_liabilities'), 'Round Off']);
+  await uploadImport(db, t.ca, t.societyId, rounded);
+  const m = (await show(t)).match;
+  assert.deepEqual([m.can_submit, m.blocker], [false, blocker]);
+  await assert.rejects(q(t.ca, 'SELECT public.submit_books_import($1)', [t.societyId]), { message: blocker });
+  await uploadImport(db, t.ca, t.societyId, SAMPLE);
+  assert.deepEqual(pickMatch(await show(t)), [true, null]);
+
+  // so does a Ledgers row that would make one there
+  const u = await society();
+  const outside = copyOf(rounded);
+  outside.ledgers.push({ row: outside.ledgers.length + 2, name: 'Round Off', head: 'other_liability', flat: null, asset_type: null,
+    put_to_use: null, acc_dep: 0, opening: 0 });
+  await uploadImport(db, u.ca, u.societyId, outside);
+  assert.deepEqual(pickMatch(await show(u)), [false, blocker]);
+
+  // an inactive expense "Round Off" cannot take it either
+  const w = await society();
+  const off = await val(w.ca, 'SELECT public.create_ledger($1,$2,$3)', [w.societyId, await groupId(w, 'expenses'), 'Round Off']);
+  await q(w.ca, 'SELECT public.set_ledger_active($1,$2,false)', [w.societyId, off]);
+  await uploadImport(db, w.ca, w.societyId, rounded);
+  assert.deepEqual(pickMatch(await show(w)), [false, '"Round Off" is inactive in Sahvaas: activate it before importing']);
+});
+
+test('a Ledgers name Sahvaas cannot give a ledger is a problem', async () => {
+  const s = await society();
+  const d = copyOf();
+  const add = (name) => d.ledgers.push({ row: d.ledgers.length + 2, name, head: 'expense', flat: null, asset_type: null, put_to_use: null,
+    acc_dep: 0, opening: 0 });
+  add(' Q ');
+  add('L'.repeat(129));
+  add('M'.repeat(128));
+  await uploadImport(db, s.ca, s.societyId, d);
+  const rowOf = (name) => d.ledgers.find((l) => l.name === name).row;
+  assert.deepEqual((await show(s)).problems, [' Q ', 'L'.repeat(129)].map((name) =>
+    ({ sheet: 'Ledgers', row: rowOf(name), message: 'A name must be 2 to 128 characters' })));
 });

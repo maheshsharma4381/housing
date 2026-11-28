@@ -235,6 +235,8 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
     judged AS (
         SELECT x.*,
             CASE
+                -- chart_name's rule: the approval makes ledgers, vendors and assets by these names
+                WHEN length(x.name) NOT BETWEEN 2 AND 128 THEN 'A name must be 2 to 128 characters'
                 WHEN x.dup THEN format('Two ledgers are named "%s"', x.name)
                 WHEN x.head = 'member' AND x.unit IS NULL THEN format('Flat "%s" is not in Sahvaas', coalesce(x.flat_label, x.name))
                 WHEN x.head = 'vendor' AND x.ven_n > 1 THEN format('Two vendors in Sahvaas are named "%s"', x.name)
@@ -605,7 +607,7 @@ RETURNS JSONB AS $$
         SELECT b.society_id, b.as_of FROM book_imports b WHERE b.id = p_import_id
     ),
     led AS (    -- each Ledgers row with its target
-        SELECT l.row_no, l.name, l.norm, l.opening, t.target
+        SELECT l.row_no, l.name, l.norm, l.head, l.opening, t.target
         FROM book_import_ledgers l
         JOIN jsonb_to_recordset(coalesce(p_targets, '[]'::jsonb)) AS t(row_no INT, target TEXT) ON t.row_no = l.row_no
         WHERE l.import_id = p_import_id
@@ -700,25 +702,46 @@ RETURNS JSONB AS $$
                coalesce(-sum(s.ours) FILTER (WHERE s.ours < 0), 0) AS our_credit,
                coalesce(sum(abs(s.difference)), 0) AS total_difference,
                -- a round-off cannot change the asset register
-               coalesce(bool_or(s.difference <> 0 AND (s.key LIKE 'A:%' OR s.key = 'L:1590')), false) AS asset_differs
+               coalesce(bool_or(s.difference <> 0 AND (s.key LIKE 'A:%' OR s.key = 'L:1590')), false) AS asset_differs,
+               -- the Round Off line approval would post: what balances the targets' moves to the old figures
+               coalesce(-sum(s.difference) FILTER (WHERE s.key NOT LIKE 'X:%'), 0) AS round_off
         FROM shown s
     ),
     their_tb AS (  -- the old trial balance's own totals, row by row
         SELECT coalesce(sum(tb.amount) FILTER (WHERE tb.amount > 0), 0) AS debit,
                coalesce(-sum(tb.amount) FILTER (WHERE tb.amount < 0), 0) AS credit
         FROM book_import_tb tb WHERE tb.import_id = p_import_id
+    ),
+    -- a round-off goes to an active income or expense ledger named Round Off (any spelling), already in Sahvaas
+    -- or made from a Ledgers row; else to a new 'Round Off' in Expenses, which another ledger of that name stops
+    -- (ledger names are unique)
+    round_off_home AS (
+        SELECT CASE
+            WHEN EXISTS (SELECT 1 FROM accounts a WHERE a.society_id = imp.society_id AND a.is_active
+                         AND a.type IN ('income', 'expense') AND import_norm(a.name) = 'roundoff')
+              OR EXISTS (SELECT 1 FROM led l WHERE l.target = 'N:roundoff' AND l.head IN ('income', 'expense')) THEN NULL
+            WHEN EXISTS (SELECT 1 FROM accounts a WHERE a.society_id = imp.society_id AND lower(a.name) = 'round off'
+                         AND a.type NOT IN ('income', 'expense'))
+              OR EXISTS (SELECT 1 FROM led l WHERE l.target = 'N:roundoff' AND lower(l.name) = 'round off') THEN
+                'A ledger named "Round Off" already exists outside Income and Expenses: rename it before importing'
+            WHEN EXISTS (SELECT 1 FROM accounts a WHERE a.society_id = imp.society_id AND lower(a.name) = 'round off') THEN
+                '"Round Off" is inactive in Sahvaas: activate it before importing'
+        END AS blocker
+        FROM imp
     )
     SELECT jsonb_build_object(
         'rows', s.rows,
         'their_debit', t.debit, 'their_credit', t.credit, 'our_debit', s.our_debit, 'our_credit', s.our_credit,
         'total_difference', s.total_difference,
-        'can_submit', p_problem_count IS NOT DISTINCT FROM 0 AND s.total_difference <= 1 AND NOT s.asset_differs,
+        'can_submit', p_problem_count IS NOT DISTINCT FROM 0 AND s.total_difference <= 1 AND NOT s.asset_differs
+                      AND (s.round_off = 0 OR h.blocker IS NULL),
         'blocker', CASE
             WHEN p_problem_count IS DISTINCT FROM 0 THEN 'Fix the problems first'
             WHEN s.total_difference > 1 THEN format('The trial balance does not match: differences add up to %s', money_text(s.total_difference))
             WHEN s.asset_differs THEN 'Fixed assets must match the old trial balance exactly'
+            WHEN s.round_off <> 0 THEN h.blocker
         END)
-    FROM summed s CROSS JOIN their_tb t
+    FROM summed s CROSS JOIN their_tb t CROSS JOIN round_off_home h
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 -- The match on its own (submit and approval): the targets once, and the problems counted from them
@@ -1210,11 +1233,12 @@ BEGIN
     FROM (SELECT r ->> 'key' AS key, (r ->> 'difference')::numeric AS difference FROM jsonb_array_elements(v_match -> 'rows') r) x
     WHERE x.difference <> 0 AND x.key NOT LIKE 'X:%';
     IF (v_totals ->> 'round_off')::numeric <> 0 THEN
+        -- an active income or expense ledger named Round Off, else a new one (the match made sure it can be made)
         v_code := NULL;
         SELECT a.code INTO v_code FROM accounts a
-        WHERE a.society_id = p_society_id AND a.is_active AND account_group_key(a.group_id) = 'expenses'
+        WHERE a.society_id = p_society_id AND a.is_active AND a.type IN ('income', 'expense')
           AND import_norm(a.name) = 'roundoff'
-        ORDER BY a.code
+        ORDER BY a.type = 'expense' DESC, a.code
         LIMIT 1;
         IF v_code IS NULL THEN
             v_code := import_add_ledger(p_society_id, 'expenses', 'Round Off');
