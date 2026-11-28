@@ -20192,24 +20192,24 @@ RETURNS TEXT AS $$
     FROM units u WHERE u.id = p_unit_id
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
--- Every normalised name a Flat cell may give a flat: its number or its wing and number, with or without "Flat"
--- (so its label, '101' or 'A-101', and what Sahvaas shows, 'Flat 101', both match)
-CREATE OR REPLACE FUNCTION public.import_flat_keys(p_society_id UUID)
-RETURNS TABLE (unit_id UUID, k TEXT) AS $$
-    SELECT DISTINCT u.id, x.k
+-- Every normalised name a Flat cell may give a flat, once each: its number or its wing and number, with or
+-- without "Flat" (so its label, '101' or 'A-101', and what Sahvaas shows, 'Flat 101', all match).
+-- unit_id is NULL when the name fits several flats (101 in two wings).
+CREATE OR REPLACE FUNCTION public.import_flat_index(p_society_id UUID)
+RETURNS TABLE (k TEXT, unit_id UUID) AS $$
+    SELECT x.k, CASE WHEN count(DISTINCT u.id) = 1 THEN (array_agg(u.id))[1] END
     FROM units u
     JOIN wings w ON w.id = u.wing_id
     CROSS JOIN LATERAL unnest(ARRAY[import_norm(u.unit_number), import_norm(w.name || u.unit_number)]) AS n(k)
     CROSS JOIN LATERAL (VALUES (n.k), ('flat' || n.k)) AS x(k)
     WHERE u.society_id = p_society_id AND n.k <> ''
+    GROUP BY x.k
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 -- The flat a Flat cell names: by its label, by its number when unique, or by wing and number. NULL when none or several.
 CREATE OR REPLACE FUNCTION public.import_flat_unit(p_society_id UUID, p_label TEXT)
 RETURNS UUID AS $$
-    SELECT CASE WHEN count(DISTINCT f.unit_id) = 1 THEN (array_agg(f.unit_id))[1] END
-    FROM import_flat_keys(p_society_id) f
-    WHERE f.k = import_norm(p_label)
+    SELECT f.unit_id FROM import_flat_index(p_society_id) f WHERE f.k = import_norm(p_label)
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 -- The group (system_key) a ledger head's ledgers sit under; NULL for members, vendors and fixed assets
@@ -20268,13 +20268,15 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
         FROM vendors v JOIN imp ON v.society_id = imp.society_id
         GROUP BY 1
     ),
-    -- import_flat_unit, with the flats' keys worked out once for every Member row
-    fk AS MATERIALIZED (
-        SELECT f.* FROM imp CROSS JOIN LATERAL import_flat_keys(imp.society_id) f
+    -- the same index import_flat_unit reads, built once and joined on the Member rows' normalised Flat cell
+    flats AS MATERIALIZED (
+        SELECT f.k, f.unit_id FROM imp CROSS JOIN LATERAL import_flat_index(imp.society_id) f
     ),
     lrows AS (
         SELECT l.*, import_head_group(l.head) AS gkey,
-               l.row_no > min(l.row_no) OVER (PARTITION BY l.norm) AS dup
+               l.row_no > min(l.row_no) OVER (PARTITION BY l.norm) AS dup,
+               CASE WHEN l.head = 'member' THEN import_norm(coalesce(l.flat_label, l.name)) END AS flat_norm,
+               CASE WHEN l.head = 'fixed_asset' THEN import_norm(l.asset_type) END AS asset_norm
         FROM book_import_ledgers l WHERE l.import_id = p_import_id
     ),
     resolved AS (
@@ -20282,10 +20284,7 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
                flat.unit_id AS unit, ven.n AS ven_n, ven.id AS ven_id, ast.code AS asset_code
         FROM lrows r
         CROSS JOIN imp
-        LEFT JOIN LATERAL (
-            SELECT CASE WHEN count(DISTINCT f.unit_id) = 1 THEN (array_agg(f.unit_id))[1] END AS unit_id
-            FROM fk f WHERE r.head = 'member' AND f.k = import_norm(coalesce(r.flat_label, r.name))
-        ) flat ON true
+        LEFT JOIN flats flat ON flat.k = r.flat_norm
         -- a ledger head: the CA's mapping wins, else a ledger of the same name (active, under the head's group, first)
         LEFT JOIN LATERAL (
             SELECT a.code, a.name, a.gkey FROM acc a
@@ -20298,8 +20297,7 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
         -- a fixed asset: the asset-type ledger of that name (the template lists asset_ledgers() names)
         LEFT JOIN LATERAL (
             SELECT a.code FROM acc a
-            WHERE r.head = 'fixed_asset' AND a.is_active AND a.gkey = 'fixed_assets' AND a.code <> '1590'
-              AND a.norm = import_norm(r.asset_type) AND a.norm <> ''
+            WHERE r.asset_norm <> '' AND a.norm = r.asset_norm AND a.is_active AND a.gkey = 'fixed_assets' AND a.code <> '1590'
             ORDER BY a.code
             LIMIT 1
         ) ast ON true
@@ -20342,8 +20340,9 @@ $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 -- ============================================================================
 -- 4. PROBLEMS: File, Ledgers, Transactions; in sheet then row order
 --    A voucher is the lines with the same date, voucher type (any case) and voucher no.
+--    p_targets: book_import_targets(p_import_id) as a JSON array, so a caller works the targets out once.
 -- ============================================================================
-CREATE OR REPLACE FUNCTION public.book_import_problem_list(p_import_id UUID)
+CREATE OR REPLACE FUNCTION public.book_import_problem_list(p_import_id UUID, p_targets JSONB)
 RETURNS TABLE (sheet TEXT, row_no INT, message TEXT, ord BIGINT) AS $$
     WITH imp AS (
         SELECT b.* FROM book_imports b WHERE b.id = p_import_id
@@ -20385,7 +20384,9 @@ RETURNS TABLE (sheet TEXT, row_no INT, message TEXT, ord BIGINT) AS $$
         HAVING coalesce(-sum(l.opening) FILTER (WHERE l.head = 'acc_dep'), 0) <> coalesce(sum(l.acc_dep) FILTER (WHERE l.head = 'fixed_asset'), 0)
         UNION ALL
         -- Ledgers
-        SELECT 1, t.row_no, 1, t.problem FROM book_import_targets(p_import_id) t WHERE t.problem IS NOT NULL
+        SELECT 1, t.row_no, 1, t.problem
+        FROM jsonb_to_recordset(coalesce(p_targets, '[]'::jsonb)) AS t(row_no INT, problem TEXT)
+        WHERE t.problem IS NOT NULL
         UNION ALL
         -- Transactions
         SELECT 2, li.row_no, 1, format('Ledger "%s" is not in the Ledgers sheet', li.ledger_name)
@@ -20415,7 +20416,7 @@ $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 CREATE OR REPLACE FUNCTION public.book_import_problems(p_import_id UUID)
 RETURNS JSONB AS $$
     SELECT coalesce(jsonb_agg(jsonb_build_object('sheet', p.sheet, 'row', p.row_no, 'message', p.message) ORDER BY p.ord), '[]'::jsonb)
-    FROM book_import_problem_list(p_import_id) p
+    FROM book_import_problem_list(p_import_id, (SELECT jsonb_agg(to_jsonb(t)) FROM book_import_targets(p_import_id) t)) p
     WHERE p.ord <= 200
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
@@ -20571,6 +20572,7 @@ CREATE OR REPLACE FUNCTION public.books_import(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
     v_imp book_imports%ROWTYPE;
+    v_targets JSONB;
     v_ledgers JSONB := '[]'::jsonb;
     v_counts JSONB;
     v_problem_count INT := 0;
@@ -20582,7 +20584,13 @@ BEGIN
     SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone';
 
     IF v_imp.id IS NOT NULL THEN
-        WITH t AS (SELECT * FROM book_import_targets(v_imp.id))
+        -- the targets once, for the ledger rows, the counts and the problems
+        SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) INTO v_targets FROM book_import_targets(v_imp.id) t;
+
+        WITH t AS (
+            SELECT * FROM jsonb_to_recordset(v_targets)
+                AS x(row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id UUID, vendor_id UUID, action TEXT)
+        )
         SELECT coalesce(jsonb_agg(jsonb_build_object(
                    'row', t.row_no, 'name', t.name, 'head', t.head, 'action', t.action, 'code', t.code,
                    'sahvaas_name', CASE
@@ -20614,7 +20622,7 @@ BEGIN
             SELECT count(*), coalesce(jsonb_agg(jsonb_build_object('sheet', p.sheet, 'row', p.row_no, 'message', p.message)
                                                 ORDER BY p.ord) FILTER (WHERE p.ord <= 200), '[]'::jsonb)
             INTO v_problem_count, v_problems
-            FROM book_import_problem_list(v_imp.id) p;
+            FROM book_import_problem_list(v_imp.id, v_targets) p;
         END IF;
     END IF;
 
@@ -20646,12 +20654,12 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.import_norm(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_flat_label(UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.import_flat_keys(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_flat_index(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_flat_unit(UUID, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_head_group(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_draft(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_targets(UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.book_import_problem_list(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_problem_list(UUID, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_problems(UUID) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.books_import_template_data(UUID) FROM PUBLIC, anon;

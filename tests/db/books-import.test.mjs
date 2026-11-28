@@ -44,6 +44,30 @@ test('a flat is found by its label, its number when unique, or its wing and numb
   const flat = async (label) => (await db.query('SELECT public.import_flat_unit($1,$2) AS id', [G.societyId, label])).rows[0].id;
   assert.deepEqual([await flat('101'), await flat('A-101'), await flat('b 101'), await flat('Flat B-101'), await flat('102')],
     [null, G.u101, b101, b101, G.u102]);
+
+  // the Ledgers rows resolve from the same index
+  const d = copyOf();
+  d.ledgers.push({ ...d.ledgers.find((l) => l.name === 'Om Electricals'), row: d.ledgers.length + 2, name: 'Rao B-101', head: 'member', flat: 'B-101' });
+  await upload(G, d);
+  const b = await show(G);
+  assert.deepEqual(b.problems, [{ sheet: 'Ledgers', row: row(d, 'Sharma 101').row, message: 'Flat "101" is not in Sahvaas' }]);
+  assert.deepEqual([row(b, 'Rao B-101').action, row(b, 'Rao B-101').sahvaas_name], ['match', 'Flat B-101']);
+});
+
+test('a society with 600 flats resolves 600 Member rows', async () => {
+  const H = await makeImportSociety(db, 'h');
+  const numbers = Array.from({ length: 600 }, (_, i) => String(1001 + i));
+  await q(H.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [H.societyId, JSON.stringify(numbers.map((n) => ({ unit_number: n })))]);
+  const d = copyOf();
+  for (const n of numbers) {
+    d.ledgers.push({ row: d.ledgers.length + 2, name: `Member ${n}`, head: 'member', flat: n, asset_type: null, put_to_use: null, acc_dep: 0, opening: 0 });
+  }
+  await upload(H, d);
+  const b = await show(H);
+  assert.deepEqual(b.problems, []);
+  const members = b.ledgers.filter((l) => l.name.startsWith('Member '));
+  assert.equal(members.length, 600);
+  assert.deepEqual(members.filter((l) => l.action !== 'match' || l.sahvaas_name !== `Flat ${l.name.slice(7)}`), []);
 });
 
 test('only the CA or accountant uploads', async () => {
