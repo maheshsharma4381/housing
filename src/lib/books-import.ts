@@ -29,7 +29,7 @@ export const HEADS: { key: HeadKey; label: string }[] = [
   { key: 'expense', label: 'Expense' },
   { key: 'bank', label: 'Bank' },
   { key: 'cash', label: 'Cash' },
-  { key: 'fund', label: 'Fund' },
+  { key: 'fund', label: 'Fund / Reserve' },
   { key: 'duties_taxes', label: 'Duties & taxes' },
   { key: 'other_liability', label: 'Other liability' },
   { key: 'investment', label: 'Investment' },
@@ -293,13 +293,18 @@ const HOW_TO_FILL: Cell[][] = [
   ['3. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
   ['4. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance.'],
   ['5. Dates are DD-MM-YYYY. Amounts are plain numbers.'],
+  ['Fund / Reserve covers share capital and the Income & Expenditure account.'],
   [null],
-  ['Examples'],
-  ['Bank balance of 80,000: Ledgers row with Head "Bank" and Opening debit 80000.'],
-  ['Member owes 4,000: Head "Member", Flat 101, Opening debit 4000. If the member paid in advance, use Opening credit.'],
-  ['Lift bought for 3,00,000: Head "Fixed asset", pick an Asset type, enter the Put-to-use date, Accumulated depreciation and Opening debit 300000.'],
-  ['Repair bill of 2,000: Transactions, Voucher type "Bill", Voucher no B-1. Debit 2000 on the Repairs ledger, Credit 2000 on the vendor ledger.'],
-  ['Maintenance received of 5,000: Voucher type "Receipt". Debit 5000 on the Bank ledger, Credit 5000 on the member ledger.'],
+  ['Example 1: a bill'],
+  ['Repair bill of 2,000 for the pump. Voucher type "Bill", Voucher no B-1. Debit 2000 on Repairs, Credit 2000 on the vendor.'],
+  ['Example 2: a receipt'],
+  ['Maintenance of 5,000 received in the bank. Voucher type "Receipt". Debit 5000 on the Bank ledger, Credit 5000 on the member.'],
+  ['Example 3: an expense with TDS'],
+  ['Fee of 10,000 with 1,000 TDS cut. Voucher type "Payment". Debit 10000 on the expense, Credit 9000 on Bank, Credit 1000 on TDS payable.'],
+  ['Example 4: a vendor bill on credit'],
+  ['Bill of 8,000 not yet paid. Voucher type "Bill". Debit 8000 on the expense, Credit 8000 on the vendor. Pay it later with a Payment voucher.'],
+  ['Example 5: a cash-basis conversion entry'],
+  ['If your books do not track dues from members, add each member as a Member row on Ledgers. Then pass one Journal in Transactions: debit the members, credit the Income & Expenditure account or a fund.'],
 ];
 
 export function buildImportTemplate(data: TemplateData): WriteSheet[] {
@@ -313,7 +318,7 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
   // Hidden sheet: version in B1, then the dropdown lists from row 3.
   const listRows = Math.max(HEADS.length, data.asset_types.length, data.flats.length, VOUCHER_TYPES.length);
   const hidden: Cell[][] = [
-    ['Version', TEMPLATE_VERSION],
+    ['template', TEMPLATE_VERSION],
     ['Heads', 'Asset types', 'Voucher types', 'Flats'],
   ];
   for (let i = 0; i < listRows; i++) {

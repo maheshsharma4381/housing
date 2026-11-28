@@ -6,6 +6,7 @@ import {
   chunks,
   parseAmount,
   parseDate,
+  HEADS,
   parseImportWorkbook,
   TEMPLATE_VERSION,
 } from '../../src/lib/books-import.ts';
@@ -165,4 +166,23 @@ test('the template pre-fills ledgers, flats and vendors with dropdowns', () => {
 test('chunks splits rows', () => {
   assert.deepEqual(chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   assert.deepEqual(chunks([], 3), []);
+});
+
+test('head labels, version cell and How to fill examples match the plan', () => {
+  assert.deepEqual(
+    HEADS.map(h => h.label),
+    ['Income', 'Expense', 'Bank', 'Cash', 'Fund / Reserve', 'Duties & taxes', 'Other liability', 'Investment', 'Loans & advances', 'Other asset', 'Member', 'Vendor', 'Fixed asset', 'Accumulated depreciation']
+  );
+  const sheets = buildImportTemplate({ society_name: 'S', ledgers: [{ name: 'Reserve', head: 'fund' }], flats: [], vendors: [], asset_types: [] });
+  const hidden = sheets.find(s => s.name === '_sahvaas')!;
+  assert.deepEqual(hidden.rows[0], ['template', 'books-import-v1']);
+  assert.equal(sheets[1].rows[1][1], 'Fund / Reserve');
+  const how = sheets[0].rows.map(r => String(r[0] ?? '')).join(' | ');
+  assert.match(how, /Fund \/ Reserve covers share capital and the Income & Expenditure account/);
+  for (const k of ['Example 1: a bill', 'Example 2: a receipt', 'Example 3: an expense with TDS', 'Example 4: a vendor bill on credit', 'Example 5: a cash-basis conversion entry']) {
+    assert.ok(how.includes(k), k);
+  }
+  // a Fund / Reserve label must parse back to the fund head
+  const r = parseImportWorkbook(sheets.map(s => ({ name: s.name, hidden: !!s.hidden, rows: s.rows })));
+  assert.equal(r.ledgers[0].head, 'fund');
 });
