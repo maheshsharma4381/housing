@@ -15,6 +15,7 @@
 --   8. Submit and withdraw
 --   9. Approval: the vouchers posted, go-live and the committee's decision
 --  10. The summary opening (026) and year locks know the import
+--  11. Corrections: an imported voucher reversed and posted again, dues kept in step
 -- ============================================================================
 
 -- ============================================================================
@@ -588,7 +589,19 @@ BEGIN
         'totals', v_totals,     -- {flat_dues, flat_advances, vendor_payables, round_off} go-live will make
         'can_undo', false,      -- Task 7
         'undo_blocker', NULL,   -- Task 7
-        'corrections', '[]'::jsonb -- Task 6
+        -- the corrections waiting for the committee, oldest first, each with the voucher's lines now and as corrected
+        'corrections', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+                       'id', c.id, 'voucher_id', c.voucher_id, 'label', import_voucher_label(v.voucher_key, v.voucher_type, v.voucher_no),
+                       'date', v.entry_date, 'reason', c.reason, 'prepared_by', c.prepared_by, 'prepared_by_name', p.full_name,
+                       'created_at', c.created_at,
+                       'old_lines', import_lines_view(p_society_id, import_journal_lines(v.journal_entry_id)),
+                       'lines', import_lines_view(p_society_id, c.lines)
+                   ) ORDER BY c.created_at)
+            FROM book_import_corrections c
+            JOIN book_import_vouchers v ON v.id = c.voucher_id
+            LEFT JOIN profiles p ON p.id = c.prepared_by
+            WHERE c.import_id = v_imp.id AND c.status = 'submitted'), '[]'::jsonb)
     );
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
@@ -1389,6 +1402,439 @@ END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
+-- 11. CORRECTIONS
+--    An imported voucher (the opening included) is never edited: the preparer proposes its new lines, or none to
+--    remove it, with a reason; a committee member other than the preparer approves. Approval reverses the
+--    voucher's current journal (import.voucher_reversed, party lines kept) and posts the new lines
+--    (import.voucher_corrected), both on the voucher's date, or the first open day when that year is locked. Each
+--    flat whose balance moves gets the change as payable items, and each vendor's opening payable follows its new
+--    balance on D (while unpaid). Lines are kept as post_journal takes them: {code, amount, party}, a flat on 1200
+--    and a vendor on 2000 with the party.
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS book_import_corrections (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
+    voucher_id UUID NOT NULL REFERENCES book_import_vouchers(id) ON DELETE CASCADE,
+    lines JSONB NOT NULL DEFAULT '[]'::jsonb,  -- [] removes the voucher
+    reason TEXT NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'approved', 'rejected', 'withdrawn')),
+    prepared_by UUID REFERENCES profiles(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    decided_by UUID REFERENCES profiles(id),  -- who approved, rejected or withdrew it
+    decided_at TIMESTAMPTZ,
+    decision_note TEXT
+);
+-- One waiting correction per voucher
+CREATE UNIQUE INDEX IF NOT EXISTS uq_book_import_correction_waiting ON book_import_corrections (voucher_id) WHERE status = 'submitted';
+ALTER TABLE book_import_corrections ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_import_corrections_select ON book_import_corrections;
+CREATE POLICY book_import_corrections_select ON book_import_corrections
+    FOR SELECT USING (EXISTS (SELECT 1 FROM book_imports b WHERE b.id = import_id
+                              AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
+REVOKE INSERT, UPDATE, DELETE ON book_import_corrections FROM PUBLIC, anon, authenticated;
+
+-- A journal's lines by the journal: a correction reads and reverses a voucher's current journal (and an undo will
+-- reverse every import journal); without it each read scans the society's ledger
+CREATE INDEX IF NOT EXISTS idx_ledger_entries_journal ON ledger_entries (journal_entry_id);
+
+-- What a voucher is called in narrations and lists, as its imported narration calls it: 'Receipt R-1',
+-- 'voucher 7' (no voucher type), 'opening balances'
+CREATE OR REPLACE FUNCTION public.import_voucher_label(p_key TEXT, p_type TEXT, p_no TEXT)
+RETURNS TEXT AS $$
+    SELECT CASE WHEN p_key = 'opening' THEN 'opening balances' ELSE coalesce(p_type, 'voucher') || ' ' || p_no END
+$$ LANGUAGE sql IMMUTABLE;
+
+-- A journal's lines as post_journal takes them, {code, amount, party} (party only on party lines): debits first,
+-- then by ledger. [] for no journal.
+CREATE OR REPLACE FUNCTION public.import_journal_lines(p_journal_entry_id UUID)
+RETURNS JSONB AS $$
+    SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('code', a.code, 'amount', l.amount, 'party', l.party_key))
+                              ORDER BY l.amount < 0, a.code, l.party_key), '[]'::jsonb)
+    FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+    WHERE l.journal_entry_id = p_journal_entry_id
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- What Sahvaas calls these parties (flats and vendors by their keys; NULL: every one), by 025 party_name's rule
+-- ('Flat 101', 'Flat A-101' when another wing has a 101): the flats worked out together in one pass over the
+-- society's flats, not one party_name call (a scan of them) each
+CREATE OR REPLACE FUNCTION public.import_party_names(p_society_id UUID, p_parties TEXT[])
+RETURNS TABLE (party TEXT, name TEXT) AS $$
+    SELECT f.party, f.name
+    FROM (
+        SELECT u.id::text AS party,
+               'Flat ' || CASE WHEN count(*) OVER (PARTITION BY u.unit_number) > 1 THEN w.name || '-' ELSE '' END || u.unit_number AS name
+        FROM units u JOIN wings w ON w.id = u.wing_id
+        WHERE u.society_id = p_society_id AND (p_parties IS NULL OR cardinality(p_parties) > 0)
+    ) f
+    WHERE p_parties IS NULL OR f.party = ANY (p_parties)
+    UNION ALL
+    SELECT ve.id::text, party_name(p_society_id, 'vendor', ve.id::text)
+    FROM vendors ve
+    WHERE ve.society_id = p_society_id AND (p_parties IS NULL OR ve.id::text = ANY (p_parties))
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- {code, amount, party} lines as the screens show them: {code, ledger_name, unit_id, vendor_id, party_name, amount}.
+-- p_names: {party: name} when the caller worked the names out already (a page of vouchers), else they are here.
+CREATE OR REPLACE FUNCTION public.import_lines_view(p_society_id UUID, p_lines JSONB, p_names JSONB DEFAULT NULL)
+RETURNS JSONB AS $$
+    WITH x AS (
+        SELECT e.line ->> 'code' AS code, e.line ->> 'party' AS party, (e.line ->> 'amount')::numeric AS amount, e.ord
+        FROM jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) WITH ORDINALITY AS e(line, ord)
+    ),
+    names AS (
+        SELECT coalesce(p_names, (
+            SELECT jsonb_object_agg(n.party, n.name)
+            FROM import_party_names(p_society_id, ARRAY(SELECT DISTINCT x.party FROM x WHERE x.party IS NOT NULL)) n), '{}'::jsonb) AS m
+    )
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'code', x.code, 'ledger_name', a.name,
+               'unit_id', CASE WHEN x.code <> '2000' THEN x.party END,
+               'vendor_id', CASE WHEN x.code = '2000' THEN x.party END,
+               'party_name', names.m ->> x.party, 'amount', x.amount) ORDER BY x.ord), '[]'::jsonb)
+    FROM x
+    CROSS JOIN names
+    LEFT JOIN accounts a ON a.society_id = p_society_id AND a.code = x.code
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The exact opposite of a journal, each line keeping its party (011's ledger_reverse drops it). NULL when there is
+-- no journal or nothing to reverse.
+CREATE OR REPLACE FUNCTION public.import_reverse_journal(p_journal_entry_id UUID, p_reversal_type TEXT, p_event_id UUID,
+                                                         p_date DATE, p_narration TEXT)
+RETURNS UUID AS $$
+DECLARE
+    v_society UUID;
+    v_lines JSONB;
+BEGIN
+    SELECT society_id INTO v_society FROM journal_entries WHERE id = p_journal_entry_id;
+    IF v_society IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT jsonb_agg(jsonb_build_object('code', a.code, 'amount', -l.amount, 'party', l.party_key) ORDER BY l.amount > 0, a.code, l.party_key)
+    INTO v_lines
+    FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+    WHERE l.journal_entry_id = p_journal_entry_id;
+    IF v_lines IS NULL THEN
+        RETURN NULL;
+    END IF;
+    RETURN post_journal(v_society, p_date, p_reversal_type, p_event_id, p_narration, v_lines);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- The approved import's vouchers, by date in the order they were imported, at most p_limit (1 to 500). A search
+-- matches the voucher no, the imported narration, or a ledger or party name on its current lines, in any case.
+--   [{id, date, voucher_type, voucher_no, narration, status, pending_correction_id, lines}]
+CREATE OR REPLACE FUNCTION public.books_import_vouchers(p_society_id UUID, p_search TEXT DEFAULT NULL, p_limit INT DEFAULT 100)
+RETURNS JSONB AS $$
+DECLARE
+    v_pat TEXT;
+BEGIN
+    IF NOT (can_view_financials(p_society_id) OR can_manage_accounts(p_society_id)) THEN
+        RAISE EXCEPTION 'You do not have access to this society''s accounts';
+    END IF;
+    IF btrim(coalesce(p_search, '')) <> '' THEN
+        v_pat := '%' || regexp_replace(lower(btrim(p_search)), '([%_\\])', '\\\1', 'g') || '%';
+    END IF;
+
+    -- Each step reads by key or against a set worked out once, never a join the planner must judge: it has no
+    -- statistics on the vouchers and journals an approval just wrote (as decide_books_import notes)
+    RETURN (
+        WITH v AS (
+            SELECT bv.id, bv.entry_date, bv.voucher_type, bv.voucher_no, bv.status, bv.journal_entry_id,
+                   o.narration, o.entry_number
+            FROM book_imports b
+            JOIN book_import_vouchers bv ON bv.import_id = b.id
+            -- the journal the import posted for it holds its imported narration (read by its key, one each)
+            LEFT JOIN LATERAL (
+                SELECT j.narration, j.entry_number FROM journal_entries j
+                WHERE j.society_id = p_society_id
+                  AND j.reference_event_type = CASE WHEN bv.voucher_key = 'opening' THEN 'import.opening' ELSE 'import.voucher' END
+                  AND j.reference_event_id = bv.id
+                LIMIT 1
+            ) o ON true
+            WHERE b.society_id = p_society_id AND b.status = 'approved'
+        ),
+        -- for a search: the journals with a line on a ledger or party of that name
+        hits AS (
+            SELECT DISTINCT l.journal_entry_id
+            FROM ledger_entries l
+            WHERE l.society_id = p_society_id
+              AND (l.account_id IN (SELECT a.id FROM accounts a WHERE a.society_id = p_society_id AND lower(a.name) LIKE v_pat)
+                   OR l.party_key IN (SELECT n.party FROM import_party_names(p_society_id, NULL) n WHERE lower(n.name) LIKE v_pat))
+        ),
+        picked AS (
+            SELECT v.* FROM v
+            WHERE v_pat IS NULL
+               OR lower(coalesce(v.voucher_no, '')) LIKE v_pat
+               OR lower(coalesce(v.narration, '')) LIKE v_pat
+               OR v.journal_entry_id IN (SELECT h.journal_entry_id FROM hits h)
+            ORDER BY v.entry_date, v.entry_number NULLS LAST, v.voucher_no
+            LIMIT greatest(1, least(coalesce(p_limit, 100), 500))
+        ),
+        -- the names of the parties on the page, once for the page
+        page_names AS (
+            SELECT coalesce(jsonb_object_agg(n.party, n.name), '{}'::jsonb) AS m
+            FROM import_party_names(p_society_id, ARRAY(
+                SELECT DISTINCT l.party_key FROM ledger_entries l
+                WHERE l.journal_entry_id IN (SELECT p.journal_entry_id FROM picked p) AND l.party_key IS NOT NULL)) n
+        )
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+                   'id', p.id, 'date', p.entry_date, 'voucher_type', p.voucher_type, 'voucher_no', p.voucher_no,
+                   'narration', p.narration, 'status', p.status,
+                   'pending_correction_id', (SELECT c.id FROM book_import_corrections c WHERE c.voucher_id = p.id AND c.status = 'submitted'),
+                   'lines', import_lines_view(p_society_id, import_journal_lines(p.journal_entry_id), pn.m)
+               ) ORDER BY p.entry_date, p.entry_number NULLS LAST, p.voucher_no), '[]'::jsonb)
+        FROM picked p CROSS JOIN page_names pn
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The preparer proposes a voucher's new lines, [{code} | {unit_id} | {vendor_id}, amount], or [] to remove it.
+-- Lines on fixed-asset ledgers (the asset types and 1590) are the asset register's: they may only be copied
+-- unchanged, so the opening can be corrected but a purchase cannot.
+CREATE OR REPLACE FUNCTION public.propose_import_correction(p_voucher_id UUID, p_lines JSONB, p_reason TEXT)
+RETURNS UUID AS $$
+DECLARE
+    v_v book_import_vouchers%ROWTYPE;
+    v_imp book_imports%ROWTYPE;
+    v_reason TEXT := nullif(btrim(coalesce(p_reason, '')), '');
+    v_line JSONB;
+    v_code TEXT;
+    v_unit TEXT;
+    v_vendor TEXT;
+    v_party TEXT;
+    v_active BOOLEAN;
+    v_amount NUMERIC;
+    v_sum NUMERIC := 0;
+    v_lines JSONB := '[]'::jsonb;
+    v_id UUID;
+BEGIN
+    SELECT * INTO v_v FROM book_import_vouchers WHERE id = p_voucher_id FOR UPDATE;
+    SELECT * INTO v_imp FROM book_imports WHERE id = v_v.import_id;
+    IF v_v.id IS NULL OR NOT can_manage_accounts(v_imp.society_id) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can correct an imported voucher';
+    END IF;
+    IF v_imp.status <> 'approved' THEN
+        RAISE EXCEPTION 'This import was undone';
+    END IF;
+    IF v_v.status = 'removed' THEN
+        RAISE EXCEPTION 'This voucher was removed';
+    END IF;
+    IF EXISTS (SELECT 1 FROM book_import_corrections WHERE voucher_id = v_v.id AND status = 'submitted') THEN
+        RAISE EXCEPTION 'A correction for this voucher is already waiting';
+    END IF;
+    IF v_reason IS NULL THEN
+        RAISE EXCEPTION 'Give a reason for the correction';
+    END IF;
+    IF jsonb_typeof(p_lines) IS DISTINCT FROM 'array' THEN
+        RAISE EXCEPTION 'Each line needs one of a ledger, a flat or a vendor';
+    END IF;
+
+    FOR v_line IN SELECT * FROM jsonb_array_elements(p_lines) LOOP
+        v_code := nullif(btrim(v_line ->> 'code'), '');
+        v_unit := nullif(btrim(v_line ->> 'unit_id'), '');
+        v_vendor := nullif(btrim(v_line ->> 'vendor_id'), '');
+        IF num_nonnulls(v_code, v_unit, v_vendor) <> 1 THEN
+            RAISE EXCEPTION 'Each line needs one of a ledger, a flat or a vendor';
+        END IF;
+        IF v_code IN ('1200', '2000', '2300') THEN
+            RAISE EXCEPTION 'Use a flat or vendor for members'' and vendors'' balances';
+        END IF;
+        v_party := NULL;
+        IF v_code IS NOT NULL THEN
+            v_active := NULL;
+            SELECT is_active INTO v_active FROM accounts WHERE society_id = v_imp.society_id AND code = v_code;
+            IF v_active IS NULL THEN
+                RAISE EXCEPTION 'Each line needs one of a ledger, a flat or a vendor';
+            ELSIF NOT v_active THEN
+                RAISE EXCEPTION 'Ledger % is inactive', v_code;
+            END IF;
+        ELSIF v_unit IS NOT NULL THEN
+            SELECT id::text INTO v_party FROM units WHERE society_id = v_imp.society_id AND id::text = v_unit;
+            v_code := '1200';
+        ELSE
+            SELECT id::text INTO v_party FROM vendors WHERE society_id = v_imp.society_id AND id::text = v_vendor;
+            v_code := '2000';
+        END IF;
+        IF v_code IN ('1200', '2000') AND v_party IS NULL THEN
+            RAISE EXCEPTION 'Each line needs one of a ledger, a flat or a vendor';
+        END IF;
+        v_amount := round(coalesce((v_line ->> 'amount')::numeric, 0), 2);
+        CONTINUE WHEN v_amount = 0;  -- as post_journal: a nil line posts nothing
+        v_lines := v_lines || jsonb_strip_nulls(jsonb_build_object('code', v_code, 'amount', v_amount, 'party', v_party));
+        v_sum := v_sum + v_amount;
+    END LOOP;
+    IF v_sum <> 0 THEN
+        RAISE EXCEPTION 'Debits and credits must be equal (difference %)', money_text(v_sum);
+    END IF;
+
+    IF EXISTS (
+        WITH fixed AS (
+            SELECT a.code::text AS code FROM accounts a
+            WHERE a.society_id = v_imp.society_id AND account_group_key(a.group_id) = 'fixed_assets'
+        ),
+        old AS (
+            SELECT o ->> 'code' AS code, (o ->> 'amount')::numeric AS amount
+            FROM jsonb_array_elements(import_journal_lines(v_v.journal_entry_id)) o WHERE o ->> 'code' IN (SELECT code FROM fixed)
+        ),
+        new AS (
+            SELECT n ->> 'code' AS code, (n ->> 'amount')::numeric AS amount
+            FROM jsonb_array_elements(v_lines) n WHERE n ->> 'code' IN (SELECT code FROM fixed)
+        )
+        (SELECT * FROM old EXCEPT ALL SELECT * FROM new)
+        UNION ALL
+        (SELECT * FROM new EXCEPT ALL SELECT * FROM old)
+    ) THEN
+        RAISE EXCEPTION 'This voucher has fixed-asset lines: correct it in the asset register';
+    END IF;
+
+    INSERT INTO book_import_corrections (import_id, voucher_id, lines, reason, status, prepared_by)
+    VALUES (v_imp.id, v_v.id, v_lines, v_reason, 'submitted', auth.uid())
+    RETURNING id INTO v_id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
+    VALUES (v_imp.society_id, auth.uid(), 'books_import.correction_proposed', 'books_import', v_imp.id::text,
+            jsonb_build_object('correction', v_id, 'voucher', v_v.id,
+                               'label', import_voucher_label(v_v.voucher_key, v_v.voucher_type, v_v.voucher_no), 'lines', v_lines),
+            v_reason);
+    RETURN v_id;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.withdraw_import_correction(p_correction_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_c book_import_corrections%ROWTYPE;
+    v_society UUID;
+BEGIN
+    SELECT * INTO v_c FROM book_import_corrections WHERE id = p_correction_id FOR UPDATE;
+    SELECT society_id INTO v_society FROM book_imports WHERE id = v_c.import_id;
+    IF v_c.id IS NULL OR NOT can_manage_accounts(v_society) THEN
+        RAISE EXCEPTION 'Only the society''s CA or accountant can correct an imported voucher';
+    END IF;
+    IF v_c.status <> 'submitted' THEN
+        RAISE EXCEPTION 'Only a waiting correction can be withdrawn';
+    END IF;
+    UPDATE book_import_corrections
+    SET status = 'withdrawn', decided_by = auth.uid(), decided_at = timezone('utc'::text, now())
+    WHERE id = v_c.id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_society, auth.uid(), 'books_import.correction_withdrawn', 'books_import', v_c.import_id::text,
+            jsonb_build_object('correction', v_c.id, 'voucher', v_c.voucher_id));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- The committee approves a correction (reversal, new lines, dues in step) or rejects it with a reason
+CREATE OR REPLACE FUNCTION public.decide_import_correction(p_correction_id UUID, p_approve BOOLEAN, p_note TEXT DEFAULT NULL)
+RETURNS JSONB AS $$
+DECLARE
+    v_c book_import_corrections%ROWTYPE;
+    v_imp book_imports%ROWTYPE;
+    v_v book_import_vouchers%ROWTYPE;
+    v_note TEXT := nullif(btrim(coalesce(p_note, '')), '');
+    v_society TEXT;
+    v_label TEXT;
+    v_date DATE;
+    v_for TEXT := '';
+    v_old JSONB;
+    v_reversal UUID;
+    v_journal UUID;
+    v_row RECORD;
+    v_balance NUMERIC;
+BEGIN
+    SELECT * INTO v_c FROM book_import_corrections WHERE id = p_correction_id FOR UPDATE;
+    SELECT * INTO v_imp FROM book_imports WHERE id = v_c.import_id;
+    IF v_c.id IS NULL OR NOT (is_platform_admin() OR is_society_admin(v_imp.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can approve a correction';
+    END IF;
+    IF v_c.status <> 'submitted' THEN
+        RAISE EXCEPTION 'This correction is not waiting for approval';
+    END IF;
+    IF v_c.prepared_by = auth.uid() THEN
+        RAISE EXCEPTION 'You submitted this; another committee member must approve it';
+    END IF;
+    SELECT * INTO v_v FROM book_import_vouchers WHERE id = v_c.voucher_id FOR UPDATE;
+    v_label := import_voucher_label(v_v.voucher_key, v_v.voucher_type, v_v.voucher_no);
+    v_society := (SELECT name FROM societies WHERE id = v_imp.society_id);
+
+    IF NOT coalesce(p_approve, false) THEN
+        IF v_note IS NULL THEN
+            RAISE EXCEPTION 'Give a reason for rejecting';
+        END IF;
+        UPDATE book_import_corrections
+        SET status = 'rejected', decided_by = auth.uid(), decided_at = timezone('utc'::text, now()), decision_note = v_note
+        WHERE id = v_c.id;
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
+        VALUES (v_imp.society_id, auth.uid(), 'books_import.correction_rejected', 'books_import', v_imp.id::text,
+                jsonb_build_object('correction', v_c.id, 'voucher', v_v.id, 'label', v_label), v_note);
+        -- no society on it: the preparer is often the society's CA, who is not a member (as decide_books_import)
+        PERFORM notify_users(NULL, ARRAY[v_c.prepared_by], 'books_import',
+            'Correction to ' || v_label || ' sent back: ' || v_note, v_society, 'opening', v_imp.id);
+        RETURN books_import(v_imp.society_id);
+    END IF;
+
+    -- On the voucher's date, or the first open day when its year is locked (with its own date in the narrations)
+    v_date := greatest(v_v.entry_date, books_locked_until(v_imp.society_id) + 1);
+    IF v_date <> v_v.entry_date THEN
+        v_for := ' [for ' || to_char(v_v.entry_date, 'DD-Mon-YYYY') || ']';
+    END IF;
+    v_old := import_journal_lines(v_v.journal_entry_id);
+    v_reversal := import_reverse_journal(v_v.journal_entry_id, 'import.voucher_reversed', v_c.id, v_date,
+        'Reversal of imported ' || v_label || ': ' || v_c.reason || v_for);
+    IF jsonb_array_length(v_c.lines) > 0 THEN
+        v_journal := post_journal(v_imp.society_id, v_date, 'import.voucher_corrected', v_c.id,
+            'Correction of imported ' || v_label || ': ' || v_c.reason || v_for, v_c.lines);
+    END IF;
+    UPDATE book_import_vouchers
+    SET journal_entry_id = v_journal, status = CASE WHEN jsonb_array_length(v_c.lines) = 0 THEN 'removed' ELSE 'corrected' END
+    WHERE id = v_v.id;
+
+    -- Dues in step: each flat's change (new party lines less old) becomes payable items, as at go-live; each vendor
+    -- whose balance moves gets its opening payable for its new balance on D (the import's current journals)
+    FOR v_row IN
+        SELECT x.kind, x.party, sum(x.amount) AS delta
+        FROM (
+            SELECT CASE WHEN o ->> 'code' = '2000' THEN 'vendor' ELSE 'flat' END AS kind, o ->> 'party' AS party,
+                   -(o ->> 'amount')::numeric AS amount
+            FROM jsonb_array_elements(v_old) o WHERE o ? 'party'
+            UNION ALL
+            SELECT CASE WHEN n ->> 'code' = '2000' THEN 'vendor' ELSE 'flat' END, n ->> 'party', (n ->> 'amount')::numeric
+            FROM jsonb_array_elements(v_c.lines) n WHERE n ? 'party'
+        ) x
+        LEFT JOIN units u ON x.kind = 'flat' AND u.id::text = x.party
+        LEFT JOIN wings w ON w.id = u.wing_id
+        GROUP BY x.kind, x.party, w.name, u.unit_number
+        HAVING sum(x.amount) <> 0
+        ORDER BY x.kind, w.name, u.unit_number, x.party
+    LOOP
+        IF v_row.kind = 'flat' THEN
+            PERFORM import_sync_flat(v_imp.id, v_row.party::uuid, v_row.delta);
+        ELSE
+            SELECT coalesce(sum(l.amount), 0) INTO v_balance
+            FROM ledger_entries l
+            JOIN accounts a ON a.id = l.account_id
+            WHERE l.society_id = v_imp.society_id AND a.code = '2000' AND l.party_key = v_row.party
+              AND l.journal_entry_id IN (
+                  SELECT bv.journal_entry_id FROM book_import_vouchers bv WHERE bv.import_id = v_imp.id
+                  UNION ALL
+                  SELECT j.id FROM journal_entries j
+                  WHERE j.society_id = v_imp.society_id AND j.reference_event_type = 'import.round_off' AND j.reference_event_id = v_imp.id);
+            PERFORM import_set_vendor_payable(v_imp.id, v_row.party::uuid, v_balance);
+        END IF;
+    END LOOP;
+
+    UPDATE book_import_corrections
+    SET status = 'approved', decided_by = auth.uid(), decided_at = timezone('utc'::text, now()), decision_note = v_note
+    WHERE id = v_c.id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_imp.society_id, auth.uid(), 'books_import.correction_approved', 'books_import', v_imp.id::text,
+            jsonb_build_object('correction', v_c.id, 'voucher', v_v.id, 'label', v_label, 'date', v_date,
+                               'reversal', v_reversal, 'journal', v_journal));
+    PERFORM notify_users(NULL, ARRAY[v_c.prepared_by], 'books_import', 'Correction approved: ' || v_label, v_society,
+        'opening', v_imp.id);
+    RETURN books_import(v_imp.society_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
 -- GRANTS
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.import_norm(TEXT) FROM PUBLIC, anon, authenticated;
@@ -1409,6 +1855,11 @@ REVOKE ALL ON FUNCTION public.import_sync_flat(UUID, UUID, NUMERIC) FROM PUBLIC,
 REVOKE ALL ON FUNCTION public.import_set_vendor_payable(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.trg_journal_respect_lock() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.opening_balance_problem(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_voucher_label(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_journal_lines(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_party_names(UUID, TEXT[]) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_lines_view(UUID, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_reverse_journal(UUID, TEXT, UUID, DATE, TEXT) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.books_import_template_data(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) FROM PUBLIC, anon;
@@ -1418,6 +1869,10 @@ REVOKE ALL ON FUNCTION public.books_import(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.submit_books_import(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.withdraw_books_import(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.decide_books_import(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.books_import_vouchers(UUID, TEXT, INT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.propose_import_correction(UUID, JSONB, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.withdraw_import_correction(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.decide_import_correction(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.books_import_template_data(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.add_books_import_lines(UUID, JSONB) TO authenticated;
@@ -1426,3 +1881,7 @@ GRANT EXECUTE ON FUNCTION public.books_import(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_books_import(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_books_import(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.decide_books_import(UUID, BOOLEAN, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.books_import_vouchers(UUID, TEXT, INT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.propose_import_correction(UUID, JSONB, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.withdraw_import_correction(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.decide_import_correction(UUID, BOOLEAN, TEXT) TO authenticated;
