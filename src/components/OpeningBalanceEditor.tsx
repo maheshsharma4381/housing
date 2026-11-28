@@ -9,6 +9,7 @@ import {
   type OpeningBalance, type Side,
 } from '../lib/opening-balance';
 import { Banner } from './Banner';
+import { BooksImport } from './BooksImport';
 import { CheckCircle2, Loader2, Plus, Save, Send, Undo2, X } from 'lucide-react';
 
 type Row = { key: string; side: Side; label: string; code: string; groupKey?: string; pick?: 'fixed_assets' | 'bank_accounts'; amount: string };
@@ -37,7 +38,7 @@ const Tie: React.FC<{ ok: boolean; children: React.ReactNode }> = ({ ok, childre
  * Opening Balance (CA login): the last audited balance sheet exactly as it is, a catch-up entry for the
  * months up to go-live, and each flat's dues or advance on the go-live date. The committee approves it.
  */
-export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ societyId, canManage }) => {
+const SummaryEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ societyId, canManage }) => {
   const [ob, setOb] = useState<OpeningBalance | null>(null);
   const [chart, setChart] = useState<Chart>(EMPTY_CHART);
   const [auditedAsOf, setAuditedAsOf] = useState(fyEnds(new Date())[0]);
@@ -368,6 +369,48 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
           )}
         </div>
       )}
+    </div>
+  );
+};
+
+/**
+ * The opening balance, either way: the full old books imported from Excel, or the audited summary typed in.
+ * Once one has data or is past draft, the other is hidden.
+ */
+export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ societyId, canManage }) => {
+  const [statuses, setStatuses] = useState<{ imp: string; ob: string } | null>(null);
+  const [mode, setMode] = useState<'import' | 'summary' | null>(null);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let alive = true;
+    Promise.all([
+      supabase.rpc('books_import', { p_society_id: societyId }),
+      supabase.rpc('opening_balance', { p_society_id: societyId }),
+    ]).then(([i, o]) => {
+      if (!alive) return;
+      setStatuses({ imp: (i.data as { status?: string } | null)?.status ?? 'none', ob: (o.data as { status?: string } | null)?.status ?? 'none' });
+    });
+    return () => { alive = false; };
+  }, [societyId]);
+
+  if (!statuses) return <div className="flex items-center gap-2 text-xs text-fg-muted"><Loader2 className="w-4 h-4 animate-spin" /> Loading opening balance…</div>;
+
+  const importHidden = statuses.ob === 'submitted' || statuses.ob === 'approved';
+  const summaryHidden = statuses.imp !== 'none';
+  const current = importHidden ? 'summary' : summaryHidden ? 'import' : (mode ?? (statuses.ob === 'none' ? 'import' : 'summary'));
+
+  return (
+    <div className="space-y-4">
+      {!importHidden && !summaryHidden && (
+        <div className="inline-flex rounded-lg border border-border-strong p-0.5 text-xs" role="group" aria-label="How to enter the opening balance">
+          {([['import', 'Import from Excel (full detail)'], ['summary', 'Enter balance sheet (summary)']] as const).map(([k, text]) => (
+            <button key={k} type="button" aria-pressed={current === k} onClick={() => setMode(k)}
+              className={`px-3 py-1.5 rounded-md cursor-pointer ${current === k ? 'bg-brand text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{text}</button>
+          ))}
+        </div>
+      )}
+      {current === 'import' ? <BooksImport societyId={societyId} canManage={canManage} /> : <SummaryEditor societyId={societyId} canManage={canManage} />}
     </div>
   );
 };

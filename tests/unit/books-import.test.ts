@@ -7,6 +7,7 @@ import {
   parseAmount,
   parseDate,
   HEADS,
+  matchFilter,
   parseImportWorkbook,
   TEMPLATE_VERSION,
 } from '../../src/lib/books-import.ts';
@@ -185,4 +186,14 @@ test('head labels, version cell and How to fill examples match the plan', () => 
   // a Fund / Reserve label must parse back to the fund head
   const r = parseImportWorkbook(sheets.map(s => ({ name: s.name, hidden: !!s.hidden, rows: s.rows })));
   assert.equal(r.ledgers[0].head, 'fund');
+});
+
+test('matchFilter keeps only rows that need attention', () => {
+  const rows = [
+    { key: 'L:1', status: 'match' },
+    { key: 'L:2', status: 'mismatch' },
+    { key: 'N:x', status: 'only_theirs' },
+  ];
+  assert.equal(matchFilter(rows, 'all').length, 3);
+  assert.deepEqual(matchFilter(rows, 'problems').map(r => r.key), ['L:2', 'N:x']);
 });

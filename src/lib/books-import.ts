@@ -348,3 +348,10 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
     { name: '_sahvaas', rows: hidden, hidden: true },
   ];
 }
+
+// ---------------------------------------------------------------- match screen
+
+/** The trial balance match rows to show: all of them, or only those that do not agree */
+export function matchFilter<T extends { status: string }>(rows: T[], mode: 'all' | 'problems'): T[] {
+  return mode === 'all' ? rows : rows.filter(r => r.status !== 'match');
+}
