@@ -28,8 +28,22 @@ test("template data lists the society's ledgers, flats, vendors and asset types"
   assert.equal(t.ledgers.some((l) => l.name === 'Members Receivable'), false);
   assert.equal(t.ledgers.some((l) => l.name === 'Plant & Machinery'), false, 'asset types are not ledger rows');
   assert.deepEqual(t.flats, ['101', '102', '103']);
+  const flat = async (label) => (await db.query('SELECT public.import_flat_unit($1,$2) AS id', [A.societyId, label])).rows[0].id;
+  assert.deepEqual([await flat('101'), await flat('Flat 102'), await flat('909'), await flat(null)], [A.u101, A.u102, null, null]);
   assert.deepEqual(t.vendors, ['Shiv Lifts']);
   assert.equal(t.asset_types.length, 6);
+});
+
+test('a flat is found by its label, its number when unique, or its wing and number', async () => {
+  const G = await makeImportSociety(db, 'g');
+  await q(G.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [G.societyId, JSON.stringify([{ wing: 'B', unit_number: '101' }])]);
+  const b101 = (await db.query(`SELECT u.id FROM units u JOIN wings w ON w.id = u.wing_id WHERE u.society_id = $1 AND w.name = 'B'`,
+    [G.societyId])).rows[0].id;
+  const t = await val(G.ca, 'SELECT public.books_import_template_data($1)', [G.societyId]);
+  assert.deepEqual(t.flats, ['A-101', '102', '103', 'B-101']);
+  const flat = async (label) => (await db.query('SELECT public.import_flat_unit($1,$2) AS id', [G.societyId, label])).rows[0].id;
+  assert.deepEqual([await flat('101'), await flat('A-101'), await flat('b 101'), await flat('Flat B-101'), await flat('102')],
+    [null, G.u101, b101, b101, G.u102]);
 });
 
 test('only the CA or accountant uploads', async () => {
