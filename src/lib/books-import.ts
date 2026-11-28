@@ -1,0 +1,345 @@
+// Books import: builds the three-sheet Excel template a society fills from its
+// old accounting software, and parses the filled workbook into rows. Pure
+// functions; the row interfaces are the JSON the import RPCs accept.
+
+import type { Cell, Sheet, WriteSheet } from './xlsx.ts';
+
+export const TEMPLATE_VERSION = 'books-import-v1';
+export const LINE_LIMIT = 50000;
+export const CHUNK_SIZE = 5000;
+
+export type HeadKey =
+  | 'income'
+  | 'expense'
+  | 'bank'
+  | 'cash'
+  | 'fund'
+  | 'duties_taxes'
+  | 'other_liability'
+  | 'investment'
+  | 'loans_advances'
+  | 'other_asset'
+  | 'member'
+  | 'vendor'
+  | 'fixed_asset'
+  | 'acc_dep';
+
+export const HEADS: { key: HeadKey; label: string }[] = [
+  { key: 'income', label: 'Income' },
+  { key: 'expense', label: 'Expense' },
+  { key: 'bank', label: 'Bank' },
+  { key: 'cash', label: 'Cash' },
+  { key: 'fund', label: 'Fund' },
+  { key: 'duties_taxes', label: 'Duties & taxes' },
+  { key: 'other_liability', label: 'Other liability' },
+  { key: 'investment', label: 'Investment' },
+  { key: 'loans_advances', label: 'Loans & advances' },
+  { key: 'other_asset', label: 'Other asset' },
+  { key: 'member', label: 'Member' },
+  { key: 'vendor', label: 'Vendor' },
+  { key: 'fixed_asset', label: 'Fixed asset' },
+  { key: 'acc_dep', label: 'Accumulated depreciation' },
+];
+
+export const VOUCHER_TYPES = ['Bill', 'Receipt', 'Payment', 'Journal', 'Contra'];
+
+export interface LedgerRow {
+  row: number;
+  name: string;
+  head: HeadKey;
+  flat: string | null;
+  asset_type: string | null;
+  put_to_use: string | null;
+  acc_dep: number;
+  opening: number; // debit - credit
+}
+
+export interface LineRow {
+  row: number;
+  date: string;
+  voucher_type: string | null;
+  voucher_no: string;
+  ledger: string;
+  amount: number; // debit - credit
+  narration: string | null;
+  reference: string | null;
+}
+
+export interface TbRow {
+  row: number;
+  name: string;
+  amount: number;
+}
+
+export interface ImportProblem {
+  sheet: 'File' | 'Ledgers' | 'Transactions' | 'Trial Balance';
+  row: number | null;
+  message: string;
+}
+
+export interface ParsedImport {
+  asOf: string | null;
+  ledgers: LedgerRow[];
+  lines: LineRow[];
+  tb: TbRow[];
+  problems: ImportProblem[];
+}
+
+export interface TemplateData {
+  society_name: string;
+  ledgers: { name: string; head: HeadKey }[];
+  flats: string[];
+  vendors: string[];
+  asset_types: string[];
+}
+
+const LEDGER_HEADERS = ['Ledger name', 'Head', 'Flat', 'Asset type', 'Put-to-use date', 'Accumulated depreciation', 'Opening debit', 'Opening credit'];
+const TXN_HEADERS = ['Date', 'Voucher type', 'Voucher no', 'Ledger', 'Debit', 'Credit', 'Narration', 'Reference'];
+const TB_HEADERS = ['Name', 'Debit', 'Credit'];
+
+const LEDGER_LIST_ROWS = 2000;
+const NOT_TEMPLATE = 'This is not the Sahvaas import template: download it again from Sahvaas';
+const BAD_DATE = 'is not a date (use DD-MM-YYYY)';
+
+// ---------------------------------------------------------------- cells
+
+function isBlank(v: Cell | undefined): boolean {
+  return v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+}
+
+function text(v: Cell | undefined): string | null {
+  if (isBlank(v)) return null;
+  return String(v).trim();
+}
+
+function norm(s: Cell | undefined): string {
+  return String(s ?? '').replace(/\s+/g, '').toLowerCase();
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function ymd(y: number, m: number, d: number): string | null {
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return dt.toISOString().slice(0, 10);
+}
+
+export function parseDate(v: Cell): string | null {
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v < 1 || v > 80000) return null;
+    return new Date((Math.floor(v) - 25569) * 86400000).toISOString().slice(0, 10);
+  }
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/.exec(s);
+  if (iso) return ymd(+iso[1], +iso[2], +iso[3]);
+  const dmy = /^(\d{1,2})[-/. ](\d{1,2}|[A-Za-z]{3,9})[-/. ](\d{4})$/.exec(s);
+  if (!dmy) return null;
+  const month = /^\d+$/.test(dmy[2]) ? +dmy[2] : MONTHS.indexOf(dmy[2].slice(0, 3).toLowerCase()) + 1;
+  return ymd(+dmy[3], month, +dmy[1]);
+}
+
+export function parseAmount(v: Cell): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/₹|rs\.?|,|\s/gi, '');
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s)) return null;
+  return Number(s);
+}
+
+export function chunks<T>(rows: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
+  return out;
+}
+
+// ---------------------------------------------------------------- parser
+
+function findSheet(sheets: Sheet[], name: string): Sheet | undefined {
+  return sheets.find(s => norm(s.name) === norm(name));
+}
+
+function headKey(v: Cell): HeadKey | null {
+  const n = norm(v);
+  if (!n) return null;
+  const hit = HEADS.find(h => norm(h.label) === n || norm(h.key) === n);
+  return hit ? hit.key : null;
+}
+
+function voucherType(v: Cell): string | null | undefined {
+  if (isBlank(v)) return null;
+  return VOUCHER_TYPES.find(t => norm(t) === norm(v));
+}
+
+// Debit and credit cells to one signed amount, or a problem message.
+function signed(debit: Cell, credit: Cell, label = ''): { amount: number } | { error: string } {
+  const d = isBlank(debit) ? null : parseAmount(debit);
+  const c = isBlank(credit) ? null : parseAmount(credit);
+  if (!isBlank(debit) && d === null) return { error: `${label}debit is not a valid amount`.replace(/^./, ch => ch.toUpperCase()) };
+  if (!isBlank(credit) && c === null) return { error: `${label}credit is not a valid amount`.replace(/^./, ch => ch.toUpperCase()) };
+  if (d !== null && c !== null && d !== 0 && c !== 0) return { error: 'Enter either a debit or a credit, not both' };
+  return { amount: round2((d ?? 0) - (c ?? 0)) };
+}
+
+function headersMatch(sheet: Sheet, headerRow: number, expected: string[], problems: ImportProblem[], name: ImportProblem['sheet']): void {
+  const row = sheet.rows[headerRow] ?? [];
+  expected.forEach((h, i) => {
+    if (norm(row[i]) !== norm(h)) problems.push({ sheet: name, row: headerRow + 1, message: `Column ${String.fromCharCode(65 + i)} must be headed "${h}"` });
+  });
+}
+
+export function parseImportWorkbook(sheets: Sheet[]): ParsedImport {
+  const out: ParsedImport = { asOf: null, ledgers: [], lines: [], tb: [], problems: [] };
+  const problems = out.problems;
+
+  const version = findSheet(sheets, '_sahvaas');
+  if (!version || text(version.rows[0]?.[1]) !== TEMPLATE_VERSION) {
+    problems.push({ sheet: 'File', row: null, message: NOT_TEMPLATE });
+    return out;
+  }
+
+  const ledgerSheet = findSheet(sheets, 'Ledgers');
+  const txnSheet = findSheet(sheets, 'Transactions');
+  const tbSheet = findSheet(sheets, 'Trial Balance');
+  for (const [s, name] of [[ledgerSheet, 'Ledgers'], [txnSheet, 'Transactions'], [tbSheet, 'Trial Balance']] as const) {
+    if (!s) problems.push({ sheet: 'File', row: null, message: `The "${name}" sheet is missing: download the template again from Sahvaas` });
+  }
+  if (!ledgerSheet || !txnSheet || !tbSheet) return out;
+
+  // Ledgers
+  headersMatch(ledgerSheet, 0, LEDGER_HEADERS, problems, 'Ledgers');
+  ledgerSheet.rows.forEach((r, i) => {
+    if (i === 0 || r.every(isBlank)) return;
+    const row = i + 1;
+    const fail = (message: string) => problems.push({ sheet: 'Ledgers', row, message });
+    const name = text(r[0]);
+    if (!name) return fail('Enter the ledger name');
+    const head = headKey(r[1]);
+    if (!head) return fail('Choose a head from the list');
+    let putToUse: string | null = null;
+    if (!isBlank(r[4])) {
+      putToUse = parseDate(r[4]);
+      if (!putToUse) return fail(`Put-to-use date ${BAD_DATE}`);
+    }
+    let accDep = 0;
+    if (!isBlank(r[5])) {
+      const a = parseAmount(r[5]);
+      if (a === null) return fail('Accumulated depreciation is not a valid amount');
+      accDep = a;
+    }
+    const opening = signed(r[6], r[7], 'opening ');
+    if ('error' in opening) return fail(opening.error);
+    out.ledgers.push({ row, name, head, flat: text(r[2]), asset_type: text(r[3]), put_to_use: putToUse, acc_dep: accDep, opening: opening.amount });
+  });
+
+  // Transactions
+  headersMatch(txnSheet, 0, TXN_HEADERS, problems, 'Transactions');
+  const txnRows = txnSheet.rows.map((r, i) => ({ r, i })).filter(x => x.i > 0 && !x.r.every(isBlank));
+  if (txnRows.length > LINE_LIMIT) {
+    problems.push({ sheet: 'Transactions', row: null, message: 'More than 50,000 transaction lines: ask Sahvaas support' });
+  } else {
+    for (const { r, i } of txnRows) {
+      const row = i + 1;
+      const fail = (message: string) => problems.push({ sheet: 'Transactions', row, message });
+      const date = parseDate(r[0] ?? null);
+      if (!date) { fail(`Date ${BAD_DATE}`); continue; }
+      const vt = voucherType(r[1] ?? null);
+      if (vt === undefined) { fail('Choose a voucher type from the list'); continue; }
+      const voucherNo = text(r[2]);
+      if (!voucherNo) { fail('Enter the voucher no'); continue; }
+      const ledger = text(r[3]);
+      if (!ledger) { fail('Enter the ledger'); continue; }
+      if (isBlank(r[4]) && isBlank(r[5])) { fail('Enter a debit or a credit'); continue; }
+      const amt = signed(r[4] ?? null, r[5] ?? null);
+      if ('error' in amt) { fail(amt.error); continue; }
+      out.lines.push({ row, date, voucher_type: vt, voucher_no: voucherNo, ledger, amount: amt.amount, narration: text(r[6]), reference: text(r[7]) });
+    }
+  }
+
+  // Trial balance
+  const asOn = parseDate(tbSheet.rows[0]?.[1] ?? null);
+  if (norm(tbSheet.rows[0]?.[0]) !== norm('As on') || !asOn) {
+    problems.push({ sheet: 'Trial Balance', row: 1, message: 'Enter the "As on" date in cell B1' });
+  } else {
+    out.asOf = asOn;
+  }
+  headersMatch(tbSheet, 2, TB_HEADERS, problems, 'Trial Balance');
+  tbSheet.rows.forEach((r, i) => {
+    if (i < 3 || r.every(isBlank)) return;
+    const row = i + 1;
+    const fail = (message: string) => problems.push({ sheet: 'Trial Balance', row, message });
+    const name = text(r[0]);
+    if (!name) return fail('Enter the name');
+    const amt = signed(r[1] ?? null, r[2] ?? null);
+    if ('error' in amt) return fail(amt.error);
+    out.tb.push({ row, name, amount: amt.amount });
+  });
+
+  return out;
+}
+
+// ---------------------------------------------------------------- template
+
+const HOW_TO_FILL: Cell[][] = [
+  ['How to fill this workbook'],
+  [null],
+  ['1. Fill the three sheets: Ledgers, Transactions and Trial Balance. Do not rename or delete any sheet.'],
+  ['2. Ledgers: one row per account. Pick the Head from the list. Opening balance goes in Opening debit or Opening credit, never both.'],
+  ['3. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
+  ['4. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance.'],
+  ['5. Dates are DD-MM-YYYY. Amounts are plain numbers.'],
+  [null],
+  ['Examples'],
+  ['Bank balance of 80,000: Ledgers row with Head "Bank" and Opening debit 80000.'],
+  ['Member owes 4,000: Head "Member", Flat 101, Opening debit 4000. If the member paid in advance, use Opening credit.'],
+  ['Lift bought for 3,00,000: Head "Fixed asset", pick an Asset type, enter the Put-to-use date, Accumulated depreciation and Opening debit 300000.'],
+  ['Repair bill of 2,000: Transactions, Voucher type "Bill", Voucher no B-1. Debit 2000 on the Repairs ledger, Credit 2000 on the vendor ledger.'],
+  ['Maintenance received of 5,000: Voucher type "Receipt". Debit 5000 on the Bank ledger, Credit 5000 on the member ledger.'],
+];
+
+export function buildImportTemplate(data: TemplateData): WriteSheet[] {
+  const headLabel = (k: HeadKey) => HEADS.find(h => h.key === k)!.label;
+
+  const ledgerRows: Cell[][] = [LEDGER_HEADERS];
+  for (const l of data.ledgers) ledgerRows.push([l.name, headLabel(l.head), null, null, null, null, null, null]);
+  for (const f of data.flats) ledgerRows.push([`Flat ${f}`, headLabel('member'), f, null, null, null, null, null]);
+  for (const v of data.vendors) ledgerRows.push([v, headLabel('vendor'), null, null, null, null, null, null]);
+
+  // Hidden sheet: version in B1, then the dropdown lists from row 3.
+  const listRows = Math.max(HEADS.length, data.asset_types.length, data.flats.length, VOUCHER_TYPES.length);
+  const hidden: Cell[][] = [
+    ['Version', TEMPLATE_VERSION],
+    ['Heads', 'Asset types', 'Voucher types', 'Flats'],
+  ];
+  for (let i = 0; i < listRows; i++) {
+    hidden.push([HEADS[i]?.label ?? null, data.asset_types[i] ?? null, VOUCHER_TYPES[i] ?? null, data.flats[i] ?? null]);
+  }
+  const listRef = (col: string, n: number) => `=_sahvaas!$${col}$3:$${col}$${2 + Math.max(n, 1)}`;
+
+  const ledgerLists = [
+    { range: `B2:B${LEDGER_LIST_ROWS}`, source: listRef('A', HEADS.length) },
+    { range: `D2:D${LEDGER_LIST_ROWS}`, source: listRef('B', data.asset_types.length) },
+  ];
+  if (data.flats.length) ledgerLists.push({ range: `C2:C${LEDGER_LIST_ROWS}`, source: listRef('D', data.flats.length) });
+
+  return [
+    { name: 'How to fill', rows: [[`Society: ${data.society_name}`], ...HOW_TO_FILL], widths: [120] },
+    { name: 'Ledgers', rows: ledgerRows, widths: [30, 22, 10, 36, 16, 24, 16, 16], lists: ledgerLists },
+    {
+      name: 'Transactions',
+      rows: [TXN_HEADERS],
+      widths: [14, 14, 14, 30, 14, 14, 36, 16],
+      lists: [
+        { range: `B2:B${LINE_LIMIT + 1}`, source: listRef('C', VOUCHER_TYPES.length) },
+        { range: `D2:D${LINE_LIMIT + 1}`, source: `=Ledgers!$A$2:$A$${LEDGER_LIST_ROWS}` },
+      ],
+    },
+    { name: 'Trial Balance', rows: [['As on', null], [null], TB_HEADERS], widths: [36, 16, 16] },
+    { name: '_sahvaas', rows: hidden, hidden: true },
+  ];
+}

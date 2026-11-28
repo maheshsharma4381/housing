@@ -1,0 +1,168 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Cell, Sheet } from '../../src/lib/xlsx.ts';
+import {
+  buildImportTemplate,
+  chunks,
+  parseAmount,
+  parseDate,
+  parseImportWorkbook,
+  TEMPLATE_VERSION,
+} from '../../src/lib/books-import.ts';
+
+const VERSION: Sheet = { name: '_sahvaas', hidden: true, rows: [['Version', TEMPLATE_VERSION]] };
+
+const LEDGER_HEAD: Cell[] = ['Ledger name', 'Head', 'Flat', 'Asset type', 'Put-to-use date', 'Accumulated depreciation', 'Opening debit', 'Opening credit'];
+const TXN_HEAD: Cell[] = ['Date', 'Voucher type', 'Voucher no', 'Ledger', 'Debit', 'Credit', 'Narration', 'Reference'];
+const TB_HEAD: Cell[] = ['Name', 'Debit', 'Credit'];
+
+function book(ledgers: Cell[][], txns: Cell[][], asOn: Cell = '30-09-2026'): Sheet[] {
+  return [
+    { name: 'Ledgers', hidden: false, rows: [LEDGER_HEAD, ...ledgers] },
+    { name: 'Transactions', hidden: false, rows: [TXN_HEAD, ...txns] },
+    { name: 'Trial Balance', hidden: false, rows: [['As on', asOn, null], [null, null, null], TB_HEAD, ['HDFC Bank', 80000, null]] },
+    VERSION,
+  ];
+}
+
+test('dates in every common form read the same', () => {
+  for (const v of [46143, '01-05-2026', '1/5/2026', '2026-05-01', '01-May-2026', '2026-05-01T00:00:00']) {
+    assert.equal(parseDate(v), '2026-05-01', String(v));
+  }
+  for (const v of ['05/13/2026', '31-02-2026', 'abc', null, '']) assert.equal(parseDate(v), null, String(v));
+});
+
+test('amounts with commas and rupee signs', () => {
+  assert.equal(parseAmount('1,50,000.50'), 150000.5);
+  assert.equal(parseAmount('₹ 2,000'), 2000);
+  assert.equal(parseAmount(2000), 2000);
+  assert.equal(parseAmount(null), null);
+  assert.equal(parseAmount('-5'), null);
+  assert.equal(parseAmount('x'), null);
+});
+
+test('a filled template parses into ledgers, lines and trial balance', () => {
+  const sheets = book(
+    [
+      ['HDFC Bank', 'Bank', null, null, null, null, 80000, null],
+      ['Sharma 101', 'Member', 101, null, null, null, 4000, null],
+      ['Lift', 'Fixed asset', null, 'Plant & machinery (pump, generator, lift)', '01-04-2020', 100000, 300000, null],
+    ],
+    [
+      [46143, 'Bill', 12, 'Repairs', 2000, null, 'Pump repair', 'INV-9'],
+      ['01-05-2026', 'Bill', 12, 'Shiv Lifts', null, 2000, null, null],
+      [null, null, null, null, null, null, null, null],
+    ]
+  );
+  const r = parseImportWorkbook(sheets);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.asOf, '2026-09-30');
+  assert.equal(r.ledgers.length, 3);
+  assert.equal(r.ledgers[0].opening, 80000);
+  assert.equal(r.ledgers[1].flat, '101');
+  assert.equal(r.ledgers[2].acc_dep, 100000);
+  assert.equal(r.ledgers[2].put_to_use, '2020-04-01');
+  assert.equal(r.lines.length, 2);
+  assert.equal(r.lines[0].voucher_no, '12');
+  assert.equal(r.lines[0].row, 2);
+  assert.equal(r.lines[1].amount, -2000);
+  assert.deepEqual(r.tb, [{ row: 4, name: 'HDFC Bank', amount: 80000 }]);
+});
+
+test('shape problems name the sheet and Excel row', () => {
+  const both = parseImportWorkbook(book([], [['01-05-2026', 'Bill', 'B-1', 'Repairs', 10, 10, null, null]]));
+  assert.deepEqual(both.problems, [{ sheet: 'Transactions', row: 2, message: 'Enter either a debit or a credit, not both' }]);
+
+  const third = parseImportWorkbook(
+    book([], [
+      ['01-05-2026', 'Bill', 'B-1', 'Repairs', 10, null, null, null],
+      ['01-05-2026', 'Bill', 'B-1', 'Repairs', 10, 10, null, null],
+    ])
+  );
+  assert.deepEqual(third.problems[0], { sheet: 'Transactions', row: 3, message: 'Enter either a debit or a credit, not both' });
+
+  const head = parseImportWorkbook(book([['X', 'Nonsense', null, null, null, null, 1, null]], []));
+  assert.deepEqual(head.problems, [{ sheet: 'Ledgers', row: 2, message: 'Choose a head from the list' }]);
+
+  const date = parseImportWorkbook(book([], [['soon', 'Bill', 'B-1', 'Repairs', 10, null, null, null]]));
+  assert.deepEqual(date.problems, [{ sheet: 'Transactions', row: 2, message: 'Date is not a date (use DD-MM-YYYY)' }]);
+
+  const asOn = parseImportWorkbook(book([], [], null));
+  assert.deepEqual(asOn.problems, [{ sheet: 'Trial Balance', row: 1, message: 'Enter the "As on" date in cell B1' }]);
+  assert.equal(asOn.asOf, null);
+
+  const vno = parseImportWorkbook(book([], [['01-05-2026', 'Bill', null, 'Repairs', 10, null, null, null]]));
+  assert.deepEqual(vno.problems, [{ sheet: 'Transactions', row: 2, message: 'Enter the voucher no' }]);
+});
+
+test('a workbook without the version sheet is refused', () => {
+  const r = parseImportWorkbook(book([], []).slice(0, 3));
+  assert.deepEqual(r.problems, [
+    { sheet: 'File', row: null, message: 'This is not the Sahvaas import template: download it again from Sahvaas' },
+  ]);
+  assert.equal(r.ledgers.length + r.lines.length + r.tb.length, 0);
+});
+
+test('blank rows are skipped and more than 50,000 lines are refused', () => {
+  const blank: Cell[] = [null, '  ', null, null, null, null, null, null];
+  const ok = parseImportWorkbook(book([blank, blank], [blank, ['01-05-2026', 'Bill', 'B-1', 'Repairs', 10, null, null, null], blank]));
+  assert.deepEqual(ok.problems, []);
+  assert.equal(ok.lines.length, 1);
+  assert.equal(ok.lines[0].row, 3);
+
+  const many: Cell[][] = Array.from({ length: 50001 }, () => ['01-05-2026', 'Bill', 'B-1', 'Repairs', 10, null, null, null]);
+  const r = parseImportWorkbook(book([], many));
+  assert.deepEqual(r.problems, [{ sheet: 'Transactions', row: null, message: 'More than 50,000 transaction lines: ask Sahvaas support' }]);
+  assert.equal(r.lines.length, 0);
+});
+
+test('the template pre-fills ledgers, flats and vendors with dropdowns', () => {
+  const sheets = buildImportTemplate({
+    society_name: 'Green Park',
+    ledgers: [
+      { name: 'HDFC Bank', head: 'bank' },
+      { name: 'Maintenance income', head: 'income' },
+    ],
+    flats: ['101', '102'],
+    vendors: ['Shiv Lifts'],
+    asset_types: ['Furniture', 'Plant & machinery (pump, generator, lift)'],
+  });
+  const by = (n: string) => sheets.find(s => s.name === n)!;
+  assert.deepEqual(
+    sheets.map(s => s.name),
+    ['How to fill', 'Ledgers', 'Transactions', 'Trial Balance', '_sahvaas']
+  );
+
+  const led = by('Ledgers').rows;
+  assert.equal(led[1][0], 'HDFC Bank');
+  assert.equal(led[1][1], 'Bank');
+  assert.equal(led[3][1], 'Member');
+  assert.equal(led[3][2], '101');
+  assert.equal(led[4][2], '102');
+  assert.equal(led[5][1], 'Vendor');
+  assert.equal(led[5][0], 'Shiv Lifts');
+  assert.equal(led.length, 6);
+
+  const ranges = (n: string) => (by(n).lists ?? []).map(l => l.range);
+  assert.ok(ranges('Ledgers').includes('B2:B2000'));
+  assert.ok(ranges('Ledgers').includes('D2:D2000'));
+  const txnLedger = by('Transactions').lists!.find(l => l.range === 'D2:D50001')!;
+  assert.equal(txnLedger.source, '=Ledgers!$A$2:$A$2000');
+
+  const hidden = by('_sahvaas');
+  assert.equal(hidden.hidden, true);
+  assert.equal(hidden.rows[0][1], 'books-import-v1');
+  const headList = by('Ledgers').lists!.find(l => l.range === 'B2:B2000')!;
+  assert.equal(headList.source, '=_sahvaas!$A$3:$A$16');
+  assert.equal(hidden.rows[2][0], 'Income');
+  assert.equal(hidden.rows[15][0], 'Accumulated depreciation');
+
+  const r = parseImportWorkbook(sheets.map(s => ({ name: s.name, hidden: !!s.hidden, rows: s.rows })));
+  assert.deepEqual(r.problems, [{ sheet: 'Trial Balance', row: 1, message: 'Enter the "As on" date in cell B1' }]);
+  assert.equal(r.ledgers.length, 5);
+});
+
+test('chunks splits rows', () => {
+  assert.deepEqual(chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.deepEqual(chunks([], 3), []);
+});
