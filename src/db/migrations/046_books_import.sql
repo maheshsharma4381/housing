@@ -13,6 +13,8 @@
 --   6. Read: books_import()
 --   7. Trial balance match
 --   8. Submit and withdraw
+--   9. Approval: the vouchers posted, go-live and the committee's decision
+--  10. The summary opening (026) and year locks know the import
 -- ============================================================================
 
 -- ============================================================================
@@ -209,13 +211,13 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
     ),
     resolved AS (
         SELECT r.*, imp.society_id, imp.fy_start, led.code AS led_code, led.name AS led_name, led.gkey AS led_gkey,
-               flat.unit_id AS unit, ven.n AS ven_n, ven.id AS ven_id, ast.code AS asset_code
+               led.is_active AS led_active, flat.unit_id AS unit, ven.n AS ven_n, ven.id AS ven_id, ast.code AS asset_code
         FROM lrows r
         CROSS JOIN imp
         LEFT JOIN flats flat ON flat.k = r.flat_norm
         -- a ledger head: the CA's mapping wins, else a ledger of the same name (active, under the head's group, first)
         LEFT JOIN LATERAL (
-            SELECT a.code, a.name, a.gkey FROM acc a
+            SELECT a.code, a.name, a.gkey, a.is_active FROM acc a
             WHERE r.gkey IS NOT NULL AND (a.code = imp.ledger_map ->> r.norm OR a.norm = r.norm)
             ORDER BY coalesce(a.code = imp.ledger_map ->> r.norm, false) DESC, a.is_active DESC,
                      coalesce(a.gkey = r.gkey, false) DESC, a.code
@@ -239,6 +241,9 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
                 WHEN x.led_code IS NOT NULL AND x.led_gkey IS DISTINCT FROM x.gkey THEN
                     format('"%s" is already a %s ledger in Sahvaas: choose that head, or map it to another ledger', x.led_name,
                            (SELECT g.name FROM account_groups g WHERE g.society_id = x.society_id AND g.system_key = x.led_gkey))
+                -- the approval posts straight to the ledger, and an inactive one takes no entries
+                WHEN x.led_code IS NOT NULL AND NOT x.led_active THEN
+                    format('"%s" is inactive in Sahvaas: activate it or map it to another ledger', x.led_name)
                 WHEN x.head = 'fixed_asset' AND x.asset_code IS NULL THEN 'Choose an asset type from the list'
                 WHEN x.head = 'fixed_asset' AND (x.opening < 0 OR x.opening < x.acc_dep) THEN
                     'A fixed asset''s opening is its cost, a debit at least its accumulated depreciation'
@@ -506,6 +511,7 @@ DECLARE
     v_problem_count INT := 0;
     v_problems JSONB := '[]'::jsonb;
     v_match JSONB;
+    v_totals JSONB;
 BEGIN
     IF NOT (can_view_financials(p_society_id) OR can_manage_accounts(p_society_id)) THEN
         RAISE EXCEPTION 'You do not have access to this society''s accounts';
@@ -554,6 +560,10 @@ BEGIN
             FROM book_import_problem_list(v_imp.id, v_targets) p;
             IF v_problem_count = 0 THEN
                 v_match := book_import_match_of(v_imp.id, v_targets, 0);
+                -- what approval would make of it, once it can be approved
+                IF (v_match ->> 'can_submit')::boolean THEN
+                    v_totals := book_import_totals(v_match);
+                END IF;
             END IF;
         END IF;
     END IF;
@@ -573,7 +583,7 @@ BEGIN
         'submitted_by_name', (SELECT full_name FROM profiles WHERE id = v_imp.submitted_by),
         'submitted_at', v_imp.submitted_at,
         'decision_note', v_imp.decision_note,
-        'totals', NULL,         -- Task 5
+        'totals', v_totals,     -- {flat_dues, flat_advances, vendor_payables, round_off} go-live will make
         'can_undo', false,      -- Task 7
         'undo_blocker', NULL,   -- Task 7
         'corrections', '[]'::jsonb -- Task 6
@@ -777,6 +787,584 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
+-- 9. APPROVAL: THE VOUCHERS POSTED, GO-LIVE AND THE COMMITTEE'S DECISION
+--    One journal per voucher: import.opening on the 31 March before the year (each target's openings added:
+--    members on 1200 and vendors on 2000 as party lines, asset types at cost, 1590 at the accumulated
+--    depreciation), import.voucher on each voucher's date, and import.round_off on D. Go-live (D + 1) then
+--    turns each flat's and vendor's balance on D into the app's own items, as 026 does.
+-- ============================================================================
+-- Each voucher of an approved import and the journal that holds it; the opening is one too
+CREATE TABLE IF NOT EXISTS book_import_vouchers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
+    voucher_key TEXT NOT NULL,     -- 'opening', or book_import_voucher_key() of its lines
+    entry_date DATE NOT NULL,
+    voucher_type TEXT,
+    voucher_no TEXT,
+    journal_entry_id UUID REFERENCES journal_entries(id),  -- NULL when every line is nil
+    status VARCHAR(16) NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'corrected', 'removed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    UNIQUE (import_id, voucher_key)
+);
+ALTER TABLE book_import_vouchers ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_import_vouchers_select ON book_import_vouchers;
+CREATE POLICY book_import_vouchers_select ON book_import_vouchers
+    FOR SELECT USING (EXISTS (SELECT 1 FROM book_imports b WHERE b.id = import_id
+                              AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
+REVOKE INSERT, UPDATE, DELETE ON book_import_vouchers FROM PUBLIC, anon, authenticated;
+
+-- What the import made in the app's own registers: the opening dues cycle, held advances, opening payables, assets
+ALTER TABLE billing_cycles ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+ALTER TABLE opening_advances ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+ALTER TABLE fixed_assets ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+
+-- A voucher's key: its date, voucher type (any case) and voucher no, the grouping the checks use
+CREATE OR REPLACE FUNCTION public.book_import_voucher_key(p_date DATE, p_type TEXT, p_no TEXT)
+RETURNS TEXT AS $$
+    SELECT jsonb_build_array(to_char(p_date, 'YYYY-MM-DD'), lower(coalesce(p_type, '')), p_no)::text
+$$ LANGUAGE sql STABLE;
+
+-- What go-live makes of a match that can be approved: every target ends on the old figure (ours + difference).
+--   flat_dues / flat_advances: flats ending in debit / in credit; vendor_payables: vendors ending in credit;
+--   round_off: the Round Off line (debit positive) that balances the targets' moves to the old figures
+CREATE OR REPLACE FUNCTION public.book_import_totals(p_match JSONB)
+RETURNS JSONB AS $$
+    SELECT jsonb_build_object(
+        'flat_dues', coalesce(sum(x.ends) FILTER (WHERE x.key LIKE 'F:%' AND x.ends > 0), 0),
+        'flat_advances', coalesce(-sum(x.ends) FILTER (WHERE x.key LIKE 'F:%' AND x.ends < 0), 0),
+        'vendor_payables', coalesce(-sum(x.ends) FILTER (WHERE x.key ~ '^[VW]:' AND x.ends < 0), 0),
+        'round_off', coalesce(-sum(x.difference) FILTER (WHERE x.key NOT LIKE 'X:%'), 0))
+    FROM (
+        SELECT r ->> 'key' AS key, (r ->> 'difference')::numeric AS difference,
+               (r ->> 'ours')::numeric + (r ->> 'difference')::numeric AS ends
+        FROM jsonb_array_elements(p_match -> 'rows') r
+    ) x
+$$ LANGUAGE sql IMMUTABLE;
+
+-- from 020_ledger_management.sql create_ledger: its code allocation, without the permission check (the
+-- approval creates the ledgers the preparer's rows name). p_group_key: the group's system_key.
+CREATE OR REPLACE FUNCTION public.import_add_ledger(p_society_id UUID, p_group_key TEXT, p_name TEXT)
+RETURNS TEXT AS $$
+DECLARE
+    v_group account_groups%ROWTYPE;
+    v_name TEXT;
+    v_digit TEXT;
+    v_next INT;
+    v_code TEXT;
+BEGIN
+    v_name := chart_name(p_name);
+    SELECT * INTO v_group FROM account_groups WHERE society_id = p_society_id AND system_key = p_group_key;
+    IF v_group.id IS NULL THEN
+        RAISE EXCEPTION 'Choose a group of this society';
+    END IF;
+    IF NOT group_allows_ledgers(v_group.id) THEN
+        RAISE EXCEPTION 'Ledgers in % are created by Sahvaas automatically', v_group.name;
+    END IF;
+
+    v_digit := CASE v_group.nature
+        WHEN 'asset' THEN '1' WHEN 'liability' THEN '2' WHEN 'equity' THEN '3'
+        WHEN 'income' THEN '4' ELSE '5' END;
+
+    -- Serialize code generation per society
+    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;
+    SELECT coalesce(max(substr(code, 3)::int), 0) + 1 INTO v_next
+    FROM accounts WHERE society_id = p_society_id AND code ~ ('^' || v_digit || 'C[0-9]{3}$');
+    IF v_next > 999 THEN
+        RAISE EXCEPTION 'This society has reached 999 ledgers of this nature';
+    END IF;
+    v_code := v_digit || 'C' || lpad(v_next::text, 3, '0');
+
+    BEGIN
+        INSERT INTO accounts (society_id, code, name, type, group_id, is_system)
+        VALUES (p_society_id, v_code, v_name, v_group.nature, v_group.id, false);
+    EXCEPTION WHEN unique_violation THEN
+        RAISE EXCEPTION 'A ledger named % already exists', v_name;
+    END;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'chart.ledger_created', 'ledger', v_code,
+            jsonb_build_object('code', v_code, 'name', v_name, 'group', v_group.name, 'source', 'import'));
+    RETURN v_code;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- A flat's balance on D, or a change to it, becomes the app's own items. p_delta: debit positive, credit negative.
+--   more dues: an opening dues bill, posting nothing (the import's party lines hold it), then any advance it can use
+--   an advance: held for the flat (moved from 1200 to 2300 for it), then used on its open bills oldest first (026 steps 4, 7)
+CREATE OR REPLACE FUNCTION public.import_sync_flat(p_import_id UUID, p_unit_id UUID, p_delta NUMERIC)
+RETURNS VOID AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_live DATE;
+    v_amount NUMERIC := abs(round(coalesce(p_delta, 0), 2));
+    v_cycle UUID;
+    v_bill UUID;
+    v_adv UUID;
+    v_flat TEXT;
+    v_open RECORD;
+    v_used NUMERIC := 0;
+    v_alloc NUMERIC;
+BEGIN
+    IF v_amount = 0 THEN
+        RETURN;
+    END IF;
+    SELECT * INTO v_imp FROM book_imports WHERE id = p_import_id;
+    v_live := v_imp.as_of + 1;
+
+    IF p_delta > 0 THEN
+        SELECT id INTO v_cycle FROM billing_cycles WHERE book_import_id = p_import_id;
+        IF v_cycle IS NULL THEN
+            INSERT INTO billing_cycles (society_id, cycle_name, period_start, period_end, due_date, status, book_import_id)
+            VALUES (v_imp.society_id, 'Opening balance (dues)', v_live, v_live, v_live, 'published', p_import_id)
+            RETURNING id INTO v_cycle;
+        END IF;
+        -- the payer is set after the insert, so the new-bill notification (030) stays quiet: imported dues are not news
+        INSERT INTO bills (society_id, cycle_id, unit_id, user_id, bill_number, bill_date, due_date,
+                           subtotal_amount, total_amount, amount_paid, balance_due, status, is_opening_balance)
+        VALUES (v_imp.society_id, v_cycle, p_unit_id, NULL,
+                'OB-' || lpad(next_society_number(v_imp.society_id, 'bills', 'bill_number', 'OB-')::text, 4, '0'),
+                v_live, v_live, v_amount, v_amount, 0, v_amount, 'issued', true)
+        RETURNING id INTO v_bill;
+        UPDATE bills SET user_id = opening_unit_owner(p_unit_id) WHERE id = v_bill;
+        INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
+        VALUES (v_bill, 'Opening balance (dues as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY') || ')', 1,
+                v_amount, v_amount, v_amount);
+        PERFORM ledger_apply_advance(v_bill);
+        RETURN;
+    END IF;
+
+    v_flat := party_name(v_imp.society_id, 'flat', p_unit_id::text);
+    INSERT INTO opening_advances (society_id, unit_id, amount, remaining, as_of, book_import_id)
+    VALUES (v_imp.society_id, p_unit_id, v_amount, v_amount, v_live, p_import_id)
+    RETURNING id INTO v_adv;
+    PERFORM post_journal(v_imp.society_id, greatest(v_live, books_locked_until(v_imp.society_id) + 1), 'import.advance_moved', v_adv,
+        'Imported advance of ' || v_flat || ' held for the flat',
+        jsonb_build_array(
+            jsonb_build_object('code', '1200', 'amount', v_amount, 'party', p_unit_id::text),
+            jsonb_build_object('code', '2300', 'amount', -v_amount, 'party', p_unit_id::text)));
+
+    -- as 026 step 4: the flat's open bills, oldest first
+    FOR v_open IN
+        SELECT b.id, b.balance_due FROM bills b
+        WHERE b.society_id = v_imp.society_id AND b.unit_id = p_unit_id AND b.balance_due > 0
+          AND b.status IN ('issued', 'partially_paid', 'overdue')
+        ORDER BY b.due_date, b.bill_date, b.bill_number
+        FOR UPDATE
+    LOOP
+        EXIT WHEN v_used >= v_amount;
+        v_alloc := least(v_open.balance_due, v_amount - v_used);
+        UPDATE bills
+        SET amount_paid = amount_paid + v_alloc,
+            balance_due = balance_due - v_alloc,
+            status = CASE WHEN balance_due - v_alloc <= 0 THEN 'paid' ELSE 'partially_paid' END,
+            updated_at = timezone('utc'::text, now())
+        WHERE id = v_open.id;
+        v_used := v_used + v_alloc;
+    END LOOP;
+    -- as 026 step 7
+    IF v_used > 0 THEN
+        UPDATE opening_advances SET remaining = remaining - v_used WHERE id = v_adv;
+        PERFORM post_journal(v_imp.society_id, current_date, 'opening_advance.applied', v_adv,
+            'Opening advance adjusted against bills of ' || v_flat,
+            jsonb_build_array(
+                jsonb_build_object('code', '2300', 'amount', v_used, 'party', p_unit_id::text),
+                jsonb_build_object('code', '1200', 'amount', -v_used, 'party', p_unit_id::text)));
+    END IF;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- A vendor's balance on D, or a change to it, becomes its opening payable. p_balance: debit positive, credit
+-- negative (owed to the vendor). The import's earlier payable for the vendor is replaced while it is unpaid.
+CREATE OR REPLACE FUNCTION public.import_set_vendor_payable(p_import_id UUID, p_vendor_id UUID, p_balance NUMERIC)
+RETURNS VOID AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_old expenses%ROWTYPE;
+    v_amount NUMERIC := -round(coalesce(p_balance, 0), 2);
+BEGIN
+    SELECT * INTO v_imp FROM book_imports WHERE id = p_import_id;
+    SELECT * INTO v_old FROM expenses
+    WHERE book_import_id = p_import_id AND vendor_id = p_vendor_id AND is_opening_balance AND status <> 'voided'
+    FOR UPDATE;
+    IF v_old.id IS NOT NULL THEN
+        IF v_old.status = 'paid' OR v_old.amount_settled > 0 THEN
+            RAISE EXCEPTION 'The opening payable of % is already paid: record the difference in the app',
+                party_name(v_imp.society_id, 'vendor', p_vendor_id::text);
+        END IF;
+        -- it posted nothing (the import's party lines hold it), so voiding it reverses nothing
+        PERFORM set_config('sahvaas.expense_workflow', 'on', true);
+        UPDATE expenses SET status = 'voided', updated_at = timezone('utc'::text, now()) WHERE id = v_old.id;
+        PERFORM set_config('sahvaas.expense_workflow', 'off', true);
+    END IF;
+
+    -- as 026 step 5: an approved bill, paid like any other
+    IF v_amount > 0 THEN
+        PERFORM set_config('sahvaas.expense_workflow', 'on', true);
+        PERFORM set_config('sahvaas.opening_payable', 'on', true);
+        INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, gst_amount, tds_amount,
+                              invoice_number, invoice_date, expense_type, status, approved_by, approved_at, is_opening_balance,
+                              book_import_id)
+        VALUES (v_imp.society_id, p_vendor_id, 'other',
+                'Opening balance (payable as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY') || ')',
+                v_amount, 0, 0, 'OB-' || lpad(next_society_number(v_imp.society_id, 'expenses', 'invoice_number', 'OB-')::text, 4, '0'),
+                v_imp.as_of + 1, 'revenue', 'approved', auth.uid(), timezone('utc'::text, now()), true, p_import_id);
+        PERFORM set_config('sahvaas.opening_payable', 'off', true);
+        PERFORM set_config('sahvaas.expense_workflow', 'off', true);
+    END IF;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- The committee approves (the books are posted and go live) or sends the import back with a reason.
+-- Approval re-checks the import, then: 1 ledgers, vendors and register assets; 2 import.opening; 3 import.voucher
+-- for each voucher in date order; 4 import.round_off; 5 go-live; 6 last year's balance sheet column; 7 approved.
+CREATE OR REPLACE FUNCTION public.decide_books_import(p_society_id UUID, p_approve BOOLEAN, p_note TEXT DEFAULT NULL)
+RETURNS JSONB AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_note TEXT := nullif(btrim(coalesce(p_note, '')), '');
+    v_society TEXT := (SELECT name FROM societies WHERE id = p_society_id);
+    v_targets JSONB;
+    v_match JSONB;
+    v_totals JSONB;
+    v_row RECORD;
+    v_code TEXT;
+    v_next INT;
+    v_lines JSONB;
+    v_named JSONB;
+    v_accounts JSONB;
+    v_vouchers JSONB;
+    v_prior JSONB;
+BEGIN
+    IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can approve the import';
+    END IF;
+    SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone' FOR UPDATE;
+    IF v_imp.status IS DISTINCT FROM 'submitted' THEN
+        RAISE EXCEPTION 'There is no import waiting for approval';
+    END IF;
+    IF v_imp.submitted_by = auth.uid() THEN
+        RAISE EXCEPTION 'You submitted this; another committee member must approve it';
+    END IF;
+
+    IF NOT coalesce(p_approve, false) THEN
+        IF v_note IS NULL THEN
+            RAISE EXCEPTION 'Give a reason for rejecting';
+        END IF;
+        UPDATE book_imports
+        SET status = 'draft', decision_note = v_note, decided_by = auth.uid(), decided_at = timezone('utc'::text, now()),
+            submitted_by = NULL, submitted_at = NULL, updated_at = timezone('utc'::text, now())
+        WHERE id = v_imp.id;
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
+        VALUES (p_society_id, auth.uid(), 'books_import.rejected', 'books_import', v_imp.id::text, '{}'::jsonb, v_note);
+        -- no society on it: the preparer is often the society's CA, who is not a member (notify_users skips non-members)
+        PERFORM notify_users(NULL, ARRAY[v_imp.prepared_by, v_imp.submitted_by], 'books_import',
+            'Books import sent back: ' || v_note, v_society, 'opening', v_imp.id);
+        RETURN books_import(p_society_id);
+    END IF;
+
+    -- The checks again: no problems, then (below) a trial balance that matches
+    SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) INTO v_targets FROM book_import_targets(v_imp.id) t;
+    IF EXISTS (SELECT 1 FROM book_import_problem_list(v_imp.id, v_targets)) THEN
+        RAISE EXCEPTION 'Fix the problems first';
+    END IF;
+
+    -- 1. Every name the rows use for the first time becomes a ledger under its head, or a vendor (name only)
+    FOR v_row IN
+        SELECT t.target, t.head, t.name FROM jsonb_to_recordset(v_targets) AS t(row_no INT, name TEXT, head TEXT, target TEXT)
+        WHERE t.target ~ '^[NW]:'
+        ORDER BY t.row_no
+    LOOP
+        IF v_row.target LIKE 'N:%' THEN
+            PERFORM import_add_ledger(p_society_id, import_head_group(v_row.head), v_row.name);
+        ELSE
+            INSERT INTO vendors (society_id, name, phone) VALUES (p_society_id, v_row.name, '');
+        END IF;
+    END LOOP;
+    -- now every row names an existing ledger, flat, vendor or asset type, and the match is keyed by them
+    SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) INTO v_targets FROM book_import_targets(v_imp.id) t;
+    v_match := book_import_match_of(v_imp.id, v_targets, 0);
+    IF NOT (v_match ->> 'can_submit')::boolean THEN
+        RAISE EXCEPTION '%', v_match ->> 'blocker';
+    END IF;
+    v_totals := book_import_totals(v_match);
+
+    -- Lookups for the writing below, each a JSONB value worked out once rather than a join: the planner has no
+    -- statistics on rows this transaction writes, and a join it misjudges reads the 50,000 lines once per row
+    -- of the other side. v_named: a ledger name's first Ledgers row, {code, party, head, name}.
+    SELECT coalesce(jsonb_object_agg(n.norm, jsonb_build_object('code', n.code, 'party', n.party, 'head', n.head, 'name', n.name)),
+                    '{}'::jsonb)
+    INTO v_named
+    FROM (
+        SELECT DISTINCT ON (l.norm) l.norm, l.name, l.head,
+               coalesce(t.code, CASE WHEN t.unit_id IS NOT NULL THEN '1200' ELSE '2000' END) AS code,
+               coalesce(t.unit_id, t.vendor_id)::text AS party
+        FROM book_import_ledgers l
+        JOIN jsonb_to_recordset(v_targets) AS t(row_no INT, code TEXT, unit_id UUID, vendor_id UUID) ON t.row_no = l.row_no
+        WHERE l.import_id = v_imp.id
+        ORDER BY l.norm, l.row_no
+    ) n;
+    SELECT coalesce(jsonb_object_agg(a.code, a.id), '{}'::jsonb) INTO v_accounts
+    FROM accounts a WHERE a.society_id = p_society_id AND a.is_active;
+    -- the opening and the vouchers are written without post_journal, so its check is made here
+    SELECT n.value ->> 'code' INTO v_code FROM jsonb_each(v_named) n WHERE NOT v_accounts ? (n.value ->> 'code') LIMIT 1;
+    IF v_code IS NOT NULL THEN
+        RAISE EXCEPTION 'Ledger % is inactive', v_code;
+    END IF;
+
+    -- Register assets: each fixed-asset opening (at cost, written down by its accumulated depreciation) and each
+    -- purchase in the period (a debit on a fixed-asset row), put to use on the voucher's date
+    v_next := next_society_number(p_society_id, 'fixed_assets', 'asset_number', 'FA-');
+    INSERT INTO fixed_assets (society_id, asset_number, name, account_code, put_to_use_date, cost, opening_wdv, opening_as_of,
+                              dep_rate, created_by, book_import_id)
+    SELECT p_society_id, 'FA-' || lpad((v_next - 1 + row_number() OVER (ORDER BY a.kind, a.row_no))::text, 4, '0'),
+           a.name, a.code, a.put_to_use, a.cost, a.wdv, a.as_of, asset_dep_rate(p_society_id, a.code), auth.uid(), v_imp.id
+    FROM (
+        SELECT 0 AS kind, l.row_no, l.name, v_named -> l.norm ->> 'code' AS code, l.put_to_use, l.opening AS cost,
+               l.opening - l.acc_dep AS wdv, v_imp.fy_start - 1 AS as_of
+        FROM book_import_ledgers l
+        WHERE l.import_id = v_imp.id AND l.head = 'fixed_asset' AND l.opening > 0
+        UNION ALL
+        SELECT 1, li.row_no, (v_named -> li.norm ->> 'name') || ' (' || concat_ws(' ', li.voucher_type, li.voucher_no) || ')',
+               v_named -> li.norm ->> 'code', li.entry_date, li.amount, NULL, NULL
+        FROM book_import_lines li
+        WHERE li.import_id = v_imp.id AND li.amount > 0 AND v_named -> li.norm ->> 'head' = 'fixed_asset'
+    ) a;
+
+    -- 2 and 3. The opening and every voucher, one journal each, written together rather than one post_journal call
+    -- each. Here a voucher is known by its first row (the opening by 0). The journals are numbered the opening
+    -- first, then by date and first row; each line keeps post_journal's running balance.
+    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;  -- journal numbers, as post_journal
+    SELECT count(*) INTO v_next FROM journal_entries WHERE society_id = p_society_id;
+    SELECT jsonb_object_agg(v.first_row::text, jsonb_build_object(
+               'id', gen_random_uuid(), 'journal', CASE WHEN v.posts THEN gen_random_uuid() END, 'key', v.voucher_key,
+               'date', v.entry_date, 'type', v.voucher_type, 'no', v.voucher_no, 'narration', v.narration,
+               'number', CASE WHEN v.posts THEN 'JV-' || lpad((v_next + v.seq)::text, 6, '0') END))
+    INTO v_vouchers
+    FROM (
+        SELECT u.*, count(*) FILTER (WHERE u.posts) OVER (ORDER BY u.entry_date, u.first_row) AS seq
+        FROM (
+            SELECT 0 AS first_row, 'opening' AS voucher_key, v_imp.fy_start - 1 AS entry_date, 'Opening' AS voucher_type,
+                   NULL::text AS voucher_no, 'Imported opening balances as on ' || to_char(v_imp.fy_start - 1, 'DD-Mon-YYYY') AS narration,
+                   EXISTS (SELECT 1 FROM book_import_ledgers l WHERE l.import_id = v_imp.id
+                           GROUP BY v_named -> l.norm ->> 'code', v_named -> l.norm ->> 'party' HAVING sum(l.opening) <> 0) AS posts
+            UNION ALL
+            SELECT min(li.row_no), book_import_voucher_key(li.entry_date, lower(coalesce(li.voucher_type, '')), li.voucher_no),
+                   li.entry_date, (array_agg(li.voucher_type ORDER BY li.row_no))[1], li.voucher_no,
+                   'Imported ' || coalesce((array_agg(li.voucher_type ORDER BY li.row_no))[1], 'voucher') || ' ' || li.voucher_no
+                       || coalesce(': ' || (array_agg(li.narration ORDER BY li.row_no) FILTER (WHERE li.narration IS NOT NULL))[1], ''),
+                   bool_or(li.amount <> 0)
+            FROM book_import_lines li
+            WHERE li.import_id = v_imp.id
+            GROUP BY li.entry_date, lower(coalesce(li.voucher_type, '')), li.voucher_no
+        ) u
+    ) v;
+
+    INSERT INTO journal_entries (id, society_id, entry_number, entry_date, reference_event_type, reference_event_id, narration, is_posted)
+    SELECT (e.value ->> 'journal')::uuid, p_society_id, e.value ->> 'number', (e.value ->> 'date')::date,
+           CASE WHEN e.key = '0' THEN 'import.opening' ELSE 'import.voucher' END, (e.value ->> 'id')::uuid, e.value ->> 'narration', true
+    FROM jsonb_each(v_vouchers) e
+    WHERE e.value ->> 'journal' IS NOT NULL;
+    INSERT INTO book_import_vouchers (id, import_id, voucher_key, entry_date, voucher_type, voucher_no, journal_entry_id)
+    SELECT (e.value ->> 'id')::uuid, v_imp.id, e.value ->> 'key', (e.value ->> 'date')::date, e.value ->> 'type',
+           e.value ->> 'no', (e.value ->> 'journal')::uuid
+    FROM jsonb_each(v_vouchers) e;
+
+    SELECT coalesce(jsonb_object_agg(l.account_id, l.amount), '{}'::jsonb) INTO v_prior
+    FROM (SELECT account_id, sum(amount) AS amount FROM ledger_entries WHERE society_id = p_society_id GROUP BY account_id) l;
+    INSERT INTO ledger_entries (society_id, account_id, journal_entry_id, date, amount, balance_after, narration, party_key)
+    SELECT p_society_id, x.account_id, x.journal_id, x.entry_date, x.amount,
+           coalesce((v_prior ->> x.account_id::text)::numeric, 0)
+               + sum(x.amount) OVER (PARTITION BY x.account_id ORDER BY x.number, x.seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+           x.narration, x.party
+    FROM (
+        SELECT (v_accounts ->> y.code)::uuid AS account_id, (y.voucher ->> 'journal')::uuid AS journal_id,
+               (y.voucher ->> 'date')::date AS entry_date, y.voucher ->> 'number' AS number, y.party, y.amount,
+               coalesce(y.narration, y.voucher ->> 'narration') AS narration, y.seq
+        FROM (
+            -- the opening: each target's openings added
+            SELECT v_vouchers -> '0' AS voucher, v_named -> l.norm ->> 'code' AS code, v_named -> l.norm ->> 'party' AS party,
+                   sum(l.opening) AS amount, NULL::text AS narration, min(l.row_no) AS seq
+            FROM book_import_ledgers l
+            WHERE l.import_id = v_imp.id
+            GROUP BY 2, 3
+            UNION ALL
+            -- every voucher line, its narration kept
+            SELECT v_vouchers -> z.first_row::text, v_named -> z.norm ->> 'code', v_named -> z.norm ->> 'party', z.amount,
+                   z.narration, z.row_no
+            FROM (
+                SELECT li.norm, li.amount, li.narration, li.row_no,
+                       min(li.row_no) OVER (PARTITION BY li.entry_date, lower(coalesce(li.voucher_type, '')), li.voucher_no) AS first_row
+                FROM book_import_lines li
+                WHERE li.import_id = v_imp.id
+            ) z
+        ) y
+        WHERE y.amount <> 0
+    ) x;
+
+    -- 4. The round-off on D: each target that differs brought to the old figure, the rest to Round Off
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'code', CASE WHEN x.key LIKE 'F:%' THEN '1200' WHEN x.key LIKE 'V:%' THEN '2000' ELSE substr(x.key, 3) END,
+               'party', CASE WHEN x.key ~ '^[FV]:' THEN substr(x.key, 3) END,
+               'amount', x.difference)), '[]'::jsonb)
+    INTO v_lines
+    FROM (SELECT r ->> 'key' AS key, (r ->> 'difference')::numeric AS difference FROM jsonb_array_elements(v_match -> 'rows') r) x
+    WHERE x.difference <> 0 AND x.key NOT LIKE 'X:%';
+    IF (v_totals ->> 'round_off')::numeric <> 0 THEN
+        v_code := NULL;
+        SELECT a.code INTO v_code FROM accounts a
+        WHERE a.society_id = p_society_id AND a.is_active AND account_group_key(a.group_id) = 'expenses'
+          AND import_norm(a.name) = 'roundoff'
+        ORDER BY a.code
+        LIMIT 1;
+        IF v_code IS NULL THEN
+            v_code := import_add_ledger(p_society_id, 'expenses', 'Round Off');
+        END IF;
+        v_lines := v_lines || jsonb_build_object('code', v_code, 'amount', (v_totals ->> 'round_off')::numeric);
+    END IF;
+    PERFORM post_journal(p_society_id, v_imp.as_of, 'import.round_off', v_imp.id,
+        'Imported round-off to the old trial balance as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY'), v_lines);
+
+    -- 5. Go-live: each flat's and vendor's balance on D (each target ends on the old figure) becomes the app's own items
+    FOR v_row IN
+        SELECT u.id, x.ends
+        FROM (SELECT substr(r ->> 'key', 3)::uuid AS unit_id, (r ->> 'ours')::numeric + (r ->> 'difference')::numeric AS ends
+              FROM jsonb_array_elements(v_match -> 'rows') r WHERE r ->> 'key' LIKE 'F:%') x
+        JOIN units u ON u.id = x.unit_id
+        JOIN wings w ON w.id = u.wing_id
+        WHERE x.ends <> 0
+        ORDER BY w.name, u.unit_number
+    LOOP
+        PERFORM import_sync_flat(v_imp.id, v_row.id, v_row.ends);
+    END LOOP;
+    FOR v_row IN
+        SELECT v.id, x.ends
+        FROM (SELECT substr(r ->> 'key', 3)::uuid AS vendor_id, (r ->> 'ours')::numeric + (r ->> 'difference')::numeric AS ends
+              FROM jsonb_array_elements(v_match -> 'rows') r WHERE r ->> 'key' LIKE 'V:%') x
+        JOIN vendors v ON v.id = x.vendor_id
+        ORDER BY v.name
+    LOOP
+        PERFORM import_set_vendor_payable(v_imp.id, v_row.id, v_row.ends);
+    END LOOP;
+
+    -- 6. Last year's balance sheet column from the openings, unless one is saved: ledgers and asset types at their
+    -- openings, flats' debits to 1200 and credits to 2300, vendors net to 2000
+    IF NOT EXISTS (SELECT 1 FROM prior_year_balances WHERE society_id = p_society_id AND fy_end = v_imp.fy_start - 1) THEN
+        INSERT INTO prior_year_balances (society_id, fy_end, account_code, amount, entered_by)
+        SELECT p_society_id, v_imp.fy_start - 1, x.code, sum(x.amount), auth.uid()
+        FROM (
+            SELECT CASE WHEN o.code = '1200' AND o.amount < 0 THEN '2300' ELSE o.code END AS code, o.amount
+            FROM (SELECT v_named -> l.norm ->> 'code' AS code, v_named -> l.norm ->> 'party' AS party, sum(l.opening) AS amount
+                  FROM book_import_ledgers l WHERE l.import_id = v_imp.id GROUP BY 1, 2) o
+        ) x
+        GROUP BY x.code
+        HAVING sum(x.amount) <> 0;
+    END IF;
+
+    -- 7. Approved; the preparer hears of it (no resident does)
+    UPDATE book_imports
+    SET status = 'approved', decided_by = auth.uid(), decided_at = timezone('utc'::text, now()), decision_note = v_note,
+        updated_at = timezone('utc'::text, now())
+    WHERE id = v_imp.id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'books_import.approved', 'books_import', v_imp.id::text,
+            jsonb_build_object('as_of', v_imp.as_of, 'vouchers', (SELECT count(*) FROM book_import_vouchers WHERE import_id = v_imp.id),
+                               'totals', v_totals));
+    PERFORM notify_users(NULL, ARRAY[v_imp.prepared_by, v_imp.submitted_by], 'books_import',
+        'Books import approved for ' || v_society, NULL, 'opening', v_imp.id);
+    RETURN books_import(p_society_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 10. THE SUMMARY OPENING (026) AND YEAR LOCKS KNOW THE IMPORT
+-- ============================================================================
+-- from 026_opening_balance.sql; + the import's entries are manual too: refused in a locked year
+CREATE OR REPLACE FUNCTION public.trg_journal_respect_lock()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_lock DATE := books_locked_until(NEW.society_id);
+BEGIN
+    IF v_lock IS NOT NULL AND NEW.entry_date <= v_lock THEN
+        IF NEW.reference_event_type IN ('adjustment.approved', 'opening.balance', 'opening.catchup', 'opening.parties',
+                                        'opening_advance.applied', 'depreciation.run',
+                                        'import.opening', 'import.voucher', 'import.round_off', 'import.advance_moved',
+                                        'import.voucher_reversed', 'import.voucher_corrected', 'import.undone') THEN
+            RAISE EXCEPTION 'The books up to % are locked after audit — date this entry on or after %',
+                to_char(v_lock, 'DD Mon YYYY'), to_char(v_lock + 1, 'DD Mon YYYY');
+        END IF;
+        NEW.narration := NEW.narration || ' [dated ' || to_char(NEW.entry_date, 'DD-Mon-YYYY') || '; that year is locked]';
+        NEW.entry_date := v_lock + 1;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 033_flat_bills.sql; + a books import that is submitted or approved comes first (Ruling R2: a draft never blocks)
+CREATE OR REPLACE FUNCTION public.opening_balance_problem(p_society_id UUID)
+RETURNS TEXT AS $$
+DECLARE
+    v_ob opening_balances%ROWTYPE;
+    v_both JSONB;
+    v_code TEXT;
+    v_diff NUMERIC;
+    v_expected NUMERIC;
+    v_entered NUMERIC;
+    v_flat TEXT;
+BEGIN
+    IF EXISTS (SELECT 1 FROM book_imports WHERE society_id = p_society_id AND status IN ('submitted', 'approved')) THEN
+        RETURN 'This society is bringing its books in from Excel: finish or undo that import first';
+    END IF;
+    SELECT * INTO v_ob FROM opening_balances WHERE society_id = p_society_id;
+    IF NOT FOUND OR (jsonb_array_length(v_ob.audited_lines) = 0 AND jsonb_array_length(v_ob.catchup_lines) = 0
+                     AND jsonb_array_length(v_ob.flat_lines) = 0) THEN
+        RETURN 'Nothing to submit — enter the balance sheet first';
+    END IF;
+    v_both := v_ob.audited_lines || v_ob.catchup_lines;
+
+    SELECT x ->> 'code' INTO v_code
+    FROM jsonb_array_elements(v_both) x
+    JOIN accounts a ON a.society_id = p_society_id AND a.code = x ->> 'code'
+    WHERE NOT a.is_active
+    LIMIT 1;
+    IF v_code IS NOT NULL THEN
+        RETURN format('Ledger %s is inactive — choose an active ledger', v_code);
+    END IF;
+
+    v_diff := opening_lines_sum(v_ob.audited_lines);
+    IF v_diff <> 0 THEN
+        RETURN 'The balance sheet does not tally — the two sides differ by ' || money_text(v_diff);
+    END IF;
+    v_diff := opening_lines_sum(v_ob.catchup_lines);
+    IF v_diff <> 0 THEN
+        RETURN 'The catch-up entry does not tally — debits and credits differ by ' || money_text(v_diff);
+    END IF;
+
+    v_expected := opening_lines_sum(v_both, '1200');
+    SELECT coalesce(sum((x ->> 'amount')::numeric), 0) INTO v_entered
+    FROM jsonb_array_elements(v_ob.flat_lines) x WHERE (x ->> 'amount')::numeric > 0;
+    IF v_entered <> v_expected THEN
+        RETURN format('Flat-wise dues add up to %s but Members'' dues come to %s', money_text(v_entered), money_text(v_expected));
+    END IF;
+
+    v_expected := -opening_lines_sum(v_both, '2300');
+    SELECT -coalesce(sum((x ->> 'amount')::numeric), 0) INTO v_entered
+    FROM jsonb_array_elements(v_ob.flat_lines) x WHERE (x ->> 'amount')::numeric < 0;
+    IF v_entered <> v_expected THEN
+        RETURN format('Flat-wise advances add up to %s but Advances from members come to %s', money_text(v_entered), money_text(v_expected));
+    END IF;
+
+    v_expected := -opening_lines_sum(v_both, '2000');
+    v_entered := opening_lines_sum(v_ob.vendor_lines);
+    IF v_entered > v_expected THEN
+        RETURN format('Vendor-wise payables add up to %s — more than Sundry Creditors of %s', money_text(v_entered), money_text(v_expected));
+    END IF;
+
+    -- 033: opening dues of a flat nobody has joined wait for the owner like any bill
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
 -- GRANTS
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.import_norm(TEXT) FROM PUBLIC, anon, authenticated;
@@ -790,6 +1378,13 @@ REVOKE ALL ON FUNCTION public.book_import_problem_list(UUID, JSONB) FROM PUBLIC,
 REVOKE ALL ON FUNCTION public.book_import_problems(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_match_of(UUID, JSONB, BIGINT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_match(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_voucher_key(DATE, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_totals(JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_add_ledger(UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_sync_flat(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_set_vendor_payable(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.trg_journal_respect_lock() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.opening_balance_problem(UUID) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.books_import_template_data(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) FROM PUBLIC, anon;
@@ -798,6 +1393,7 @@ REVOKE ALL ON FUNCTION public.map_books_import_ledger(UUID, TEXT, TEXT) FROM PUB
 REVOKE ALL ON FUNCTION public.books_import(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.submit_books_import(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.withdraw_books_import(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.decide_books_import(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.books_import_template_data(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.add_books_import_lines(UUID, JSONB) TO authenticated;
@@ -805,3 +1401,4 @@ GRANT EXECUTE ON FUNCTION public.map_books_import_ledger(UUID, TEXT, TEXT) TO au
 GRANT EXECUTE ON FUNCTION public.books_import(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_books_import(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_books_import(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.decide_books_import(UUID, BOOLEAN, TEXT) TO authenticated;
