@@ -20090,6 +20090,7 @@ GRANT EXECUTE ON FUNCTION public.committee_history(UUID) TO authenticated;
 --   9. Approval: the vouchers posted, go-live and the committee's decision
 --  10. The summary opening (026) and year locks know the import
 --  11. Corrections: an imported voucher reversed and posted again, dues kept in step
+--  12. Undo: the import taken back while nothing in the app depends on it
 -- ============================================================================
 
 -- ============================================================================
@@ -20589,11 +20590,15 @@ DECLARE
     v_problems JSONB := '[]'::jsonb;
     v_match JSONB;
     v_totals JSONB;
+    v_undo_blocker TEXT;
 BEGIN
     IF NOT (can_view_financials(p_society_id) OR can_manage_accounts(p_society_id)) THEN
         RAISE EXCEPTION 'You do not have access to this society''s accounts';
     END IF;
     SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone';
+    IF v_imp.status = 'approved' THEN
+        v_undo_blocker := book_import_undo_blocker(v_imp.id);
+    END IF;
 
     IF v_imp.id IS NOT NULL THEN
         -- the targets once, for the ledger rows, the counts, the problems and the match
@@ -20661,8 +20666,9 @@ BEGIN
         'submitted_at', v_imp.submitted_at,
         'decision_note', v_imp.decision_note,
         'totals', v_totals,     -- {flat_dues, flat_advances, vendor_payables, round_off} go-live will make
-        'can_undo', false,      -- Task 7
-        'undo_blocker', NULL,   -- Task 7
+        -- an approved import can be undone while nothing depends on it; undo_blocker says what does
+        'can_undo', coalesce(v_imp.status = 'approved' AND v_undo_blocker IS NULL, false),
+        'undo_blocker', v_undo_blocker,
         -- the corrections waiting for the committee, oldest first, each with the voucher's lines now and as corrected
         'corrections', coalesce((
             SELECT jsonb_agg(jsonb_build_object(
@@ -21023,6 +21029,14 @@ BEGIN
 
     IF p_delta > 0 THEN
         SELECT id INTO v_cycle FROM billing_cycles WHERE book_import_id = p_import_id;
+        IF v_cycle IS NULL THEN
+            -- an undone import's cycle for the same go-live day (its bills cancelled) is taken over: a society has
+            -- one cycle per period
+            UPDATE billing_cycles SET book_import_id = p_import_id
+            WHERE society_id = v_imp.society_id AND period_start = v_live AND period_end = v_live
+              AND book_import_id IN (SELECT b.id FROM book_imports b WHERE b.society_id = v_imp.society_id AND b.status = 'undone')
+            RETURNING id INTO v_cycle;
+        END IF;
         IF v_cycle IS NULL THEN
             INSERT INTO billing_cycles (society_id, cycle_name, period_start, period_end, due_date, status, book_import_id)
             VALUES (v_imp.society_id, 'Opening balance (dues)', v_live, v_live, v_live, 'published', p_import_id)
@@ -21682,13 +21696,16 @@ DECLARE
     v_lines JSONB := '[]'::jsonb;
     v_id UUID;
 BEGIN
+    -- the import first, locked: an undo locks it too, so the two never run together (Ruling R12)
+    SELECT b.* INTO v_imp FROM book_imports b
+    WHERE b.id = (SELECT v.import_id FROM book_import_vouchers v WHERE v.id = p_voucher_id)
+    FOR UPDATE;
     SELECT * INTO v_v FROM book_import_vouchers WHERE id = p_voucher_id FOR UPDATE;
-    SELECT * INTO v_imp FROM book_imports WHERE id = v_v.import_id;
     IF v_v.id IS NULL OR NOT can_manage_accounts(v_imp.society_id) THEN
         RAISE EXCEPTION 'Only the society''s CA or accountant can correct an imported voucher';
     END IF;
     IF v_imp.status <> 'approved' THEN
-        RAISE EXCEPTION 'This import was undone';
+        RAISE EXCEPTION 'This import is no longer approved';
     END IF;
     IF v_v.status = 'removed' THEN
         RAISE EXCEPTION 'This voucher was removed';
@@ -21814,10 +21831,17 @@ DECLARE
     v_row RECORD;
     v_balance NUMERIC;
 BEGIN
+    -- the import first, locked: an undo locks it too, so a correction is never posted while the import is
+    -- reversed (Ruling R12)
+    SELECT b.* INTO v_imp FROM book_imports b
+    WHERE b.id = (SELECT c.import_id FROM book_import_corrections c WHERE c.id = p_correction_id)
+    FOR UPDATE;
     SELECT * INTO v_c FROM book_import_corrections WHERE id = p_correction_id FOR UPDATE;
-    SELECT * INTO v_imp FROM book_imports WHERE id = v_c.import_id;
     IF v_c.id IS NULL OR NOT (is_platform_admin() OR is_society_admin(v_imp.society_id)) THEN
         RAISE EXCEPTION 'Only the society committee can approve a correction';
+    END IF;
+    IF v_imp.status <> 'approved' THEN
+        RAISE EXCEPTION 'This import is no longer approved';
     END IF;
     IF v_c.status <> 'submitted' THEN
         RAISE EXCEPTION 'This correction is not waiting for approval';
@@ -21909,6 +21933,172 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
+-- 12. UNDO: THE IMPORT TAKEN BACK WHILE NOTHING IN THE APP DEPENDS ON IT
+--    The committee, with a reason. Every journal of the import (the opening, the vouchers, the round-off, go-live's
+--    advance moves and uses, and each correction's reversal and new lines) is reversed by an import.undone journal
+--    keyed by it, on its own date. The opening dues bills are cancelled, the held advances removed, the opening
+--    payables and register assets voided. Created ledgers and vendors stay. The import is marked undone, so a new
+--    one can start.
+-- ============================================================================
+-- What in the app relies on the import, so it cannot be undone (NULL: nothing does), in this order
+CREATE OR REPLACE FUNCTION public.book_import_undo_blocker(p_import_id UUID)
+RETURNS TEXT AS $$
+    SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM book_import_corrections c WHERE c.import_id = b.id AND c.status = 'submitted') THEN
+            'A correction is waiting for the committee'
+        -- each bill as go-live made it: nothing paid or allocated, no late fee (a bill of an import undone earlier,
+        -- whose cycle this import took over, is cancelled already)
+        WHEN EXISTS (SELECT 1 FROM billing_cycles c JOIN bills bl ON bl.cycle_id = c.id
+                     WHERE c.book_import_id = b.id AND bl.status <> 'cancelled'
+                       AND (bl.amount_paid <> 0 OR bl.interest_or_late_fee <> 0 OR bl.balance_due <> bl.total_amount
+                            OR bl.status NOT IN ('issued', 'overdue')
+                            OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.bill_id = bl.id))) THEN
+            'An opening dues bill has changed since go-live'
+        WHEN EXISTS (SELECT 1 FROM opening_advances a WHERE a.book_import_id = b.id AND a.remaining < a.amount) THEN
+            'An opening advance has been used on a bill'
+        WHEN EXISTS (SELECT 1 FROM expenses e WHERE e.book_import_id = b.id AND e.status <> 'voided'
+                     AND (e.status = 'paid' OR e.amount_settled > 0
+                          OR EXISTS (SELECT 1 FROM vendor_payments vp WHERE vp.expense_id = e.id AND vp.status = 'recorded'))) THEN
+            'An opening payable has been paid'
+        -- each journal is reversed on its own date, the earliest being the opening's (the 31 March before the year)
+        WHEN books_locked_until(b.society_id) >= b.fy_start - 1 THEN
+            'The books are locked for this year'
+        -- a run for the import's year or later, or any run since the approval (the register's assets are in it)
+        WHEN EXISTS (SELECT 1 FROM depreciation_runs r WHERE r.society_id = b.society_id
+                     AND (r.fy_end >= b.fy_start OR r.posted_at >= b.decided_at)) THEN
+            'Depreciation has been posted since this import'
+        -- its disposal journal takes the asset off the ledgers the undo empties
+        WHEN EXISTS (SELECT 1 FROM fixed_assets f WHERE f.book_import_id = b.id AND f.status = 'disposed') THEN
+            'An imported asset has been disposed of'
+    END
+    FROM book_imports b
+    WHERE b.id = p_import_id
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.undo_books_import(p_society_id UUID, p_reason TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_reason TEXT := nullif(btrim(coalesce(p_reason, '')), '');
+    v_narration TEXT;
+    v_blocker TEXT;
+    v_code TEXT;
+    v_next INT;
+    v_rev JSONB;
+    v_prior JSONB;
+    v_bills INT;
+    v_advances INT;
+    v_payables INT;
+    v_assets INT;
+BEGIN
+    IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can undo the import';
+    END IF;
+    -- locked, as a correction's proposal and decision lock it: neither runs while the import is reversed (Ruling R12)
+    SELECT * INTO v_imp FROM book_imports WHERE society_id = p_society_id AND status <> 'undone' FOR UPDATE;
+    IF v_imp.status IS DISTINCT FROM 'approved' THEN
+        RAISE EXCEPTION 'There is no approved import to undo';
+    END IF;
+    IF v_reason IS NULL THEN
+        RAISE EXCEPTION 'Give a reason for undoing the import';
+    END IF;
+    v_blocker := book_import_undo_blocker(v_imp.id);
+    IF v_blocker IS NOT NULL THEN
+        RAISE EXCEPTION '%', v_blocker;
+    END IF;
+    v_narration := 'Import undone: ' || v_reason;
+
+    -- 1. The journals to reverse, each with its reversal's id, date and number: a JSONB value worked out once (as
+    --    approval's lookups are). They are numbered after the society's journals in the originals' order, as one
+    --    post_journal call each would number them.
+    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;  -- journal numbers, as post_journal
+    SELECT count(*) INTO v_next FROM journal_entries WHERE society_id = p_society_id;
+    SELECT coalesce(jsonb_object_agg(j.id, jsonb_build_object(
+               'id', gen_random_uuid(), 'date', j.entry_date, 'number', 'JV-' || lpad((v_next + j.seq)::text, 6, '0'))),
+           '{}'::jsonb)
+    INTO v_rev
+    FROM (
+        SELECT j.id, j.entry_date, row_number() OVER (ORDER BY j.entry_number) AS seq
+        FROM journal_entries j
+        WHERE j.society_id = p_society_id
+          AND (   (j.reference_event_type IN ('import.opening', 'import.voucher')
+                   AND j.reference_event_id IN (SELECT v.id FROM book_import_vouchers v WHERE v.import_id = v_imp.id))
+               OR (j.reference_event_type = 'import.round_off' AND j.reference_event_id = v_imp.id)
+               OR (j.reference_event_type IN ('import.advance_moved', 'opening_advance.applied')
+                   AND j.reference_event_id IN (SELECT a.id FROM opening_advances a WHERE a.book_import_id = v_imp.id))
+               OR (j.reference_event_type IN ('import.voucher_reversed', 'import.voucher_corrected')
+                   AND j.reference_event_id IN (SELECT c.id FROM book_import_corrections c WHERE c.import_id = v_imp.id)))
+    ) j;
+
+    -- 2. import_reverse_journal(j, 'import.undone', j's id, j's date, 'Import undone: <reason>') for every one, written
+    --    together rather than one post_journal call each (it re-sums a ledger per line: far too slow for 50,000
+    --    lines), by post_journal's rules: no inactive ledger, each line negated with its party, in
+    --    import_reverse_journal's line order, and each line's balance_after its ledger's running total.
+    IF EXISTS (SELECT 1 FROM accounts WHERE society_id = p_society_id AND NOT is_active) THEN
+        SELECT a.code INTO v_code
+        FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+        WHERE l.society_id = p_society_id AND v_rev ? l.journal_entry_id::text AND NOT a.is_active
+        LIMIT 1;
+        IF v_code IS NOT NULL THEN
+            RAISE EXCEPTION 'Ledger % is inactive', v_code;
+        END IF;
+    END IF;
+    SELECT coalesce(jsonb_object_agg(l.account_id, l.amount), '{}'::jsonb) INTO v_prior
+    FROM (SELECT account_id, sum(amount) AS amount FROM ledger_entries WHERE society_id = p_society_id GROUP BY account_id) l;
+
+    INSERT INTO journal_entries (id, society_id, entry_number, entry_date, reference_event_type, reference_event_id, narration, is_posted)
+    SELECT (e.value ->> 'id')::uuid, p_society_id, e.value ->> 'number', (e.value ->> 'date')::date, 'import.undone', e.key::uuid,
+           v_narration, true
+    FROM jsonb_each(v_rev) e;
+    INSERT INTO ledger_entries (society_id, account_id, journal_entry_id, date, amount, balance_after, narration, party_key)
+    SELECT p_society_id, x.account_id, x.journal_id, x.entry_date, x.amount,
+           coalesce((v_prior ->> x.account_id::text)::numeric, 0)
+               + sum(x.amount) OVER (PARTITION BY x.account_id ORDER BY x.number, x.seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+           v_narration, x.party_key
+    FROM (
+        SELECT l.account_id, (r.rev ->> 'id')::uuid AS journal_id, (r.rev ->> 'date')::date AS entry_date, r.rev ->> 'number' AS number,
+               -l.amount AS amount, l.party_key,
+               row_number() OVER (PARTITION BY l.journal_entry_id ORDER BY l.amount > 0, a.code, l.party_key, l.id) AS seq
+        FROM ledger_entries l
+        JOIN accounts a ON a.id = l.account_id
+        CROSS JOIN LATERAL (SELECT v_rev -> l.journal_entry_id::text AS rev) r
+        WHERE l.society_id = p_society_id AND r.rev IS NOT NULL
+    ) x;
+
+    -- 3. The app's own items: the opening dues bills cancelled (they posted nothing), the held advances removed (all
+    --    unused), the opening payables and register assets voided
+    UPDATE bills SET status = 'cancelled', balance_due = 0, updated_at = timezone('utc'::text, now())
+    WHERE cycle_id IN (SELECT c.id FROM billing_cycles c WHERE c.book_import_id = v_imp.id) AND status <> 'cancelled';
+    GET DIAGNOSTICS v_bills = ROW_COUNT;
+    DELETE FROM opening_advances WHERE book_import_id = v_imp.id;
+    GET DIAGNOSTICS v_advances = ROW_COUNT;
+    PERFORM set_config('sahvaas.expense_workflow', 'on', true);
+    UPDATE expenses SET status = 'voided', updated_at = timezone('utc'::text, now())
+    WHERE book_import_id = v_imp.id AND status <> 'voided';
+    GET DIAGNOSTICS v_payables = ROW_COUNT;
+    PERFORM set_config('sahvaas.expense_workflow', 'off', true);
+    UPDATE fixed_assets SET status = 'voided', updated_at = timezone('utc'::text, now())
+    WHERE book_import_id = v_imp.id AND status <> 'voided';
+    GET DIAGNOSTICS v_assets = ROW_COUNT;
+
+    -- 4. Undone; the preparer hears of it (no resident does)
+    UPDATE book_imports
+    SET status = 'undone', undone_by = auth.uid(), undone_at = timezone('utc'::text, now()), undo_reason = v_reason,
+        updated_at = timezone('utc'::text, now())
+    WHERE id = v_imp.id;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
+    VALUES (p_society_id, auth.uid(), 'books_import.undone', 'books_import', v_imp.id::text,
+            jsonb_build_object('journals', (SELECT count(*) FROM jsonb_object_keys(v_rev)), 'bills', v_bills,
+                               'advances', v_advances, 'payables', v_payables, 'assets', v_assets),
+            v_reason);
+    -- no society on it: the preparer is often the society's CA, who is not a member (as decide_books_import)
+    PERFORM notify_users(NULL, ARRAY[v_imp.prepared_by, v_imp.submitted_by], 'books_import', 'Books import undone: ' || v_reason,
+        (SELECT name FROM societies WHERE id = p_society_id), 'opening', v_imp.id);
+    RETURN books_import(p_society_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
 -- GRANTS
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.import_norm(TEXT) FROM PUBLIC, anon, authenticated;
@@ -21934,6 +22124,7 @@ REVOKE ALL ON FUNCTION public.import_journal_lines(UUID) FROM PUBLIC, anon, auth
 REVOKE ALL ON FUNCTION public.import_party_names(UUID, TEXT[]) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_lines_view(UUID, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_reverse_journal(UUID, TEXT, UUID, DATE, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.book_import_undo_blocker(UUID) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.books_import_template_data(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) FROM PUBLIC, anon;
@@ -21947,6 +22138,7 @@ REVOKE ALL ON FUNCTION public.books_import_vouchers(UUID, TEXT, INT) FROM PUBLIC
 REVOKE ALL ON FUNCTION public.propose_import_correction(UUID, JSONB, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.withdraw_import_correction(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.decide_import_correction(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.undo_books_import(UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.books_import_template_data(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.save_books_import(UUID, DATE, TEXT, JSONB, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.add_books_import_lines(UUID, JSONB) TO authenticated;
@@ -21959,3 +22151,4 @@ GRANT EXECUTE ON FUNCTION public.books_import_vouchers(UUID, TEXT, INT) TO authe
 GRANT EXECUTE ON FUNCTION public.propose_import_correction(UUID, JSONB, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_import_correction(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.decide_import_correction(UUID, BOOLEAN, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.undo_books_import(UUID, TEXT) TO authenticated;
