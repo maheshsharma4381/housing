@@ -232,3 +232,13 @@ test('only the committee or the Accountant can record for a flat of another soci
     `SELECT public.create_society('Other Heights','Road','Pune','Maharashtra','411001','sec@other.test','9876500001')`));
   await assert.rejects(record(other, { unit: ids.u107, amount: 100 }), /Only the committee or the Accountant can record payments/);
 });
+
+test('cash for a flat whose owner change waits belongs to nobody yet, never the seller (M3)', async () => {
+  // units.current_owner_id names the seller while a change waits; nobody holds the resident_owner membership
+  await db.query('UPDATE units SET current_owner_id = $2 WHERE id = $1', [ids.u107, ids.owner]);
+  const r = await record(ids.secretary, { unit: ids.u107, amount: 100 });
+  assert.equal(r.status, 'verified');
+  assert.equal((await payment(r.payment_id)).user_id, null);
+  const n = (await db.query(`SELECT count(*)::int AS n FROM notifications WHERE ref_id = $1 AND user_id = $2`, [r.payment_id, ids.owner])).rows[0].n;
+  assert.equal(n, 0, 'the seller is not told');
+});

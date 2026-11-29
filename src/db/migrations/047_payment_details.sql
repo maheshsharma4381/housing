@@ -17,7 +17,11 @@
 --      waiver by the bank line's date (payment_verify()); set_payment_bank()
 --   8. RLS: no direct insert; whoever keeps the books sees the payments
 --   9. Late fees follow the date paid: payment_cover(), late_fee_amount(),
---      run_late_fees(); the waiver on verify (payment_late_fee_waiver())
+--      run_late_fees(); the waiver on verify (payment_late_fee_waiver()); a part
+--      cover that is rejected later is charged (bills.late_fee_held); the bank's
+--      date charges a fee the typed date skipped (late_fee_by_bank_date());
+--      cancelling a bill reverses the fee still on it (cancel_bill,
+--      cancel_flat_charge)
 --  10. Privileges
 -- ============================================================================
 
@@ -39,6 +43,12 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS cleared_at TIMESTAMPTZ;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS cleared_by UUID REFERENCES profiles(id) ON DELETE SET NULL;
 -- Late fee removed when this payment was verified
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS late_fee_waived NUMERIC(12,2) NOT NULL DEFAULT 0;
+
+-- Bills: a late fee charged while pending payments covered part of the bill (section 9). late_fee_held is each such
+-- payment's rupees (payment id -> rupees); late_fee_charged_on is what the fee was charged on. When a held payment is
+-- rejected (bounced, withdrawn), the next nightly run charges the fee on its rupees too.
+ALTER TABLE bills ADD COLUMN IF NOT EXISTS late_fee_held JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE bills ADD COLUMN IF NOT EXISTS late_fee_charged_on NUMERIC(12,2);
 
 -- Payments made before 047 were entered by their payer, as members (entered_as defaults to 'member')
 UPDATE payments SET entered_by = user_id WHERE entered_by IS NULL AND user_id IS NOT NULL;
@@ -285,7 +295,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 --      Cheque  waits to clear, as a member's cheque does
 --    UPI and net banking come from the member or the bank statement.
 --    The payment belongs to the flat's owner: the joined resident_owner, else
---    units.current_owner_id, else nobody yet (033: the owner who joins takes it).
+--    nobody yet (033: the owner who joins takes it; never units.current_owner_id,
+--    which is the seller while an owner change waits), as record_bank_receipt.
+--    Cash returns late_fee_waived, the late fee its verification removed.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.record_payment(
     p_unit_id UUID,
@@ -329,7 +341,6 @@ BEGIN
     SELECT m.user_id INTO v_owner FROM society_memberships m
     WHERE m.society_id = v_unit.society_id AND m.unit_id = p_unit_id AND m.role = 'resident_owner' AND m.is_active
     ORDER BY m.created_at LIMIT 1;
-    v_owner := coalesce(v_owner, v_unit.current_owner_id);
 
     LOOP
         v_number := 'PAY-' || upper(left(md5(gen_random_uuid()::text), 8));
@@ -365,7 +376,8 @@ BEGIN
 
     IF p_method = 'cash' THEN
         v_result := verify_payment(v_id, true, NULL);
-        RETURN jsonb_build_object('payment_id', v_id, 'status', v_result ->> 'status', 'receipt_number', v_result ->> 'receipt_number');
+        RETURN jsonb_build_object('payment_id', v_id, 'status', v_result ->> 'status', 'receipt_number', v_result ->> 'receipt_number',
+                                  'late_fee_waived', coalesce((v_result ->> 'late_fee_waived')::numeric, 0));
     END IF;
     RETURN jsonb_build_object('payment_id', v_id, 'status', 'pending_verification');
 END;
@@ -476,10 +488,13 @@ BEGIN
         FROM late_fee_waiver_lines(p_payment_id, p_paid_on) w;
 
         FOR v_w IN SELECT * FROM jsonb_to_recordset(v_waivers) AS x(bill_id UUID, bill_number TEXT, amount NUMERIC) LOOP
+            -- The fee left is what is not covered by this payment, every other pending payment counted as unpaid; so
+            -- a part cover held when the fee was charged has nothing more to add if it is rejected (section 9)
             UPDATE bills
             SET interest_or_late_fee = interest_or_late_fee - v_w.amount,
                 total_amount = total_amount - v_w.amount,
                 balance_due = balance_due - v_w.amount,
+                late_fee_held = '{}'::jsonb,
                 updated_at = timezone('utc'::text, now())
             WHERE id = v_w.bill_id;
         END LOOP;
@@ -556,7 +571,8 @@ ALTER TABLE bank_transactions ADD CONSTRAINT bank_transactions_match_method_chec
 
 -- from 023_bank_statement_ledgers.sql; + a credit whose narration has a pending cheque's number, of the same amount,
 -- dated from the cheque's payment date up to 15 days later, matches it ('cheque'); a number without the amount does
--- not. The same-amount suggestion looks 15 days ahead for a cheque; other methods keep 3 days either side.
+-- not. The same-amount suggestion looks 15 days ahead for a cheque; other methods keep 3 days either side. Cash never
+-- comes through the bank: it is neither matched nor suggested.
 CREATE OR REPLACE FUNCTION public.match_bank_lines(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -576,7 +592,7 @@ BEGIN
         IF r.type = 'credit' THEN
             -- Resident payment whose UTR appears in the narration
             SELECT p.id INTO v_id FROM payments p
-            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified')
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
               AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
               AND abs(p.amount - r.amount) < 0.01 AND length(p.transaction_reference_utr) >= 6
               AND position(upper(p.transaction_reference_utr) IN v_text) > 0
@@ -609,7 +625,7 @@ BEGIN
             END IF;
             -- Otherwise: one payment of the same amount within 3 days (a cheque: up to 15 days after its date) -> suggestion
             SELECT count(*), min(p.id::text)::uuid INTO v_n, v_id FROM payments p
-            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified')
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
               AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
               AND abs(p.amount - r.amount) < 0.01
               AND CASE WHEN p.payment_method = 'cheque' THEN r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
@@ -660,8 +676,79 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
+-- from 023_bank_statement_ledgers.sql; + a credit is never linked to a cash payment (cash does not come through the bank)
+CREATE OR REPLACE FUNCTION public.link_bank_line(p_line_id UUID, p_kind TEXT, p_target_id UUID, p_note TEXT DEFAULT NULL)
+RETURNS JSONB AS $$
+DECLARE
+    v_line bank_transactions;
+    v_amount NUMERIC;
+    v_ledger UUID;
+    v_bank UUID;
+BEGIN
+    v_line := bank_line_for_update(p_line_id);
+    IF v_line.match_kind IS NOT NULL THEN
+        RAISE EXCEPTION 'This line is already matched — unlink it first';
+    END IF;
+    IF p_kind = 'payment' THEN
+        IF v_line.type <> 'credit' THEN RAISE EXCEPTION 'A resident payment matches money coming in'; END IF;
+        IF EXISTS (SELECT 1 FROM payments WHERE id = p_target_id AND society_id = v_line.society_id AND payment_method = 'cash') THEN
+            RAISE EXCEPTION 'Cash does not come through the bank';
+        END IF;
+        SELECT amount INTO v_amount FROM payments WHERE id = p_target_id AND society_id = v_line.society_id
+          AND status IN ('pending_verification', 'verified');
+    ELSIF p_kind = 'vendor_payment' THEN
+        IF v_line.type <> 'debit' THEN RAISE EXCEPTION 'A vendor payment matches money going out'; END IF;
+        SELECT amount INTO v_amount FROM vendor_payments WHERE id = p_target_id AND society_id = v_line.society_id AND status = 'recorded';
+    ELSIF p_kind = 'tds_challan' THEN
+        IF v_line.type <> 'debit' THEN RAISE EXCEPTION 'A TDS deposit matches money going out'; END IF;
+        SELECT amount INTO v_amount FROM tds_challans WHERE id = p_target_id AND society_id = v_line.society_id;
+    ELSE
+        RAISE EXCEPTION 'Unknown match type %', p_kind;
+    END IF;
+    IF v_amount IS NULL THEN
+        RAISE EXCEPTION 'That record was not found';
+    END IF;
+    IF abs(v_amount - v_line.amount) >= 0.01 THEN
+        RAISE EXCEPTION 'Amounts differ (₹% in the bank, ₹% in the books)', v_line.amount, v_amount;
+    END IF;
+    -- 023: a record matches only the statement of the bank it is in the books under
+    SELECT ledger_id INTO v_ledger FROM bank_accounts WHERE id = v_line.bank_account_id;
+    IF p_kind = 'payment' THEN
+        SELECT bank_ledger_id INTO v_bank FROM payments WHERE id = p_target_id;
+        IF v_bank IS NOT NULL AND v_bank <> v_ledger THEN
+            RAISE EXCEPTION 'This payment is in % in the books — match it on that bank''s statement',
+                (SELECT name FROM accounts WHERE id = v_bank);
+        END IF;
+    ELSE
+        IF p_kind = 'vendor_payment' THEN
+            SELECT bank_ledger_id INTO v_bank FROM vendor_payments WHERE id = p_target_id;
+        ELSE
+            SELECT bank_ledger_id INTO v_bank FROM tds_challans WHERE id = p_target_id;
+        END IF;
+        IF v_bank IS NULL THEN
+            RAISE EXCEPTION 'This was paid in cash';
+        ELSIF v_bank <> v_ledger THEN
+            RAISE EXCEPTION 'This was paid from % in the books — match it on that bank''s statement',
+                (SELECT name FROM accounts WHERE id = v_bank);
+        END IF;
+    END IF;
+
+    UPDATE bank_transactions
+    SET match_kind = p_kind, match_method = 'manual', is_reconciled = true,
+        reconciled_payment_id = CASE WHEN p_kind = 'payment' THEN p_target_id END,
+        reconciled_vendor_payment_id = CASE WHEN p_kind = 'vendor_payment' THEN p_target_id END,
+        reconciled_challan_id = CASE WHEN p_kind = 'tds_challan' THEN p_target_id END,
+        suggested_kind = NULL, suggested_id = NULL, matched_by = auth.uid(), matched_at = timezone('utc'::text, now()),
+        match_note = nullif(trim(coalesce(p_note, '')), '')
+    WHERE id = p_line_id;
+    RETURN jsonb_build_object('status', 'matched');
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
 -- from 017_bank_reconciliation.sql; + whoever keeps the books; + each payment through payment_verify() with the bank
--- line's date for the late fee waiver (a matched cheque is Cleared there); + late_fee_waived, the total waived
+-- line's date for the late fee waiver (a matched cheque is Cleared there); + late_fee_waived, the total waived;
+-- + a UPI or net banking payment credited more than a day after a bill's due date is charged the late fee its typed
+-- date skipped, before it is allocated (late_fee_by_bank_date)
 CREATE OR REPLACE FUNCTION public.verify_matched_payments(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -678,6 +765,7 @@ BEGIN
         WHERE b.society_id = p_society_id AND p.status = 'pending_verification'
         ORDER BY b.transaction_date
     LOOP
+        PERFORM late_fee_by_bank_date(r.id, r.transaction_date);
         v_result := payment_verify(r.id, 'Found in bank statement of ' || to_char(r.transaction_date, 'DD Mon YYYY'),
                                    true, r.transaction_date);
         v_ids := v_ids || r.id;
@@ -690,6 +778,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- from 033_flat_bills.sql; + entered by whoever keeps the books, as the committee (the owner cannot withdraw it);
 -- + verified at once for anyone who keeps the books (the Accountant and a CA too, 047 / spec 5.9), the waiver by the
 -- bank line's date. "Waiting for the committee to verify" stays only for a caller who may match but not verify.
+-- + verified: a late fee skipped for a bill due more than a day before the credit is charged first (late_fee_by_bank_date).
 CREATE OR REPLACE FUNCTION public.record_bank_receipt(p_line_id UUID, p_unit_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -721,6 +810,7 @@ BEGIN
             v_line.transaction_date, 'pending_verification', v_line.bank_account_id, auth.uid(), 'committee')
     RETURNING id INTO v_payment;
     IF can_keep_books(v_line.society_id) THEN
+        PERFORM late_fee_by_bank_date(v_payment, v_line.transaction_date);
         v_result := payment_verify(v_payment, 'Received in bank; recorded by the committee from the statement',
                                    true, v_line.transaction_date);
     ELSE
@@ -798,13 +888,13 @@ CREATE POLICY payments_select ON payments
 -- A rupee laid on a bill it is late for is spent there (allocation pays that bill first, its fee included) but
 -- covers nothing. p_paid_on, when given, is the date paid instead of the payments' own (the bank line's date when a
 -- bank statement path verifies one payment).
+-- payment_cover_lines gives it per payment (payment, bill, rupees); payment_cover adds them up per bill.
 DROP FUNCTION IF EXISTS public.payment_cover(UUID, UUID[]);
-CREATE OR REPLACE FUNCTION public.payment_cover(p_unit_id UUID, p_payment_ids UUID[], p_paid_on DATE DEFAULT NULL)
-RETURNS TABLE (bill_id UUID, covered NUMERIC) AS $$
+CREATE OR REPLACE FUNCTION public.payment_cover_lines(p_unit_id UUID, p_payment_ids UUID[], p_paid_on DATE DEFAULT NULL)
+RETURNS TABLE (payment_id UUID, bill_id UUID, covered NUMERIC) AS $$
 #variable_conflict use_column
 DECLARE
     v_used JSONB := '{}'::jsonb;     -- bill id -> rupees laid on it, on time or not
-    v_cov JSONB := '{}'::jsonb;      -- bill id -> rupees laid on it on time
     v_p RECORD;
     v_b RECORD;
     v_key TEXT;
@@ -834,14 +924,22 @@ BEGIN
             v_remaining := v_remaining - v_give;
             v_used := v_used || jsonb_build_object(v_key, coalesce((v_used ->> v_key)::numeric, 0) + v_give);
             IF v_p.payment_date <= v_b.due_date THEN
-                v_cov := v_cov || jsonb_build_object(v_key, coalesce((v_cov ->> v_key)::numeric, 0) + v_give);
+                -- a payment reaches a bill once in its walk, so one row per (payment, bill)
+                payment_id := v_p.id;
+                bill_id := v_b.id;
+                covered := v_give;
+                RETURN NEXT;
             END IF;
         END LOOP;
     END LOOP;
-
-    RETURN QUERY SELECT e.key::uuid, e.value::numeric FROM jsonb_each_text(v_cov) e WHERE e.value::numeric > 0;
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.payment_cover(p_unit_id UUID, p_payment_ids UUID[], p_paid_on DATE DEFAULT NULL)
+RETURNS TABLE (bill_id UUID, covered NUMERIC) AS $$
+    SELECT c.bill_id, sum(c.covered) FROM payment_cover_lines(p_unit_id, p_payment_ids, p_paid_on) c
+    GROUP BY c.bill_id HAVING sum(c.covered) > 0
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 -- The society's late fee on what was left unpaid at the due date: a flat fee in full if anything is, a percentage
 -- on that part, none for 'none'
@@ -856,21 +954,136 @@ RETURNS NUMERIC AS $$
         FROM society_settings s WHERE s.society_id = p_society_id), 0)
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
+-- Charge one bill's late fee, as the nightly run does: on its balance before the fee less what these pending
+-- payments cover on time (payment_cover_lines). A part cover is held on the bill (late_fee_held, late_fee_charged_on)
+-- so that rejecting one of those payments later charges the fee on its rupees too. Nothing to charge (fully covered, or
+-- the society charges no fee) leaves late_fee_applied_at empty for the next night. The fee posts to the books through
+-- trg_ledger_bill_late_fee (bill.late_fee, Dr 1200 / Cr 4100). Returns the fee charged.
+CREATE OR REPLACE FUNCTION public.late_fee_charge(p_bill_id UUID, p_payment_ids UUID[])
+RETURNS NUMERIC AS $$
+DECLARE
+    v_bill bills%ROWTYPE;
+    v_held JSONB;
+    v_covered NUMERIC;
+    v_base NUMERIC;
+    v_fee NUMERIC;
+BEGIN
+    SELECT * INTO v_bill FROM bills WHERE id = p_bill_id FOR UPDATE;
+    IF NOT FOUND OR v_bill.late_fee_applied_at IS NOT NULL OR v_bill.is_opening_balance
+       OR coalesce((SELECT late_fee_type FROM society_settings WHERE society_id = v_bill.society_id), 'none') = 'none' THEN
+        RETURN 0;
+    END IF;
+    SELECT coalesce(jsonb_object_agg(c.payment_id::text, c.covered), '{}'::jsonb), coalesce(sum(c.covered), 0)
+    INTO v_held, v_covered
+    FROM payment_cover_lines(v_bill.unit_id, coalesce(p_payment_ids, '{}')) c
+    WHERE c.bill_id = p_bill_id;
+    v_base := greatest(greatest(v_bill.balance_due - v_bill.interest_or_late_fee, 0) - v_covered, 0);
+    v_fee := late_fee_amount(v_bill.society_id, v_base);
+    IF v_fee <= 0 THEN
+        RETURN 0;
+    END IF;
+
+    INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
+    VALUES (p_bill_id, 'Late payment charge', 1, v_fee, v_fee, v_fee);
+    UPDATE bills
+    SET status = 'overdue',
+        interest_or_late_fee = interest_or_late_fee + v_fee,
+        total_amount = total_amount + v_fee,
+        balance_due = balance_due + v_fee,
+        late_fee_applied_at = timezone('utc'::text, now()),
+        late_fee_held = v_held,
+        late_fee_charged_on = v_base,
+        updated_at = timezone('utc'::text, now())
+    WHERE id = p_bill_id;
+    RETURN v_fee;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- A bill charged while pending payments covered part of it: each held payment now rejected (bounced, withdrawn) adds
+-- the fee on its rupees; one verified is settled (its rupees were on time). Posted as bill.late_fee_added (Dr 1200 /
+-- Cr 4100, the flat as party), one journal per bill and payment: bill.late_fee is posted once per bill, so its trigger
+-- does not post this. A bill already paid opens again for the fee. Returns (bills, rupees) added.
+CREATE OR REPLACE FUNCTION public.late_fee_top_ups(p_society_id UUID)
+RETURNS TABLE (bills_charged INT, total NUMERIC) AS $$
+DECLARE
+    v_bill bills%ROWTYPE;
+    v_h RECORD;
+    v_held JSONB;
+    v_base NUMERIC;
+    v_step NUMERIC;
+    v_add NUMERIC;
+    v_posted BOOLEAN;
+BEGIN
+    bills_charged := 0;
+    total := 0;
+    FOR v_bill IN
+        SELECT * FROM bills
+        WHERE society_id = p_society_id AND late_fee_held <> '{}'::jsonb AND status <> 'cancelled'
+        ORDER BY due_date, bill_date, bill_number
+        FOR UPDATE
+    LOOP
+        v_held := v_bill.late_fee_held;
+        v_base := coalesce(v_bill.late_fee_charged_on, 0);
+        v_add := 0;
+        v_posted := EXISTS (SELECT 1 FROM journal_entries j WHERE j.society_id = p_society_id
+                            AND j.reference_event_type = 'bill.late_fee' AND j.reference_event_id = v_bill.id);
+        FOR v_h IN
+            SELECT e.key, e.value::numeric AS rupees, p.status, p.payment_number
+            FROM jsonb_each_text(v_bill.late_fee_held) e LEFT JOIN payments p ON p.id = e.key::uuid
+            ORDER BY p.payment_date, p.created_at, e.key
+        LOOP
+            CONTINUE WHEN v_h.status = 'pending_verification';
+            v_held := v_held - v_h.key;
+            CONTINUE WHEN v_h.status = 'verified';
+            v_step := late_fee_amount(p_society_id, v_base + v_h.rupees) - late_fee_amount(p_society_id, v_base);
+            v_base := v_base + v_h.rupees;
+            CONTINUE WHEN v_step <= 0;
+            v_add := v_add + v_step;
+            IF v_posted THEN
+                PERFORM post_journal(p_society_id, current_date, 'bill.late_fee_added', md5(v_bill.id::text || v_h.key)::uuid,
+                    'Late payment charge on bill ' || v_bill.bill_number || ': payment ' || coalesce(v_h.payment_number, v_h.key)
+                        || ' that covered ' || inr_text(v_h.rupees) || ' of it on time was not received',
+                    jsonb_build_array(
+                        jsonb_build_object('code', '1200', 'amount', v_step, 'party', v_bill.unit_id::text),
+                        jsonb_build_object('code', '4100', 'amount', -v_step)));
+            END IF;
+        END LOOP;
+
+        IF v_add > 0 THEN
+            INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
+            VALUES (v_bill.id, 'Late payment charge', 1, v_add, v_add, v_add);
+            bills_charged := bills_charged + 1;
+            total := total + v_add;
+        END IF;
+        UPDATE bills
+        SET late_fee_held = v_held,
+            late_fee_charged_on = v_base,
+            interest_or_late_fee = interest_or_late_fee + v_add,
+            total_amount = total_amount + v_add,
+            balance_due = balance_due + v_add,
+            status = CASE WHEN v_add > 0 THEN 'overdue' ELSE status END,
+            updated_at = timezone('utc'::text, now())
+        WHERE id = v_bill.id;
+    END LOOP;
+    RETURN NEXT;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
 -- from 010_launch.sql; + the fee is on what the flat's pending payments dated on or before the due date do not
--- cover (payment_cover). With nothing to charge, late_fee_applied_at stays empty, so if such a payment is rejected
--- the next night charges the fee. Same signature: apply_late_fees, apply_late_fees_all and the cron job are as before.
+-- cover (late_fee_charge). With nothing to charge, late_fee_applied_at stays empty, so if such a payment is rejected
+-- the next night charges the fee; a part cover rejected since its fee was charged is charged first (late_fee_top_ups).
+-- Same signature: apply_late_fees, apply_late_fees_all and the cron job are as before.
 CREATE OR REPLACE FUNCTION public.run_late_fees(p_society_id UUID, p_as_of DATE)
 RETURNS JSONB AS $$
 DECLARE
-    v_settings society_settings%ROWTYPE;
     v_bill RECORD;
     v_fee NUMERIC;
-    v_covered NUMERIC;
     v_marked INT := 0;
     v_fees INT := 0;
     v_fee_total NUMERIC := 0;
 BEGIN
-    SELECT * INTO v_settings FROM society_settings WHERE society_id = p_society_id;
+    -- the fee on part covers that fell away, before this night's walk (an older bill's fee comes first, P13)
+    SELECT t.bills_charged, t.total INTO v_fees, v_fee_total FROM late_fee_top_ups(p_society_id) t;
 
     FOR v_bill IN
         SELECT * FROM bills
@@ -887,31 +1100,15 @@ BEGIN
             v_marked := v_marked + 1;
         END IF;
 
-        v_fee := 0;
-        IF v_bill.late_fee_applied_at IS NULL AND coalesce(v_settings.late_fee_type, 'none') <> 'none' THEN
-            SELECT coalesce(sum(c.covered), 0) INTO v_covered
-            FROM payment_cover(v_bill.unit_id, ARRAY(
+        v_fee := late_fee_charge(v_bill.id, ARRAY(
                      SELECT p.id FROM payments p
-                     WHERE p.society_id = p_society_id AND p.unit_id = v_bill.unit_id AND p.status = 'pending_verification')) c
-            WHERE c.bill_id = v_bill.id;
-            v_fee := late_fee_amount(p_society_id, greatest(v_bill.balance_due - v_bill.interest_or_late_fee, 0) - v_covered);
-        END IF;
-
+                     WHERE p.society_id = p_society_id AND p.unit_id = v_bill.unit_id AND p.status = 'pending_verification'));
         IF v_fee > 0 THEN
-            INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
-            VALUES (v_bill.id, 'Late payment charge', 1, v_fee, v_fee, v_fee);
             v_fees := v_fees + 1;
             v_fee_total := v_fee_total + v_fee;
         END IF;
 
-        UPDATE bills
-        SET status = 'overdue',
-            interest_or_late_fee = interest_or_late_fee + v_fee,
-            total_amount = total_amount + v_fee,
-            balance_due = balance_due + v_fee,
-            late_fee_applied_at = CASE WHEN v_fee > 0 THEN timezone('utc'::text, now()) ELSE late_fee_applied_at END,
-            updated_at = timezone('utc'::text, now())
-        WHERE id = v_bill.id;
+        UPDATE bills SET status = 'overdue', updated_at = timezone('utc'::text, now()) WHERE id = v_bill.id;
     END LOOP;
 
     -- audit_logs.user_id is required; the nightly job runs without a user
@@ -922,6 +1119,39 @@ BEGIN
     END IF;
 
     RETURN jsonb_build_object('marked_overdue', v_marked, 'late_fees_applied', v_fees, 'late_fee_total', v_fee_total);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- The bank statement paths (spec anti-goal 2, P21): a UPI or net banking payment the bank credited more than a day
+-- after a bill's due date was late for that bill, whatever date the member typed. A past-due bill whose late fee was
+-- skipped (the typed date covered it) is charged the fee now, before the payment is allocated, posted as the nightly
+-- run posts it. The bank line is the evidence, so no pending entry's typed date covers it here; an on-time pending
+-- payment gets its share back as the waiver when it is verified. A cheque is exempt: its date is the handover. One
+-- day's grace covers net banking that settles the next day. Returns the fee charged.
+CREATE OR REPLACE FUNCTION public.late_fee_by_bank_date(p_payment_id UUID, p_paid_on DATE)
+RETURNS NUMERIC AS $$
+DECLARE
+    v_payment payments%ROWTYPE;
+    v_b RECORD;
+    v_total NUMERIC := 0;
+BEGIN
+    SELECT * INTO v_payment FROM payments WHERE id = p_payment_id;
+    IF NOT FOUND OR p_paid_on IS NULL OR v_payment.status <> 'pending_verification'
+       OR v_payment.payment_method NOT IN ('upi', 'neft_rtgs') THEN
+        RETURN 0;
+    END IF;
+    FOR v_b IN
+        SELECT id FROM bills
+        WHERE society_id = v_payment.society_id AND unit_id = v_payment.unit_id
+          AND status IN ('issued', 'partially_paid', 'overdue') AND balance_due > 0 AND NOT is_opening_balance
+          AND late_fee_applied_at IS NULL
+          AND due_date < current_date
+          AND p_paid_on > due_date + 1
+        ORDER BY due_date, bill_date, bill_number
+    LOOP
+        v_total := v_total + late_fee_charge(v_b.id, '{}'::uuid[]);
+    END LOOP;
+    RETURN v_total;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
@@ -996,6 +1226,114 @@ BEGIN
             || ' was on time',
         v_lines
     );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Cancelling a bill takes off the late fee still on it: the fee charged (bill.late_fee and any bill.late_fee_added)
+-- less what verifying payments waived (bill.late_fee_waived, keyed by the payment). ledger_reverse of bill.late_fee
+-- alone would undo a fee already waived, or leave a fee added later. Dr 4100 / Cr 1200, the flat as party.
+-- p_fee: the bill's interest_or_late_fee before it was cancelled. A bill whose fee never reached the books posts nothing.
+CREATE OR REPLACE FUNCTION public.ledger_cancel_late_fee(p_bill_id UUID, p_fee NUMERIC, p_narration TEXT)
+RETURNS UUID AS $$
+DECLARE
+    v_bill bills%ROWTYPE;
+BEGIN
+    SELECT * INTO v_bill FROM bills WHERE id = p_bill_id;
+    IF NOT FOUND OR coalesce(p_fee, 0) <= 0 OR NOT EXISTS (
+        SELECT 1 FROM journal_entries j WHERE j.society_id = v_bill.society_id
+          AND j.reference_event_type = 'bill.late_fee' AND j.reference_event_id = p_bill_id) THEN
+        RETURN NULL;
+    END IF;
+    RETURN post_journal(v_bill.society_id, current_date, 'bill.late_fee_cancelled', p_bill_id, p_narration,
+        jsonb_build_array(
+            jsonb_build_object('code', '1200', 'amount', -p_fee, 'party', v_bill.unit_id::text),
+            jsonb_build_object('code', '4100', 'amount', p_fee)));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 011_integrity.sql; + the late fee still on the bill is reversed (ledger_cancel_late_fee), not bill.late_fee
+CREATE OR REPLACE FUNCTION public.cancel_bill(p_bill_id UUID, p_reason TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    v_bill bills%ROWTYPE;
+BEGIN
+    SELECT * INTO v_bill FROM bills WHERE id = p_bill_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Bill not found';
+    END IF;
+    IF NOT (is_platform_admin() OR is_society_admin(v_bill.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can cancel bills';
+    END IF;
+    IF length(trim(coalesce(p_reason, ''))) = 0 THEN
+        RAISE EXCEPTION 'A reason is required to cancel a bill';
+    END IF;
+    IF v_bill.status = 'cancelled' THEN
+        RAISE EXCEPTION 'Bill is already cancelled';
+    END IF;
+    IF v_bill.is_opening_balance THEN
+        RAISE EXCEPTION 'Opening-balance arrears cannot be cancelled here; ask your CA for a correcting entry';
+    END IF;
+    IF v_bill.amount_paid > 0 OR EXISTS (SELECT 1 FROM payment_allocations WHERE bill_id = p_bill_id) THEN
+        RAISE EXCEPTION 'This bill already has payments against it and cannot be cancelled';
+    END IF;
+
+    UPDATE bills SET status = 'cancelled', balance_due = 0, late_fee_held = '{}'::jsonb, updated_at = timezone('utc'::text, now())
+    WHERE id = p_bill_id;
+
+    PERFORM ledger_reverse(v_bill.society_id, 'bill.issued', v_bill.id, 'bill.cancelled', current_date,
+                           'Bill ' || v_bill.bill_number || ' cancelled: ' || trim(p_reason));
+    PERFORM ledger_cancel_late_fee(v_bill.id, v_bill.interest_or_late_fee, 'Late fee on bill ' || v_bill.bill_number || ' cancelled');
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, old_value, reason)
+    VALUES (v_bill.society_id, auth.uid(), 'bill.cancelled', 'bill', p_bill_id::text,
+            jsonb_build_object('bill_number', v_bill.bill_number, 'total', v_bill.total_amount, 'status', v_bill.status), trim(p_reason));
+
+    RETURN jsonb_build_object('status', 'cancelled', 'bill_number', v_bill.bill_number);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 043_transfer.sql; + the late fee still on the bill is reversed (ledger_cancel_late_fee): a fee waived when an
+-- on-time payment was verified is not reversed a second time
+CREATE OR REPLACE FUNCTION public.cancel_flat_charge(p_bill_id UUID, p_reason TEXT)
+RETURNS VOID AS $$
+DECLARE
+    v_bill bills%ROWTYPE;
+    v_allocated NUMERIC;
+    v_left NUMERIC;
+    v_back NUMERIC;
+    v_adv RECORD;
+BEGIN
+    SELECT * INTO v_bill FROM bills WHERE id = p_bill_id FOR UPDATE;
+    IF NOT FOUND OR v_bill.status = 'cancelled' THEN
+        RETURN;
+    END IF;
+    IF v_bill.amount_paid > 0 THEN
+        SELECT coalesce(sum(amount), 0) INTO v_allocated FROM payment_allocations WHERE bill_id = p_bill_id;
+        -- the rest came from opening advances (ledger_apply_advance uses them first); put it back, newest first
+        v_left := greatest(v_bill.amount_paid - v_allocated, 0);
+        FOR v_adv IN SELECT id, amount - remaining AS used FROM opening_advances
+                     WHERE unit_id = v_bill.unit_id AND remaining < amount ORDER BY created_at DESC FOR UPDATE LOOP
+            EXIT WHEN v_left <= 0;
+            v_back := least(v_adv.used, v_left);
+            UPDATE opening_advances SET remaining = remaining + v_back WHERE id = v_adv.id;
+            v_left := v_left - v_back;
+        END LOOP;
+        DELETE FROM payment_allocations WHERE bill_id = p_bill_id;
+        PERFORM post_journal(v_bill.society_id, current_date, 'advance.returned', v_bill.id,
+            'Paid on bill ' || v_bill.bill_number || ' back to the flat''s advance: ' || p_reason,
+            jsonb_build_array(
+                jsonb_build_object('code', '1200', 'amount', v_bill.amount_paid, 'party', v_bill.unit_id::text),
+                jsonb_build_object('code', '2300', 'amount', -v_bill.amount_paid, 'party', v_bill.unit_id::text)));
+    END IF;
+    UPDATE bills SET status = 'cancelled', amount_paid = 0, balance_due = 0, late_fee_held = '{}'::jsonb,
+                     updated_at = timezone('utc'::text, now()) WHERE id = p_bill_id;
+    PERFORM ledger_reverse(v_bill.society_id, 'bill.issued', v_bill.id, 'bill.cancelled', current_date,
+                           'Bill ' || v_bill.bill_number || ' cancelled: ' || p_reason);
+    PERFORM ledger_cancel_late_fee(v_bill.id, v_bill.interest_or_late_fee, 'Late fee on bill ' || v_bill.bill_number || ' cancelled');
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, old_value, reason)
+    VALUES (v_bill.society_id, auth.uid(), 'bill.cancelled', 'bill', p_bill_id::text,
+            jsonb_build_object('bill_number', v_bill.bill_number, 'total', v_bill.total_amount, 'status', v_bill.status,
+                               'paid_back_to_advance', v_bill.amount_paid), p_reason);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
@@ -1095,6 +1433,16 @@ GRANT EXECUTE ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB
 GRANT EXECUTE ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_matched_payments(UUID) TO authenticated;
 REVOKE ALL ON FUNCTION public.payment_cover(UUID, UUID[], DATE) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.payment_cover_lines(UUID, UUID[], DATE) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.late_fee_charge(UUID, UUID[]) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.late_fee_top_ups(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.late_fee_by_bank_date(UUID, DATE) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ledger_cancel_late_fee(UUID, NUMERIC, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cancel_flat_charge(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cancel_bill(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cancel_bill(UUID, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.link_bank_line(UUID, TEXT, UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.link_bank_line(UUID, TEXT, UUID, TEXT) TO authenticated;
 REVOKE ALL ON FUNCTION public.late_fee_amount(UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.run_late_fees(UUID, DATE) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.late_fee_waiver_lines(UUID, DATE) FROM PUBLIC, anon, authenticated;

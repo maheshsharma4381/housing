@@ -40,7 +40,7 @@ const waiverJournal = async (paymentId) => Object.fromEntries((await db.query(
    WHERE j.reference_event_type = 'bill.late_fee_waived' AND j.reference_event_id = $1 GROUP BY a.code`, [paymentId]))
   .rows.map((r) => [r.code, Number(r.amount)]));
 
-const FLATS = ['101', '102', '103', '104', '105', '106', '107', '108'];
+const FLATS = ['101', '102', '103', '104', '105', '106', '107', '108', '109'];
 
 before(async () => {
   db = await createDb();
@@ -194,3 +194,19 @@ test('the Accountant records an unknown credit for a flat and it is verified at 
   await assert.rejects(q(ids.o108, 'SELECT public.withdraw_payment($1)', [r.payment_id]), /You can withdraw only your own payment/);
 });
 
+
+// ---------------------------------------------------------------- I3: cash never comes through the bank
+test('a pending cash entry is neither suggested for nor linked to a bank credit (I3)', async () => {
+  const cash = await submitPayment(db, ids.o109, { unitId: ids.u109, method: 'cash', amount: 777, date: today,
+    details: { received_by_name: 'Ravi Watchman' } });
+  await statement(ids.secretary, [{ date: today, description: 'CASH DEPOSIT BRANCH', credit: 777 }]);
+  const l = await line('CASH DEPOSIT BRANCH');
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, null, null]);
+  await assert.rejects(q(ids.secretary, 'SELECT public.link_bank_line($1,$2,$3)', [l.id, 'payment', cash]),
+    (e) => e.message === 'Cash does not come through the bank');
+  assert.equal((await line('CASH DEPOSIT BRANCH')).match_kind, null);
+  // the same credit links to a UPI payment of that amount
+  const upiId = await upi(ids.o109, ids.u109, 109, 777, today);
+  await q(ids.secretary, 'SELECT public.link_bank_line($1,$2,$3)', [l.id, 'payment', upiId]);
+  assert.equal((await line('CASH DEPOSIT BRANCH')).reconciled_payment_id, upiId);
+});
