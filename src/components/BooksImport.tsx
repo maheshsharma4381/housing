@@ -7,7 +7,7 @@ import { formatINR } from '../lib/inr';
 import { EMPTY_CHART, type Chart } from '../lib/chart';
 import { readXlsx, writeXlsx } from '../lib/xlsx';
 import {
-  CHUNK_SIZE, HEADS, buildImportTemplate, chunks, ledgersForHead, matchFilter, parseImportWorkbook,
+  CHUNK_SIZE, HEADS, buildImportTemplate, chunks, ledgerRowsFirst, ledgersForHead, matchFilter, parseImportWorkbook,
   type ImportProblem, type LedgerRow, type LineRow, type TemplateData,
 } from '../lib/books-import';
 import { Banner } from './Banner';
@@ -32,7 +32,8 @@ interface BooksImportState {
 interface Parsed { ledgers: LedgerRow[]; lines: LineRow[] }
 
 const SHOWN = 200;
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+// as import_norm: letters and digits of any script, lower case
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const showDate = (s: string | null) => (s ? new Date(s).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const num = (v: number) => v.toLocaleString('en-IN');
 const side = (v: number) => `${formatINR(Math.abs(v))} ${v < 0 ? 'Cr' : 'Dr'}`;
@@ -163,6 +164,8 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
   };
 
   const rows = useMemo(() => matchFilter(data?.match?.rows ?? [], filter), [data, filter]);
+  // rows to fix or create first, so none is past the cut
+  const ledgerRows = useMemo(() => ledgerRowsFirst(data?.ledgers ?? [], SHOWN), [data]);
   const openRow = data?.match?.rows.find(r => r.key === open) ?? null;
   const statement = useMemo(() => {
     if (!openRow || !parsed) return null;
@@ -194,12 +197,15 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
       {data.status === 'draft' && data.decision_note && <Banner tone="error">Sent back: {data.decision_note}</Banner>}
       {data.status === 'approved' && <Banner tone="success">Approved on {showDate(data.decided_at)}</Banner>}
 
-      <Card>
-        <CardHeader title="1. Template" description="Download the Excel file, fill in your ledgers, vouchers and trial balance, and save it." />
-        <CardBody>
-          <Button variant="secondary" size="sm" leftIcon={<Download className="w-4 h-4" />} loading={busy && !uploading} onClick={downloadTemplate}>Download template</Button>
-        </CardBody>
-      </Card>
+      {/* the template carries the society's ledgers, flats and vendors: only someone who prepares the import gets it */}
+      {canManage && (
+        <Card>
+          <CardHeader title="1. Template" description="Download the Excel file, fill in your ledgers, vouchers and trial balance, and save it." />
+          <CardBody>
+            <Button variant="secondary" size="sm" leftIcon={<Download className="w-4 h-4" />} loading={busy && !uploading} onClick={downloadTemplate}>Download template</Button>
+          </CardBody>
+        </Card>
+      )}
 
       <Card>
         <CardHeader title="2. Upload" description={data.file_name ? `Current file: ${data.file_name}` : undefined} />
@@ -238,10 +244,13 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         <Card>
           <CardHeader title="3. Ledgers" description="Each ledger in the file is matched to a Sahvaas ledger or created. Pick an existing ledger to change the choice." />
           <CardBody className="overflow-x-auto">
+            <p className="pb-2 text-fg-muted">
+              {num(ledgerRows.problem)} need a choice · {num(ledgerRows.create)} will be created · {num(ledgerRows.match)} matched
+            </p>
             <table className="w-full text-left">
               <thead><tr><th className={th}>Name</th><th className={th}>Head</th><th className={th}>Status</th><th className={th}>Sahvaas ledger</th></tr></thead>
               <tbody className="divide-y divide-border">
-                {data.ledgers.slice(0, SHOWN).map(l => {
+                {ledgerRows.shown.map(l => {
                   const a = ACTIONS[l.action];
                   const pickable = l.head !== 'member' && l.head !== 'vendor';
                   return (
@@ -263,7 +272,9 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
                 })}
               </tbody>
             </table>
-            {data.ledgers.length > SHOWN && <p className="pt-2 text-fg-muted">Showing the first {SHOWN} of {num(data.ledgers.length)} ledgers.</p>}
+            {data.ledgers.length > SHOWN && (
+              <p className="pt-2 text-fg-muted">Showing {SHOWN} of {num(data.ledgers.length)} ledgers: those that need a choice or will be created come first.</p>
+            )}
           </CardBody>
         </Card>
       )}

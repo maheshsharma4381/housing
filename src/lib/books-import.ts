@@ -355,6 +355,19 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
   ];
 }
 
+// ---------------------------------------------------------------- ledgers card
+
+/**
+ * The Ledgers rows the card lists, at most `limit`: rows that need a choice first, then rows Sahvaas will create,
+ * then matched rows, each in sheet order (so a row to fix is never past the cut), with how many of each there are
+ */
+export function ledgerRowsFirst<T extends { row: number; action: string }>(rows: T[], limit: number) {
+  const rank = (a: string) => (a === 'problem' ? 0 : a === 'create' ? 1 : 2);
+  const shown = [...rows].sort((a, b) => rank(a.action) - rank(b.action) || a.row - b.row).slice(0, limit);
+  const count = (a: string) => rows.filter(r => r.action === a).length;
+  return { shown, problem: count('problem'), create: count('create'), match: count('match') };
+}
+
 // ---------------------------------------------------------------- match screen
 
 /** The trial balance match rows to show: all of them, or only those that do not agree */
@@ -397,4 +410,40 @@ function rupees(n: number): string {
 export function correctionProblem(lines: { amount: number }[]): string | null {
   const sum = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
   return sum === 0 ? null : `Debits and credits must be equal (difference ${rupees(sum)})`;
+}
+
+export interface CorrectionTarget {
+  value: string; // L:<code>, F:<unit id> or V:<vendor id>
+  label: string;
+  group: 'Ledgers' | 'Flats' | 'Vendors';
+}
+
+/**
+ * What a correction line can point at, as one list the dialog builds once (only the line being changed shows a
+ * picker, so an opening of a thousand lines does not render a thousand copies of it), and the name of any target:
+ * the list's, else the voucher's own line's (a ledger the list leaves out, such as a fixed-asset one copied unchanged)
+ */
+export function correctionTargets(
+  ledgers: { code: string; name: string }[],
+  flats: { unit_id: string; name: string; owner_name?: string | null }[],
+  vendors: { vendor_id: string; name: string }[],
+  voucherLines: { code: string | null; ledger_name: string | null; unit_id: string | null; vendor_id: string | null; party_name: string | null }[],
+): { targets: CorrectionTarget[]; labelOf: (value: string) => string } {
+  const targets: CorrectionTarget[] = [
+    ...ledgers.map(l => ({ value: `L:${l.code}`, label: `${l.name} (${l.code})`, group: 'Ledgers' as const })),
+    ...flats.map(f => ({ value: `F:${f.unit_id}`, label: `Flat ${f.name}${f.owner_name ? ` (${f.owner_name})` : ''}`, group: 'Flats' as const })),
+    ...vendors.map(v => ({ value: `V:${v.vendor_id}`, label: v.name, group: 'Vendors' as const })),
+  ];
+  const labels = new Map(targets.map(t => [t.value, t.label]));
+  for (const l of voucherLines) {
+    const value = l.unit_id ? `F:${l.unit_id}` : l.vendor_id ? `V:${l.vendor_id}` : `L:${l.code ?? ''}`;
+    if (!labels.has(value)) labels.set(value, l.unit_id || l.vendor_id ? (l.party_name ?? value.slice(2)) : `${l.ledger_name ?? l.code} (${l.code})`);
+  }
+  return { targets, labelOf: (value: string) => labels.get(value) ?? (value.length > 2 ? value.slice(2) : 'Choose…') };
+}
+
+/** What the CA may do with an imported voucher: a removed one is done; one with a correction waiting can be withdrawn */
+export function voucherActions(v: { status: string; pending_correction_id: string | null }, canManage: boolean) {
+  const open = canManage && v.status !== 'removed';
+  return { correct: open && !v.pending_correction_id, remove: open && !v.pending_correction_id, withdraw: open && !!v.pending_correction_id };
 }

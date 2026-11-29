@@ -5,6 +5,9 @@ import {
   buildImportTemplate,
   chunks,
   correctionProblem,
+  correctionTargets,
+  ledgerRowsFirst,
+  voucherActions,
   parseAmount,
   parseDate,
   HEADS,
@@ -236,6 +239,43 @@ test('the template keeps dates as text and explains assets, the year, the trial 
     /Put each member and each vendor on its own row, named as in Ledgers; leave out group totals/,
     /Type dates as DD-MM-YYYY/,
   ]) assert.match(how, line);
+});
+
+test('the ledgers card lists rows that need a choice, then rows to create, before matched ones', () => {
+  const rows = [
+    ...Array.from({ length: 300 }, (_, i) => ({ row: i + 2, action: 'match' })),
+    { row: 302, action: 'create' }, { row: 303, action: 'problem' }, { row: 304, action: 'match' }, { row: 305, action: 'problem' },
+  ];
+  const r = ledgerRowsFirst(rows, 200);
+  assert.equal(r.shown.length, 200);
+  assert.deepEqual(r.shown.slice(0, 4).map(x => [x.row, x.action]), [[303, 'problem'], [305, 'problem'], [302, 'create'], [2, 'match']]);
+  assert.deepEqual([r.problem, r.create, r.match], [2, 1, 301]);
+});
+
+test('correction targets: one list, and a name for every line of the voucher', () => {
+  const { targets, labelOf } = correctionTargets(
+    [{ code: '4000', name: 'Maintenance' }],
+    [{ unit_id: 'u1', name: '101', owner_name: 'Sharma' }, { unit_id: 'u2', name: '102' }],
+    [{ vendor_id: 'v1', name: 'Shiv Lifts' }],
+    [
+      { code: '1500', ledger_name: 'Plant & Machinery', unit_id: null, vendor_id: null, party_name: null },
+      { code: '1200', ledger_name: 'Members', unit_id: 'u9', vendor_id: null, party_name: 'Flat 109' },
+    ],
+  );
+  assert.deepEqual(targets.map(t => [t.value, t.label, t.group]), [
+    ['L:4000', 'Maintenance (4000)', 'Ledgers'], ['F:u1', 'Flat 101 (Sharma)', 'Flats'], ['F:u2', 'Flat 102', 'Flats'], ['V:v1', 'Shiv Lifts', 'Vendors'],
+  ]);
+  assert.deepEqual(['L:4000', 'F:u1', 'V:v1', 'L:1500', 'F:u9', 'L:', 'L:9999'].map(labelOf),
+    ['Maintenance (4000)', 'Flat 101 (Sharma)', 'Shiv Lifts', 'Plant & Machinery (1500)', 'Flat 109', 'Choose…', '9999']);
+});
+
+test('a corrected voucher can be corrected again; a removed one is done', () => {
+  const v = (status: string, pending: string | null = null) => voucherActions({ status, pending_correction_id: pending }, true);
+  assert.deepEqual(v('posted'), { correct: true, remove: true, withdraw: false });
+  assert.deepEqual(v('corrected'), { correct: true, remove: true, withdraw: false });
+  assert.deepEqual(v('corrected', 'c1'), { correct: false, remove: false, withdraw: true });
+  assert.deepEqual(v('removed'), { correct: false, remove: false, withdraw: false });
+  assert.deepEqual(voucherActions({ status: 'posted', pending_correction_id: null }, false), { correct: false, remove: false, withdraw: false });
 });
 
 test('correctionProblem matches the database message', () => {

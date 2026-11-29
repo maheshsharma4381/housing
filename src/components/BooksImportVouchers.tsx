@@ -5,7 +5,7 @@ import { Loader2, Pencil, Search, Trash2, Undo2 } from 'lucide-react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { EMPTY_CHART, type Chart } from '../lib/chart';
-import { correctionProblem } from '../lib/books-import';
+import { correctionProblem, correctionTargets, voucherActions } from '../lib/books-import';
 import type { OpeningBalance } from '../lib/opening-balance';
 import { Banner } from './Banner';
 import { Card, CardBody, CardHeader } from './ui/Card';
@@ -142,6 +142,7 @@ export const BooksImportVouchers: React.FC<{ societyId: string; canManage: boole
                 {vouchers.map(v => {
                   const s = STATUS[v.status] ?? STATUS.posted;
                   const total = v.lines.reduce((t, l) => t + Math.max(l.amount, 0), 0);
+                  const act = voucherActions(v, canManage);
                   return (
                     <tr key={v.id}>
                       <td className="py-1.5 pr-3 text-fg-muted whitespace-nowrap">{showDate(v.date)}</td>
@@ -155,18 +156,18 @@ export const BooksImportVouchers: React.FC<{ societyId: string; canManage: boole
                         </div>
                       </td>
                       <td className="py-1.5">
-                        {canManage && v.status === 'posted' && (
-                          <div className="flex flex-wrap justify-end gap-2">
-                            {v.pending_correction_id ? (
-                              <Button size="sm" variant="secondary" leftIcon={<Undo2 className="w-4 h-4" />} loading={busy === v.id} onClick={() => withdraw(v)}>Withdraw</Button>
-                            ) : (
-                              <>
-                                <Button size="sm" variant="secondary" leftIcon={<Pencil className="w-4 h-4" />} disabled={busy === v.id} onClick={() => setEditing(v)}>Correct</Button>
-                                <Button size="sm" variant="danger" leftIcon={<Trash2 className="w-4 h-4" />} disabled={busy === v.id} onClick={() => remove(v)}>Remove voucher</Button>
-                              </>
-                            )}
-                          </div>
-                        )}
+                        {/* a corrected voucher can be corrected again (the latest version is reversed); a removed one is done */}
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {act.withdraw && (
+                            <Button size="sm" variant="secondary" leftIcon={<Undo2 className="w-4 h-4" />} loading={busy === v.id} onClick={() => withdraw(v)}>Withdraw</Button>
+                          )}
+                          {act.correct && (
+                            <Button size="sm" variant="secondary" leftIcon={<Pencil className="w-4 h-4" />} disabled={busy === v.id} onClick={() => setEditing(v)}>Correct</Button>
+                          )}
+                          {act.remove && (
+                            <Button size="sm" variant="danger" leftIcon={<Trash2 className="w-4 h-4" />} disabled={busy === v.id} onClick={() => remove(v)}>Remove voucher</Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -194,6 +195,9 @@ const CorrectDialog: React.FC<{
 }> = ({ voucher, chart, parties, onClose, onSend }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const [lines, setLines] = useState<EditLine[]>(() => voucher.lines.map(toEdit));
+  // Only the line being changed shows the picker: an opening has a line per flat and vendor, and a picker on every
+  // line would put every ledger, flat and vendor in the page once per line
+  const [picking, setPicking] = useState<number | null>(null);
   const [reason, setReason] = useState('');
   const [sending, setSending] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -203,12 +207,14 @@ const CorrectDialog: React.FC<{
     if (el && !el.open) el.showModal();
   }, []);
 
-  const ledgers = useMemo(() => {
+  const { targets, labelOf } = useMemo(() => {
     const fixed = new Set(chart.groups.filter(g => g.system_key === 'fixed_assets').map(g => g.id));
     const byId = new Map(chart.groups.map(g => [g.id, g]));
     const inFixed = (id: string) => { for (let g = byId.get(id), i = 0; g && i < 50; g = g.parent_id ? byId.get(g.parent_id) : undefined, i++) if (fixed.has(g.id)) return true; return false; };
-    return chart.ledgers.filter(l => l.is_active && !NOT_LEDGERS.has(l.code) && !inFixed(l.group_id));
-  }, [chart]);
+    const ledgers = chart.ledgers.filter(l => l.is_active && !NOT_LEDGERS.has(l.code) && !inFixed(l.group_id));
+    return correctionTargets(ledgers, parties.flats, parties.vendors, voucher.lines);
+  }, [chart, parties, voucher.lines]);
+  const groups = useMemo(() => (['Ledgers', 'Flats', 'Vendors'] as const).map(g => [g, targets.filter(t => t.group === g)] as const), [targets]);
 
   const set = (i: number, patch: Partial<EditLine>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const problem = correctionProblem(lines.map(l => ({ amount: signedAmount(l) })));
@@ -234,26 +240,33 @@ const CorrectDialog: React.FC<{
         <div className="space-y-2">
           {lines.map((l, i) => (
             <div key={i} className="grid grid-cols-[1fr_5.5rem_7rem_auto] gap-2 items-center">
-              <select aria-label="Ledger, flat or vendor" value={l.target} onChange={e => set(i, { target: e.target.value })} className={`${fieldClass} h-9 text-xs`}>
-                {!l.target.slice(2) && <option value="L:">Choose…</option>}
-                <optgroup label="Ledgers">
-                  {l.target.startsWith('L:') && l.target.length > 2 && !ledgers.some(x => `L:${x.code}` === l.target) && (
-                    <option value={l.target}>{voucher.lines[i]?.ledger_name ?? l.target.slice(2)} ({l.target.slice(2)})</option>
-                  )}
-                  {ledgers.map(x => <option key={x.code} value={`L:${x.code}`}>{x.name} ({x.code})</option>)}
-                </optgroup>
-                <optgroup label="Flats">{parties.flats.map(f => <option key={f.unit_id} value={`F:${f.unit_id}`}>Flat {f.name}{f.owner_name ? ` (${f.owner_name})` : ''}</option>)}</optgroup>
-                <optgroup label="Vendors">{parties.vendors.map(v => <option key={v.vendor_id} value={`V:${v.vendor_id}`}>{v.name}</option>)}</optgroup>
-              </select>
+              {picking === i ? (
+                <select aria-label="Ledger, flat or vendor" autoFocus value={l.target}
+                  onChange={e => { set(i, { target: e.target.value }); setPicking(null); }} onBlur={() => setPicking(null)}
+                  className={`${fieldClass} h-9 text-xs`}>
+                  {!l.target.slice(2) && <option value="L:">Choose…</option>}
+                  {/* the line's own target, when the list leaves it out (a fixed-asset ledger copied unchanged) */}
+                  {l.target.slice(2) && !targets.some(t => t.value === l.target) && <option value={l.target}>{labelOf(l.target)}</option>}
+                  {groups.map(([g, ts]) => (
+                    <optgroup key={g} label={g}>{ts.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}</optgroup>
+                  ))}
+                </select>
+              ) : (
+                <button type="button" aria-label={`Ledger, flat or vendor: ${labelOf(l.target)}. Change`} onClick={() => setPicking(i)}
+                  className={`${fieldClass} h-9 text-xs text-left truncate cursor-pointer ${l.target.slice(2) ? '' : 'text-fg-muted'}`}>
+                  {labelOf(l.target)}
+                </button>
+              )}
               <select aria-label="Debit or credit" value={l.side} onChange={e => set(i, { side: e.target.value as 'Dr' | 'Cr' })} className={`${fieldClass} h-9 text-xs`}>
                 <option value="Dr">Debit</option>
                 <option value="Cr">Credit</option>
               </select>
               <input aria-label="Amount" inputMode="decimal" value={l.amount} onChange={e => set(i, { amount: e.target.value })} className={`${fieldClass} h-9 text-xs text-right`} />
-              <Button size="sm" variant="ghost" aria-label="Remove line" disabled={lines.length <= 1} onClick={() => setLines(ls => ls.filter((_, j) => j !== i))}><Trash2 className="w-4 h-4" /></Button>
+              <Button size="sm" variant="ghost" aria-label="Remove line" disabled={lines.length <= 1}
+                onClick={() => { setPicking(null); setLines(ls => ls.filter((_, j) => j !== i)); }}><Trash2 className="w-4 h-4" /></Button>
             </div>
           ))}
-          <Button size="sm" variant="secondary" onClick={() => setLines(ls => [...ls, { target: 'L:', side: 'Dr', amount: '' }])}>Add line</Button>
+          <Button size="sm" variant="secondary" onClick={() => { setPicking(lines.length); setLines(ls => [...ls, { target: 'L:', side: 'Dr', amount: '' }]); }}>Add line</Button>
         </div>
         {problem && <p className="text-danger" role="alert">{problem}</p>}
         {serverError && <p className="text-danger" role="alert">{serverError}</p>}

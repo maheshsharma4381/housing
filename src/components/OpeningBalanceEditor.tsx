@@ -378,7 +378,7 @@ const SummaryEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ so
  * Once one has data or is past draft, the other is hidden.
  */
 export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ societyId, canManage }) => {
-  const [statuses, setStatuses] = useState<{ imp: string; ob: string } | null>(null);
+  const [statuses, setStatuses] = useState<{ imp: string; ob: string; undone: boolean } | null>(null);
   const [mode, setMode] = useState<'import' | 'summary' | null>(null);
 
   const [tick, setTick] = useState(0);
@@ -390,7 +390,8 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
       supabase.rpc('opening_balance', { p_society_id: societyId }),
     ]).then(([i, o]) => {
       if (!alive) return;
-      setStatuses({ imp: (i.data as { status?: string } | null)?.status ?? 'none', ob: (o.data as { status?: string } | null)?.status ?? 'none' });
+      const imp = i.data as { status?: string; has_undone?: boolean } | null;
+      setStatuses({ imp: imp?.status ?? 'none', ob: (o.data as { status?: string } | null)?.status ?? 'none', undone: !!imp?.has_undone });
     });
     return () => { alive = false; };
   }, [societyId, tick]);
@@ -398,7 +399,8 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
   if (!statuses) return <div className="flex items-center gap-2 text-xs text-fg-muted"><Loader2 className="w-4 h-4 animate-spin" /> Loading opening balance…</div>;
 
   const importHidden = statuses.ob === 'submitted' || statuses.ob === 'approved';
-  const summaryHidden = statuses.imp !== 'none';
+  // after an undone import the summary is refused at submit (R16): the corrected file comes in as an import
+  const summaryHidden = statuses.imp !== 'none' || statuses.undone;
   const current = importHidden ? 'summary' : summaryHidden ? 'import' : (mode ?? (statuses.ob === 'none' ? 'import' : 'summary'));
 
   return (
