@@ -364,6 +364,10 @@ export interface Bill {
   balance_due: number;
   status: BillStatus;
   late_fee_applied_at?: string | null;
+  /** Pending payments that covered part of the bill when its late fee was charged (payment id -> rupees, 047) */
+  late_fee_held?: Record<string, number>;
+  /** What the late fee was charged on (047) */
+  late_fee_charged_on?: number | null;
   /** Arrears carried in from before Sahvaas (posted via opening balances, not as income) */
   is_opening_balance?: boolean;
   created_at: string;
