@@ -23495,3 +23495,14 @@ REVOKE ALL ON FUNCTION public.payment_late_fee_waiver(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.payment_late_fee_waiver(UUID) TO authenticated;
 REVOKE ALL ON FUNCTION public.payment_verifier_ids(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.trg_notify_payment() FROM PUBLIC, anon, authenticated;
+
+-- A CA who keeps the books (manage_accounts) needs the society's flats to record and read payments,
+-- even without view_units.
+DROP POLICY IF EXISTS units_select ON units;
+CREATE POLICY units_select ON units
+    FOR SELECT USING (
+        is_platform_admin()
+        OR has_society_membership(society_id)
+        OR has_professional_permission(society_id, 'view_units')
+        OR has_professional_permission(society_id, 'manage_accounts')
+    );

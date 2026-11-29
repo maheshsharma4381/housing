@@ -183,6 +183,10 @@ test('a CA with manage_accounts verifies payments', async () => {
   assert.equal((await payment(id)).verified_by, ids.ca);
 });
 
+test('a CA with manage_accounts but not view_units can read the society flats (the flat picker)', async () => {
+  assert.equal((await q(ids.ca, 'SELECT id FROM units WHERE society_id = $1', [ids.societyId])).length, 7);
+});
+
 test('with two bank accounts the Accountant picks the bank, then verifies', async () => {
   await q(ids.secretary, 'SELECT public.set_accountant($1,$2,true)', [ids.societyId, ids.cm]);
   const group = (await db.query(`SELECT id FROM account_groups WHERE society_id=$1 AND system_key='bank_accounts'`, [ids.societyId])).rows[0].id;

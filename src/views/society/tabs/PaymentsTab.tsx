@@ -96,10 +96,25 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
   };
 
   // Before approving: if verifying removes a late fee, show it with a tick-box (ticked by default)
+  const bankSelect = (p: PaymentRow) => (
+    <label className="flex items-center gap-2 text-[13px] text-fg-muted">
+      Received in
+      <select
+        value={bankFor[p.id] ?? defaultBankId(banks, 'receipt') ?? ''}
+        onChange={e => setBankFor(b => ({ ...b, [p.id]: e.target.value }))}
+        className={cn(fieldClass, 'h-9 w-auto')}
+      >
+        {banks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+      </select>
+    </label>
+  );
+
   const approve = async (p: PaymentRow) => {
     if (!supabase) return;
     setError(null);
-    const { data } = await supabase.rpc('payment_late_fee_waiver', { p_payment_id: p.id });
+    const { data, error: waiverErr } = await supabase.rpc('payment_late_fee_waiver', { p_payment_id: p.id });
+    // never verify without knowing whether a late fee is being waived
+    if (waiverErr) { setError(waiverErr.message); return; }
     const bills = Array.isArray(data) ? (data as { bill_number: string; amount: number }[]) : [];
     if (bills.length === 0) { void decide(p, true); return; }
     setWaiver({ p, bills, waive: true });
@@ -212,18 +227,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
                       <CheckCircle2 className="w-4 h-4" aria-hidden="true" /> In the bank statement ({fmtDate(inBank.get(p.id) ?? '')})
                     </div>
                   )}
-                  {asksBank(p) && (
-                    <label className="flex items-center gap-2 pt-1 text-[13px] text-fg-muted">
-                      Received in
-                      <select
-                        value={bankFor[p.id] ?? defaultBankId(banks, 'receipt') ?? ''}
-                        onChange={e => setBankFor(b => ({ ...b, [p.id]: e.target.value }))}
-                        className={cn(fieldClass, 'h-9 w-auto')}
-                      >
-                        {banks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                      </select>
-                    </label>
-                  )}
+                  {asksBank(p) && <div className="pt-1">{bankSelect(p)}</div>}
                 </div>
                 {canVerify && (
                   <div className="flex gap-2 shrink-0">
@@ -345,8 +349,9 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
                     <div className="text-[13px] font-medium text-warning">This flat already has a payment waiting</div>
                     <ul className="space-y-2">
                       {recPending.map(p => (
-                        <li key={p.id} className="flex items-center justify-between gap-2 text-[13px]">
+                        <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                           <span className="min-w-0 text-fg"><span className="tabular-nums font-semibold">{formatINR(p.amount)}</span> · {fmtDate(p.payment_date)} · {methodLine(p)}</span>
+                          {asksBank(p) && bankSelect(p)}
                           <Button size="sm" variant="secondary" disabled={busyId !== null} onClick={() => { setRecording(false); void approve(p); }}>Verify this one</Button>
                         </li>
                       ))}

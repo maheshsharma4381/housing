@@ -674,6 +674,13 @@ export const SocietyDashboardPage: React.FC = () => {
                 </React.Fragment>
               );
             })}
+            {hasFlat && (
+              <Link href="/resident" className="w-full min-h-12 flex items-center gap-3 px-3 rounded-lg text-[15px] font-medium text-fg active:bg-surface-muted">
+                <Home className="w-5 h-5 text-fg-muted" aria-hidden="true" />
+                <span className="flex-1">My flat</span>
+                <ChevronRight className="w-4 h-4 text-fg-subtle" />
+              </Link>
+            )}
           </div>
         </div>
       )}
