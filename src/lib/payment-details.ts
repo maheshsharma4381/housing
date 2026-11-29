@@ -113,3 +113,13 @@ export function extraNote(amount: number, outstanding: number): string | null {
   const extra = Math.round((amount - outstanding) * 100) / 100;
   return extra > 0 ? `${formatINR(extra)} more than due will be kept as an advance for future bills` : null;
 }
+
+/** Today's date in India (YYYY-MM-DD): the payment date checks use India's date wherever the phone is. */
+export function todayIST(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+}
+
+/** An empty form for a method, dated today. */
+export function emptyPaymentForm(method: PaymentMethod, amount: string, today: string): PaymentForm {
+  return { method, amount, date: today, reference: '', chequeNumber: '', chequeBank: '', chequeDate: today, receivedByUserId: '', receivedByName: '' };
+}

@@ -5,6 +5,8 @@ import { supabase } from '../../lib/supabase/client';
 import { amountInWords, formatINR } from '../../lib/inr';
 import { useRouter } from '../../router/RouterContext';
 import { receiptText, whatsappLink } from '../../lib/messages';
+import { methodLine } from '../../lib/payment-details';
+import type { Payment } from '../../types/database';
 import { Printer, MessageCircle } from 'lucide-react';
 import { Button, buttonClass } from '../../components/ui/Button';
 import { DocumentPage, DocumentState, Paper, Letterhead, DocFacts } from '../../components/ui/DocumentPaper';
@@ -12,8 +14,16 @@ import { DocumentPage, DocumentState, Paper, Letterhead, DocFacts } from '../../
 interface ReceiptData {
   id: string;
   amount: number;
-  payment_method: string;
+  payment_method: Payment['payment_method'];
   transaction_reference_utr: string;
+  cheque_number: string | null;
+  cheque_bank: string | null;
+  cheque_date: string | null;
+  received_by_name: string | null;
+  received_by_user_id: string | null;
+  entered_as: 'member' | 'committee';
+  late_fee_waived: number;
+  receiver: { full_name: string } | null;
   payment_date: string;
   status: string;
   receipt_number: string | null;
@@ -42,8 +52,10 @@ export const ReceiptPage: React.FC<{ paymentId: string }> = ({ paymentId }) => {
     supabase
       .from('payments')
       .select(`
-        id, amount, payment_method, transaction_reference_utr, payment_date, status, receipt_number, verified_at,
+        id, amount, payment_method, transaction_reference_utr, cheque_number, cheque_bank, cheque_date,
+        received_by_name, received_by_user_id, entered_as, late_fee_waived, payment_date, status, receipt_number, verified_at,
         profiles:user_id (full_name),
+        receiver:received_by_user_id (full_name),
         units:unit_id (unit_number),
         societies:society_id (name, registration_number, address_line1, address_line2, city, state, pincode),
         payment_allocations (amount, bills:bill_id (bill_number, due_date))
@@ -101,8 +113,10 @@ export const ReceiptPage: React.FC<{ paymentId: string }> = ({ paymentId }) => {
         <DocFacts rows={[
           ['Received from', receipt.profiles?.full_name ?? '—'],
           ['Flat', receipt.units?.unit_number ?? '—'],
-          ['Mode', `${receipt.payment_method.toUpperCase()} · UTR ${receipt.transaction_reference_utr}`],
+          ['Mode', methodLine({ ...receipt, receivedBy: receipt.receiver?.full_name })],
           ['Payment date', fmtDate(receipt.payment_date)],
+          ...(receipt.entered_as === 'committee' ? [['Entry', 'Recorded by the committee'] as [string, string]] : []),
+          ...(Number(receipt.late_fee_waived) > 0 ? [['Late fee waived', formatINR(receipt.late_fee_waived)] as [string, string]] : []),
         ]} />
 
         <table className="w-full">

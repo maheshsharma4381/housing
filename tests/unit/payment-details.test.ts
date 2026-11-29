@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PAYMENT_METHODS, paymentFormProblem, paymentDetails, methodLine, paymentStatusLabel, extraNote,
+  PAYMENT_METHODS, paymentFormProblem, paymentDetails, methodLine, paymentStatusLabel, extraNote, todayIST, emptyPaymentForm,
   type PaymentForm,
 } from '../../src/lib/payment-details.ts';
 
@@ -117,4 +117,16 @@ test('extraNote', () => {
   assert.equal(extraNote(5000, 5000), null);
   assert.equal(extraNote(4000, 5000), null);
   assert.equal(extraNote(5000.5, 5000), '₹0.50 more than due will be kept as an advance for future bills');
+});
+
+test('todayIST is the date in India, not in UTC', () => {
+  assert.equal(todayIST(new Date('2026-11-30T20:00:00Z')), '2026-12-01');
+  assert.equal(todayIST(new Date('2026-11-30T10:00:00Z')), '2026-11-30');
+});
+
+test('emptyPaymentForm starts dated today', () => {
+  const e = emptyPaymentForm('cheque', '100', '2026-11-30');
+  assert.equal(e.date, '2026-11-30');
+  assert.equal(e.chequeDate, '2026-11-30');
+  assert.equal(e.method, 'cheque');
 });

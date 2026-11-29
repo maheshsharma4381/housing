@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth, COMMITTEE_ROLES } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase/client';
 import { Bill, Payment, Notice, Complaint, Unit, SocietySetting } from '../../types/database';
 import { NotificationBell } from '../../components/NotificationBell';
@@ -23,13 +23,18 @@ import {
   Vote,
   IdCard,
   FileSignature,
-  ClipboardPaste,
+  Users,
   QrCode,
   Menu,
   ChevronRight,
   X,
 } from 'lucide-react';
 import { formatINR } from '../../lib/inr';
+import { PaymentDetailsForm } from '../../components/PaymentDetailsForm';
+import { confirmDialog, toast } from '../../components/ui/feedback';
+import {
+  type PaymentForm, emptyPaymentForm, paymentFormProblem, paymentDetails, methodLine, paymentStatusLabel, extraNote, todayIST,
+} from '../../lib/payment-details';
 import { Banner } from '../../components/Banner';
 import { LogoMark } from '../../components/ui/Logo';
 import { Button, IconButton, buttonClass } from '../../components/ui/Button';
@@ -74,7 +79,6 @@ const BILL_BADGE: Record<Bill['status'], { label: string; tone: BadgeTone }> = {
 };
 
 const OUTSTANDING_STATUSES: Bill['status'][] = ['issued', 'partially_paid', 'overdue'];
-const UTR_PATTERN = /^\d{12}$/;
 
 function buildUpiLink(settings: Pick<SocietySetting, 'upi_id' | 'upi_payee_name'>, amount: number, note: string) {
   const params = new URLSearchParams({
@@ -134,10 +138,14 @@ export const ResidentDashboardPage: React.FC = () => {
 
   // Modal for submitting UPI reference
   const [showPayModal, setShowPayModal] = useState(false);
-  const [utrNumber, setUtrNumber] = useState('');
-  const [submittingUtr, setSubmittingUtr] = useState(false);
-  const [submittedUtrSuccess, setSubmittedUtrSuccess] = useState<string | null>(null);
+  const [payForm, setPayForm] = useState<PaymentForm>(() => emptyPaymentForm('upi', '', todayIST()));
+  // '' = every outstanding bill; otherwise one bill's id
+  const [payBillId, setPayBillId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedNote, setSubmittedNote] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
+  const [committee, setCommittee] = useState<{ user_id: string; name: string }[]>([]);
+  const isCommittee = Boolean(activeSociety && societyMemberships.some(m => m.society_id === activeSociety.id && COMMITTEE_ROLES.includes(m.role)));
 
   // Fetch strictly this resident's data (RLS enforced)
   const loadResidentData = useCallback(async () => {
@@ -192,6 +200,22 @@ export const ResidentDashboardPage: React.FC = () => {
     loadResidentData();
   }, [loadResidentData]);
 
+  // "Handed to" for cash: the society's committee (what RLS lets this member read; "Someone else" is always offered)
+  useEffect(() => {
+    if (!supabase || !activeSociety) return;
+    supabase
+      .from('society_memberships')
+      .select('user_id, role, profiles:user_id (full_name)')
+      .eq('society_id', activeSociety.id)
+      .eq('is_active', true)
+      .in('role', COMMITTEE_ROLES)
+      .then(({ data }) => {
+        const rows = ((data ?? []) as unknown) as { user_id: string; role: string; profiles: { full_name: string } | null }[];
+        const unique = new Map(rows.map(r => [r.user_id, `${r.profiles?.full_name ?? 'Committee member'} (${r.role.replace('_', ' ')})`]));
+        setCommittee([...unique].map(([user_id, name]) => ({ user_id, name })));
+      });
+  }, [activeSociety]);
+
   // Phase 10: notices shown on the Notices screen are recorded as seen, once each (never blocks reading)
   const seenNotices = useRef(new Set<string>());
   useEffect(() => {
@@ -209,58 +233,84 @@ export const ResidentDashboardPage: React.FC = () => {
   // Link the payment to a bill only when it settles exactly one outstanding bill
   const payingBill = outstandingBills.length === 1 ? outstandingBills[0] : null;
   const upiReady = Boolean(societySettings?.upi_id);
-  const upiLink = upiReady && societySettings
-    ? buildUpiLink(societySettings, outstandingTotal, payingBill ? `Bill ${payingBill.bill_number}` : `Maintenance ${myUnit?.unit_number ?? ''}`.trim())
-    : null;
+  const payingBalance = payBillId
+    ? Number(outstandingBills.find(b => b.id === payBillId)?.balance_due) || 0
+    : outstandingTotal;
+  const payAmount = Number(payForm.amount) || 0;
+  const noteBill = outstandingBills.find(b => b.id === payBillId) ?? payingBill;
+  const upiNote = noteBill ? `Bill ${noteBill.bill_number}` : `Maintenance ${myUnit?.unit_number ?? ''}`.trim();
+  // the overview buttons open the UPI app with the amount due; the dialog link follows the amount typed
+  const upiLink = upiReady && societySettings ? buildUpiLink(societySettings, outstandingTotal, upiNote) : null;
+  const dialogUpiLink = upiReady && societySettings && payAmount > 0 ? buildUpiLink(societySettings, payAmount, upiNote) : null;
 
-  const handleUtrSubmit = async (e: React.FormEvent) => {
+  const openPayDialog = () => {
+    setPayError(null);
+    setPayBillId('');
+    setPayForm(emptyPaymentForm('upi', outstandingTotal > 0 ? outstandingTotal.toFixed(2) : '', todayIST()));
+    setShowPayModal(true);
+  };
+
+  const pickBill = (id: string) => {
+    setPayBillId(id);
+    const due = id ? Number(outstandingBills.find(b => b.id === id)?.balance_due) || 0 : outstandingTotal;
+    setPayForm({ ...payForm, amount: due > 0 ? due.toFixed(2) : '' });
+  };
+
+  const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPayError(null);
-    const utr = utrNumber.replace(/\D/g, '');
     if (!user || !activeSociety || !supabase) return;
-
     if (!unitId) {
       setPayError('Your membership is not linked to a flat yet. Please ask the society secretary to link your unit.');
       return;
     }
-    if (!UTR_PATTERN.test(utr)) {
-      setPayError('UTR must be exactly 12 digits.');
-      return;
-    }
-    if (outstandingTotal <= 0) {
-      setPayError('There is no outstanding amount to pay.');
+    const problem = paymentFormProblem(payForm, todayIST());
+    if (problem) {
+      setPayError(problem);
       return;
     }
 
-    setSubmittingUtr(true);
+    setSubmitting(true);
     try {
-      // 047: members record payments only through submit_payment (the server checks the flat, UTR and date)
+      // 047: members record payments only through submit_payment (the server checks the flat, the details and the date)
       const { error } = await supabase.rpc('submit_payment', {
         p_unit_id: unitId,
-        p_method: 'upi',
-        p_amount: outstandingTotal,
-        p_payment_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
-        p_details: { reference: utr },
-        p_bill_id: payingBill?.id ?? null,
+        p_method: payForm.method,
+        p_amount: Number(payForm.amount),
+        p_payment_date: payForm.date,
+        p_details: paymentDetails(payForm),
+        p_bill_id: payBillId || payingBill?.id || null,
       });
 
       if (error) {
-        setPayError(
-          /already been submitted/.test(error.message)
-            ? 'This UTR has already been submitted. Check your payment history below.'
-            : `Could not record payment: ${error.message}`
-        );
+        setPayError(error.message);
         return;
       }
 
-      setSubmittedUtrSuccess(utr);
+      setSubmittedNote(payForm.method === 'cheque' ? 'Your cheque is with the treasurer. It shows as cleared once the bank credits it.' : 'It is with the treasurer. Your receipt appears below once it is verified.');
       setShowPayModal(false);
-      setUtrNumber('');
       loadResidentData();
     } catch (err) {
       setPayError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSubmittingUtr(false);
+      setSubmitting(false);
+    }
+  };
+
+  const withdraw = async (p: Payment) => {
+    if (!supabase) return;
+    const ok = await confirmDialog({
+      title: 'Withdraw this payment?',
+      body: `The ${formatINR(Number(p.amount))} entry will be cancelled. Enter it again if you still need to.`,
+      confirmText: 'Withdraw',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    const { error } = await supabase.rpc('withdraw_payment', { p_payment_id: p.id });
+    if (error) toast.error(error.message);
+    else {
+      toast.success('Payment withdrawn');
+      loadResidentData();
     }
   };
 
@@ -270,39 +320,6 @@ export const ResidentDashboardPage: React.FC = () => {
   const tabs = RESIDENT_TABS.filter(t => isOwner || !TAB_META[t].ownerOnly);
   const phoneBar: ResidentTab[] = isOwner ? ['overview', 'bills', 'notices', 'complaints'] : ['overview', 'notices', 'complaints', 'requests'];
   const roleLabel = flatMemberships.find(m => m.unit_id === unitId)?.role === 'resident_tenant' ? 'Tenant' : 'Owner';
-
-  const pasteUtr = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      setUtrNumber(text.replace(/\D/g, '').slice(0, 12));
-    } catch {
-      setPayError('Paste did not work on this phone: type the UTR instead.');
-    }
-  };
-
-  const utrForm = (id: string) => (
-    <form onSubmit={handleUtrSubmit} className="space-y-2.5">
-      <label htmlFor={id} className="block text-sm font-semibold text-fg">Paid already? Enter the UTR</label>
-      <div className="flex gap-2">
-        <input
-          id={id}
-          type="text"
-          inputMode="numeric"
-          autoComplete="off"
-          placeholder="12-digit UTR from your UPI app"
-          value={utrNumber}
-          onChange={e => setUtrNumber(e.target.value.replace(/[^\d\s-]/g, '').slice(0, 16))}
-          className={cn(fieldClass, 'h-11 font-mono tracking-wide')}
-        />
-        <Button type="button" variant="secondary" className="h-11" onClick={pasteUtr} leftIcon={<ClipboardPaste className="w-4 h-4" />}>Paste</Button>
-      </div>
-      <Banner tone="error">{payError}</Banner>
-      <Button type="submit" className="w-full h-11" loading={submittingUtr} disabled={utrNumber.replace(/\D/g, '').length !== 12}>
-        Submit UTR
-      </Button>
-      <p className="text-xs text-fg-subtle">The treasurer matches it with the bank, then your receipt comes here.</p>
-    </form>
-  );
 
   return (
     <div className="min-h-screen bg-canvas text-fg text-sm pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-10">
@@ -335,6 +352,11 @@ export const ResidentDashboardPage: React.FC = () => {
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {/* the installable app (spec: the PWA is the mobile app) */}
+            {isCommittee && (
+              <Link href="/society" className={buttonClass('secondary', 'sm', 'gap-1.5')}>
+                <Users className="w-4 h-4" aria-hidden="true" /> Committee
+              </Link>
+            )}
             <PWAInstallButton />
             <NotificationBell onOpen={(link) => {
               if (link === 'bills' || link === 'payments') setActiveTab(isOwner ? 'bills' : 'overview');
@@ -380,15 +402,15 @@ export const ResidentDashboardPage: React.FC = () => {
                     {upiLink ? (
                       <>
                         <a href={upiLink} className={buttonClass('primary', 'lg', 'w-full mt-4 md:hidden')}>Pay {formatINR(outstandingTotal)} via UPI</a>
-                        <Button size="lg" className="w-full mt-4 hidden md:flex" onClick={() => setShowPayModal(true)} leftIcon={<QrCode className="w-5 h-5" />}>
+                        <Button size="lg" className="w-full mt-4 hidden md:flex" onClick={openPayDialog} leftIcon={<QrCode className="w-5 h-5" />}>
                           Pay {formatINR(outstandingTotal)}: show UPI QR
                         </Button>
-                        <button type="button" onClick={() => setShowPayModal(true)} className="w-full mt-2 text-xs text-fg-subtle md:hidden cursor-pointer">
+                        <button type="button" onClick={openPayDialog} className="w-full mt-2 text-xs text-fg-subtle md:hidden cursor-pointer">
                           Paying from another phone? <span className="text-brand font-medium">Show the QR code</span>
                         </button>
                       </>
                     ) : (
-                      <Button size="lg" className="w-full mt-4" onClick={() => setShowPayModal(true)}>How to pay {formatINR(outstandingTotal)}</Button>
+                      <Button size="lg" className="w-full mt-4" onClick={openPayDialog}>How to pay {formatINR(outstandingTotal)}</Button>
                     )}
                   </>
                 ) : (
@@ -403,17 +425,23 @@ export const ResidentDashboardPage: React.FC = () => {
               </Card>
             )}
 
-            {submittedUtrSuccess && (
+            {submittedNote && (
               <div role="status" className="p-4 rounded-xl bg-success-soft border border-success/20 text-success flex items-start gap-3">
                 <CheckCircle2 className="w-5 h-5 shrink-0 mt-px" aria-hidden="true" />
                 <div className="text-[13px]">
                   <div className="font-semibold">Payment sent for verification</div>
-                  UTR <span className="font-mono">{submittedUtrSuccess}</span> is with the treasurer. Your receipt appears below once it is verified.
+                  {submittedNote}
                 </div>
               </div>
             )}
 
-            {isOwner && outstandingTotal > 0 && <Card className="p-4">{utrForm('utr')}</Card>}
+            {isOwner && outstandingTotal > 0 && (
+              <Card className="p-4 space-y-2.5">
+                <div className="text-sm font-semibold text-fg">Already paid?</div>
+                <Button variant="secondary" className="w-full h-11" onClick={openPayDialog}>Record a payment</Button>
+                <p className="text-xs text-fg-subtle">UPI, net banking, cheque or cash. The treasurer checks it, then your receipt comes here.</p>
+              </Card>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <button type="button" onClick={() => setActiveTab('complaints')}
@@ -448,12 +476,17 @@ export const ResidentDashboardPage: React.FC = () => {
                       <li key={p.id} className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="font-semibold tabular-nums">{formatINR(Number(p.amount))}</div>
-                          <div className="text-xs text-fg-subtle">UTR {p.transaction_reference_utr} · {fmtDate(p.payment_date)}</div>
-                          {p.status === 'rejected' && p.verification_notes && <div className="text-xs text-danger mt-0.5">Rejected: {p.verification_notes}</div>}
+                          <div className="text-xs text-fg-subtle">{methodLine(p)} · {fmtDate(p.payment_date)}</div>
+                          {p.status === 'rejected' && p.verification_notes && p.verification_notes !== 'Withdrawn by member' && (
+                            <div className="text-xs text-danger mt-0.5">{paymentStatusLabel(p) === 'Cheque bounced' ? p.verification_notes : `Rejected: ${p.verification_notes}`}</div>
+                          )}
                         </div>
                         <div className="text-right space-y-1 shrink-0">
-                          <StatusBadge status={p.status === 'pending_verification' ? 'pending' : p.status} label={p.status === 'pending_verification' ? 'Being checked' : undefined} />
+                          <StatusBadge status={p.status === 'pending_verification' ? 'pending' : p.status} label={paymentStatusLabel(p)} />
                           {p.status === 'verified' && <Link href={`/receipt/${p.id}`} className="block text-xs text-brand hover:underline">Receipt</Link>}
+                          {p.status === 'pending_verification' && p.entered_as === 'member' && (
+                            <button type="button" onClick={() => withdraw(p)} className="block ml-auto text-xs text-danger hover:underline cursor-pointer">Withdraw</button>
+                          )}
                         </div>
                       </li>
                     ))}
@@ -604,33 +637,58 @@ export const ResidentDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* Pay by QR (another phone, a laptop, or no UPI ID yet) */}
+      {/* Record a payment (any method; UPI also shows the QR for another phone) */}
       {showPayModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-fg/40 p-0 sm:p-4" onClick={() => setShowPayModal(false)}>
-          <div role="dialog" aria-modal="true" aria-labelledby="pay-title" onClick={e => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl bg-surface p-5 sm:p-6 shadow-pop space-y-4 max-h-[92vh] overflow-y-auto">
+          <form onSubmit={handlePaySubmit} role="dialog" aria-modal="true" aria-labelledby="pay-title" onClick={e => e.stopPropagation()}
+            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-surface p-5 sm:p-6 shadow-pop space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 id="pay-title" className="text-base font-semibold">Pay {formatINR(outstandingTotal)} by UPI</h3>
-                <p className="text-[13px] text-fg-muted">Scan with GPay, PhonePe, Paytm or BHIM, then enter the 12-digit UTR.</p>
+                <h3 id="pay-title" className="text-base font-semibold">Record a payment</h3>
+                <p className="text-[13px] text-fg-muted">Tell the treasurer how flat {myUnit?.unit_number ?? ''} paid. {formatINR(outstandingTotal)} is due.</p>
               </div>
-              <IconButton variant="ghost" label="Close" onClick={() => setShowPayModal(false)} className="-mr-2 -mt-1"><X className="w-5 h-5" /></IconButton>
+              <IconButton type="button" variant="ghost" label="Close" onClick={() => setShowPayModal(false)} className="-mr-2 -mt-1"><X className="w-5 h-5" /></IconButton>
             </div>
 
-            {upiLink ? (
-              <div className="p-4 bg-surface rounded-xl border border-border flex flex-col items-center justify-center gap-1">
-                <QRCodeSVG value={upiLink} size={176} />
-                <span className="font-mono text-xs text-fg-subtle font-semibold mt-2">{societySettings?.upi_id}</span>
-                <span className="text-xs text-fg-subtle">{societySettings?.upi_payee_name} · {formatINR(outstandingTotal)}</span>
-              </div>
-            ) : (
-              <div className="p-3 rounded-lg bg-warning-soft text-warning text-[13px] flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>Your society has not added its UPI ID yet. Pay the way your treasurer shared, then enter the UTR below.</span>
-              </div>
+            {outstandingBills.length > 1 && (
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-medium text-fg-muted">Paying for</span>
+                <select value={payBillId} onChange={e => pickBill(e.target.value)} className={fieldClass}>
+                  <option value="">All unpaid bills ({formatINR(outstandingTotal)})</option>
+                  {outstandingBills.map(b => <option key={b.id} value={b.id}>{b.bill_number} ({formatINR(Number(b.balance_due) || 0)})</option>)}
+                </select>
+              </label>
             )}
-            {utrForm('utr-qr')}
-          </div>
+
+            {payForm.method === 'upi' && (
+              dialogUpiLink ? (
+                <div className="hidden md:flex p-4 bg-surface rounded-xl border border-border flex-col items-center justify-center gap-1">
+                  <QRCodeSVG value={dialogUpiLink} size={160} />
+                  <span className="font-mono text-xs text-fg-subtle font-semibold mt-2">{societySettings?.upi_id}</span>
+                  <span className="text-xs text-fg-subtle">{societySettings?.upi_payee_name} · {formatINR(payAmount)}</span>
+                </div>
+              ) : !upiReady ? (
+                <div className="p-3 rounded-lg bg-warning-soft text-warning text-[13px] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>Your society has not added its UPI ID yet. Pay the way your treasurer shared, then enter the UTR below.</span>
+                </div>
+              ) : null
+            )}
+
+            <PaymentDetailsForm
+              value={payForm}
+              onChange={setPayForm}
+              methods={['upi', 'neft_rtgs', 'cheque', 'cash']}
+              committee={committee}
+              today={todayIST()}
+              amountNote={extraNote(payAmount, payingBalance)}
+              showUpiButton={dialogUpiLink ? { upiLink: dialogUpiLink } : undefined}
+            />
+
+            <Banner tone="error">{payError}</Banner>
+            <Button type="submit" className="w-full h-11" loading={submitting}>Submit for verification</Button>
+            <p className="text-xs text-fg-subtle">The treasurer matches it with the bank, then your receipt comes here.</p>
+          </form>
         </div>
       )}
     </div>
