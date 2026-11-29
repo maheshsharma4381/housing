@@ -184,7 +184,7 @@ BEGIN
         v_by := nullif(trim(coalesce(v_details ->> 'received_by_user_id', '')), '')::uuid;
         IF v_by IS NOT NULL THEN
             -- the receipt reads this stored name (a resident cannot read the committee's profiles)
-            SELECT coalesce(pr.full_name, pr.email, 'Committee member') INTO v_by_name FROM profiles pr WHERE pr.id = v_by;
+            SELECT coalesce(nullif(trim(pr.full_name), ''), 'Committee member') INTO v_by_name FROM profiles pr WHERE pr.id = v_by;
         ELSE
             v_by_name := trim(v_details ->> 'received_by_name');
         END IF;
@@ -240,7 +240,7 @@ BEGIN
         SELECT jsonb_agg(jsonb_build_object('user_id', x.user_id, 'name', x.name, 'role', x.role) ORDER BY x.name)
         FROM (
             SELECT DISTINCT ON (m.user_id) m.user_id, m.role,
-                   coalesce(pr.full_name, pr.email, 'Committee member') AS name
+                   coalesce(nullif(trim(pr.full_name), ''), 'Committee member') AS name
             FROM society_memberships m JOIN profiles pr ON pr.id = m.user_id
             WHERE m.society_id = p_society_id AND m.is_active
               AND m.role IN ('society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member')
@@ -347,7 +347,7 @@ BEGIN
                 CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_bank') END,
                 CASE WHEN p_method = 'cheque' THEN (v_details ->> 'cheque_date')::date END,
                 CASE WHEN p_method = 'cash' THEN auth.uid() END,
-                CASE WHEN p_method = 'cash' THEN (SELECT coalesce(pr.full_name, pr.email, 'Committee member') FROM profiles pr WHERE pr.id = auth.uid()) END,
+                CASE WHEN p_method = 'cash' THEN (SELECT coalesce(nullif(trim(pr.full_name), ''), 'Committee member') FROM profiles pr WHERE pr.id = auth.uid()) END,
                 auth.uid(), 'committee')
         RETURNING id INTO v_id;
     EXCEPTION WHEN unique_violation THEN

@@ -226,9 +226,6 @@ export const ResidentDashboardPage: React.FC = () => {
   // Link the payment to a bill only when it settles exactly one outstanding bill
   const payingBill = outstandingBills.length === 1 ? outstandingBills[0] : null;
   const upiReady = Boolean(societySettings?.upi_id);
-  const payingBalance = payBillId
-    ? Number(outstandingBills.find(b => b.id === payBillId)?.balance_due) || 0
-    : outstandingTotal;
   const payAmount = Number(payForm.amount) || 0;
   const noteBill = outstandingBills.find(b => b.id === payBillId) ?? payingBill;
   const upiNote = noteBill ? `Bill ${noteBill.bill_number}` : `Maintenance ${myUnit?.unit_number ?? ''}`.trim();
@@ -280,7 +277,7 @@ export const ResidentDashboardPage: React.FC = () => {
         return;
       }
 
-      setSubmittedNote(payForm.method === 'cheque' ? 'Your cheque is with the treasurer. It shows as cleared once the bank credits it.' : 'It is with the treasurer. Your receipt appears below once it is verified.');
+      setSubmittedNote(payForm.method === 'cheque' ? 'Cheque received, waiting to clear' : 'It is with the treasurer. Your receipt appears below once it is verified.');
       setShowPayModal(false);
       loadResidentData();
     } catch (err) {
@@ -655,7 +652,7 @@ export const ResidentDashboardPage: React.FC = () => {
 
             {payForm.method === 'upi' && (
               dialogUpiLink ? (
-                <div className="hidden md:flex p-4 bg-surface rounded-xl border border-border flex-col items-center justify-center gap-1">
+                <div className="flex p-4 bg-surface rounded-xl border border-border flex-col items-center justify-center gap-1">
                   <QRCodeSVG value={dialogUpiLink} size={160} />
                   <span className="font-mono text-xs text-fg-subtle font-semibold mt-2">{societySettings?.upi_id}</span>
                   <span className="text-xs text-fg-subtle">{societySettings?.upi_payee_name} · {formatINR(payAmount)}</span>
@@ -674,7 +671,7 @@ export const ResidentDashboardPage: React.FC = () => {
               methods={['upi', 'neft_rtgs', 'cheque', 'cash']}
               committee={committee}
               today={todayIST()}
-              amountNote={extraNote(payAmount, payingBalance)}
+              amountNote={extraNote(payAmount, outstandingTotal)}
               showUpiButton={dialogUpiLink ? { upiLink: dialogUpiLink } : undefined}
             />
 

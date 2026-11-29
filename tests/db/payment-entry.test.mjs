@@ -240,3 +240,14 @@ test('cash handed to a listed committee member stores that person\'s name', asyn
     [ids.u101, 'cash', 400, today, JSON.stringify({})]);
   assert.equal((await payment(rec.payment_id)).received_by_name, 'sec');
 });
+
+test('a committee member with no name shows as Committee member; their email never leaves the RPC', async () => {
+  const nameless = await createUser(db, 'nameless@entry.test');
+  await db.query(`UPDATE profiles SET full_name = '' WHERE id = $1`, [nameless]);
+  await db.query(`INSERT INTO society_memberships (society_id, user_id, role) VALUES ($1,$2,'committee_member')`, [ids.societyId, nameless]);
+  const list = await val(ids.owner, 'SELECT public.payment_receivers($1)', [ids.societyId]);
+  assert.equal(list.find((r) => r.user_id === nameless).name, 'Committee member');
+  assert.ok(!JSON.stringify(list).includes('@'), 'no email in the list');
+  const cash = await submit(ids.owner, { method: 'cash', amount: 50, details: { received_by_user_id: nameless } });
+  assert.equal((await payment(cash.payment_id)).received_by_name, 'Committee member');
+});
