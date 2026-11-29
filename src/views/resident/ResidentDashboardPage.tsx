@@ -234,22 +234,19 @@ export const ResidentDashboardPage: React.FC = () => {
 
     setSubmittingUtr(true);
     try {
-      const { error } = await supabase.from('payments').insert({
-        society_id: activeSociety.id,
-        user_id: user.id,
-        unit_id: unitId,
-        bill_id: payingBill?.id ?? null,
-        payment_number: `PAY-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
-        amount: outstandingTotal,
-        payment_method: 'upi',
-        transaction_reference_utr: utr,
-        payment_date: new Date().toISOString().split('T')[0],
-        status: 'pending_verification',
+      // 047: members record payments only through submit_payment (the server checks the flat, UTR and date)
+      const { error } = await supabase.rpc('submit_payment', {
+        p_unit_id: unitId,
+        p_method: 'upi',
+        p_amount: outstandingTotal,
+        p_payment_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
+        p_details: { reference: utr },
+        p_bill_id: payingBill?.id ?? null,
       });
 
       if (error) {
         setPayError(
-          error.code === '23505'
+          /already been submitted/.test(error.message)
             ? 'This UTR has already been submitted. Check your payment history below.'
             : `Could not record payment: ${error.message}`
         );

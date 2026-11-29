@@ -437,6 +437,21 @@ export interface Payment {
   receipt_number?: string;
   receipt_url?: string;
   created_at: string;
+  /** 047: cheque only */
+  cheque_number?: string | null;
+  cheque_bank?: string | null;
+  cheque_date?: string | null;
+  /** 047: cash only — the committee member it was handed to, or a name typed under "Someone else" */
+  received_by_user_id?: string | null;
+  received_by_name?: string | null;
+  /** 047: who made the entry, and as whom */
+  entered_by?: string | null;
+  entered_as: 'member' | 'committee';
+  /** 047: cheque only — when and by whom it was marked cleared */
+  cleared_at?: string | null;
+  cleared_by?: string | null;
+  /** 047: late fee removed when this payment was verified */
+  late_fee_waived: number;
 }
 
 export interface BankTransaction {

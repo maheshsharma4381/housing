@@ -3,6 +3,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
 import { inviteProfessional } from './opening-helpers.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -16,9 +17,9 @@ const bal = async (code) => Number((await db.query(
 const ledgerId = async (code) => (await db.query(`SELECT id FROM accounts WHERE society_id=$1 AND code=$2`, [ids.societyId, code])).rows[0].id;
 
 /** A resident payment for flat 101, verified by the treasurer. */
-async function verifiedPayment(no, amount, utr, method = 'upi') {
-  const id = await val(ids.resident, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, payment_method, status)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_verification') RETURNING id`, [ids.societyId, ids.unit, ids.resident, no, amount, utr, method]);
+async function verifiedPayment(amount, utr, method = 'upi') {
+  const id = await submitPayment(db, ids.resident, {
+    unitId: ids.unit, method, amount, details: method === 'cash' ? { received_by_user_id: ids.treasurer } : { reference: utr } });
   await q(ids.treasurer, 'SELECT public.verify_payment($1, true)', [id]);
   return id;
 }
@@ -61,10 +62,10 @@ before(async () => {
   ids.stmt1000 = await val(secretary, `INSERT INTO bank_accounts (society_id, bank_name, account_number, ifsc_code, branch_name, is_primary, ledger_id)
     VALUES ($1,'SBI','10000000001','SBIN0000001','Baner',true,$2) RETURNING id`, [societyId, await ledgerId('1000')]);
 
-  ids.pay = await verifiedPayment('PAY-1', 4170, '412345678901');
-  ids.pay2 = await verifiedPayment('PAY-2', 3000, '412345678902');
-  ids.cashPay = await verifiedPayment('PAY-3', 500, 'CASH-1', 'cash');
-  ids.matchedPay = await verifiedPayment('PAY-4', 2000, '412345678904');
+  ids.pay = await verifiedPayment(4170, '412345678901');
+  ids.pay2 = await verifiedPayment(3000, '412345678902');
+  ids.cashPay = await verifiedPayment(500, null, 'cash');
+  ids.matchedPay = await verifiedPayment(2000, '412345678904');
   await matchOn1000([['412345678904', 2000, ids.matchedPay]]);
 
   const vendor = (await db.query(`INSERT INTO vendors (society_id, name, phone, pan) VALUES ($1,'Ramesh Plumbing','9000000000','ABCPR1234K') RETURNING id`,
@@ -169,8 +170,9 @@ test('a TDS challan moves out of the old bank', async () => {
 });
 
 test('an entry dated in a locked year cannot be moved', async () => {
-  const old = await val(ids.resident, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, payment_method, payment_date, status)
-    VALUES ($1,$2,$3,'PAY-OLD',1000,'412345678999','upi','2026-03-15','pending_verification') RETURNING id`, [ids.societyId, ids.unit, ids.resident]);
+  // dated in the audited year, so written as the old form did (submit_payment takes only the last 365 days)
+  const old = (await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, payment_method, payment_date, status)
+    VALUES ($1,$2,$3,'PAY-OLD',1000,'412345678999','upi','2026-03-15','pending_verification') RETURNING id`, [ids.societyId, ids.unit, ids.resident])).rows[0].id;
   await q(ids.treasurer, 'SELECT public.verify_payment($1, true)', [old]);
   const lock = await val(ids.ca, `SELECT public.lock_financial_year($1,'2026-03-31','Audited')`, [ids.societyId]);
   await q(ids.secretary, 'SELECT public.decide_adjustment($1,true)', [lock.id]);

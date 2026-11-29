@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ctx;
@@ -63,15 +64,12 @@ test('residents can read society_settings (UPI) of their own society only', asyn
 });
 
 test('resident can submit a pending payment for own unit', async () => {
-  await asUser(db, ctx.r1.user, (tx) =>
-    tx.query(
-      `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-       VALUES ($1, $2, $3, 'PAY-OK1', 3500, '123456789012', 'pending_verification')`,
-      [ctx.a.societyId, ctx.r1.unitId, ctx.r1.user]
-    )
-  );
+  ctx.r1.paymentId = await submitPayment(db, ctx.r1.user, { unitId: ctx.r1.unitId, amount: 3500, details: { reference: '123456789012' } });
+  const p = (await db.query('SELECT status, user_id FROM payments WHERE id = $1', [ctx.r1.paymentId])).rows[0];
+  assert.deepEqual([p.status, p.user_id], ['pending_verification', ctx.r1.user]);
 });
 
+// 047: members write payments only through submit_payment; a direct insert is refused, pending or verified
 test('resident cannot self-verify a payment', async () => {
   await assert.rejects(
     asUser(db, ctx.r1.user, (tx) =>
@@ -87,20 +85,14 @@ test('resident cannot self-verify a payment', async () => {
 
 test("resident cannot pay against another resident's unit", async () => {
   await assert.rejects(
-    asUser(db, ctx.r1.user, (tx) =>
-      tx.query(
-        `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-         VALUES ($1, $2, $3, 'PAY-BAD2', 100, '123456789014', 'pending_verification')`,
-        [ctx.a.societyId, ctx.r2.unitId, ctx.r1.user]
-      )
-    ),
-    /row-level security/
+    submitPayment(db, ctx.r1.user, { unitId: ctx.r2.unitId, amount: 100, details: { reference: '123456789014' } }),
+    /your own flat/
   );
 });
 
 test('resident cannot verify payments via UPDATE', async () => {
   const updated = await asUser(db, ctx.r1.user, async (tx) => {
-    const r = await tx.query(`UPDATE payments SET status = 'verified' WHERE payment_number = 'PAY-OK1'`);
+    const r = await tx.query(`UPDATE payments SET status = 'verified' WHERE id = $1`, [ctx.r1.paymentId]);
     return r.affectedRows;
   });
   assert.equal(updated, 0);

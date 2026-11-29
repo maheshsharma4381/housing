@@ -4,6 +4,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 import { approveOpening } from './opening-helpers.mjs';
 
 let db;
@@ -68,8 +69,8 @@ before(async () => {
   // 3. Flat 101 pays 1500 against 1180: 320 becomes an advance
   ids.unit101 = await unitId('101');
   ids.unit102 = await unitId('102');
-  const pay = await val(res1, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, payment_date, status)
-    VALUES ($1,$2,$3,'P-101',1500,'412345678901','2026-10-20','pending_verification') RETURNING id`, [societyId, ids.unit101, res1]);
+  ids.paidOn = (await db.query(`SELECT (current_date - 10)::text AS d`)).rows[0].d;
+  const pay = await submitPayment(db, res1, { unitId: ids.unit101, amount: 1500, date: ids.paidOn, details: { reference: '412345678901' } });
   await q(treasurer, 'SELECT public.verify_payment($1, true)', [pay]);
   // 4. November bills (101's advance is applied); 5. 102's November bill is cancelled
   await q(secretary, `SELECT public.generate_bills($1,'2026-11-01','2026-11-30','2026-11-10')`, [societyId]);
@@ -115,8 +116,8 @@ test('vendor-wise balances add up to Sundry Creditors', async () => {
 });
 
 test('a party statement runs from its opening balance to its closing balance', async () => {
-  // Bills are dated the day they are generated (today), so before 21 Oct only the 1500 paid on 20 Oct is in the books
-  const flat = await val(ids.ca, `SELECT public.party_statement($1,'flat',$2,'2026-10-21',current_date)`, [ids.societyId, ids.unit101]);
+  // Bills are dated the day they are generated (today), so up to the day after it was paid only the 1500 is in the books
+  const flat = await val(ids.ca, `SELECT public.party_statement($1,'flat',$2,$3::date + 1,current_date)`, [ids.societyId, ids.unit101, ids.paidOn]);
   assert.equal(Number(flat.opening), -1500);
   const flatBalance = (await balances(ids.ca, 'flat')).parties.find((p) => p.key === ids.unit101).balance;
   assert.equal(Number(flat.closing), Number(flatBalance));

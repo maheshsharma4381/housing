@@ -3,6 +3,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let admin;
@@ -83,13 +84,7 @@ test('late fee posts to interest income', async () => {
 });
 
 test('verified payment debits bank, clears receivable and books the excess as advance', async () => {
-  const payId = await asUser(db, resident, async (tx) =>
-    (await tx.query(
-      `INSERT INTO payments (society_id, unit_id, user_id, bill_id, payment_number, amount, transaction_reference_utr, status)
-       VALUES ($1, $2, $3, $4, 'PAY-L1', 3100, '999999999999', 'pending_verification') RETURNING id`,
-      [societyId, unitId, resident, billId]
-    )).rows[0].id
-  );
+  const payId = await submitPayment(db, resident, { unitId, amount: 3100, billId, details: { reference: '999999999999' } });
   await asUser(db, admin, (tx) => tx.query('SELECT public.verify_payment($1, true)', [payId]));
 
   const b = await balances();
@@ -105,13 +100,7 @@ test('verified payment debits bank, clears receivable and books the excess as ad
 });
 
 test('rejected payments post nothing', async () => {
-  const payId = await asUser(db, resident, async (tx) =>
-    (await tx.query(
-      `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-       VALUES ($1, $2, $3, 'PAY-L2', 500, '888888888888', 'pending_verification') RETURNING id`,
-      [societyId, unitId, resident]
-    )).rows[0].id
-  );
+  const payId = await submitPayment(db, resident, { unitId, amount: 500, details: { reference: '888888888888' } });
   const before = (await db.query('SELECT count(*)::int AS n FROM journal_entries')).rows[0].n;
   await asUser(db, admin, (tx) => tx.query(`SELECT public.verify_payment($1, false, 'Not in statement')`, [payId]));
   const after = (await db.query('SELECT count(*)::int AS n FROM journal_entries')).rows[0].n;

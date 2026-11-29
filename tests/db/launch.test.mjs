@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 import { inviteProfessional, approveOpening } from './opening-helpers.mjs';
 
 let db;
@@ -70,13 +71,7 @@ test('opening balances: the CA enters them, the committee approves, flat arrears
 });
 
 test('overpayment is held as advance and auto-adjusted against the next bill', async () => {
-  const payId = await asUser(db, ids.r1, async (tx) =>
-    (await tx.query(
-      `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-       VALUES ($1, $2, $3, 'P-ADV', 6000, '555555555555', 'pending_verification') RETURNING id`,
-      [ids.societyId, ids.u101, ids.r1]
-    )).rows[0].id
-  );
+  const payId = await submitPayment(db, ids.r1, { unitId: ids.u101, amount: 6000, details: { reference: '555555555555' } });
   const v = await asUser(db, ids.admin, async (tx) => (await tx.query('SELECT public.verify_payment($1, true) AS r', [payId])).rows[0].r);
   assert.equal(num(v.unallocated), 1500);
   assert.equal((await balances(ids.societyId))['2300'], -1500);

@@ -3,6 +3,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -48,9 +49,7 @@ before(async () => {
   // Activity this year: a bill with GST, the resident pays it, a vendor bill paid with TDS
   await asUser(db, secretary, (tx) => tx.query(`SELECT public.generate_bills($1,'2026-10-01','2026-10-31','2026-10-10')`, [societyId]));
   const unit = (await db.query(`SELECT id FROM units WHERE society_id=$1`, [societyId])).rows[0].id;
-  const pay = (await asUser(db, resident, (tx) => tx.query(
-    `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-     VALUES ($1,$2,$3,'PAY-CA1',1180,'625219401292','pending_verification') RETURNING id`, [societyId, unit, resident]))).rows[0].id;
+  const pay = await submitPayment(db, resident, { unitId: unit, amount: 1180, details: { reference: '625219401292' } });
   await asUser(db, treasurer, (tx) => tx.query('SELECT public.verify_payment($1, true)', [pay]));
 
   ids.guard = (await db.query(`INSERT INTO vendors (society_id,name,phone,gstin) VALUES ($1,'Eagle Guards','9000000001','27AAEFE9921Q1Z8') RETURNING id`, [societyId])).rows[0].id;

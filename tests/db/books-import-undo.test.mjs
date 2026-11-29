@@ -6,6 +6,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, asUser } from './harness.mjs';
 import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear, lockProbe } from './books-import-helpers.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let tags = 0;
@@ -311,8 +312,7 @@ test('undo is blocked once something depends on the import', async () => {
   const s = await society();
   await approve(s);
   const ob = (await db.query('SELECT id FROM bills WHERE unit_id = $1 AND is_opening_balance', [s.u101])).rows[0].id;
-  const pay = (await q(s.r101, `INSERT INTO payments (society_id, unit_id, user_id, bill_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,$4,'PAY-UNDO-1',1500,'222233334444','pending_verification') RETURNING id`, [s.societyId, s.u101, s.r101, ob]))[0].id;
+  const pay = await submitPayment(db, s.r101, { unitId: s.u101, amount: 1500, billId: ob, details: { reference: '222233334444' } });
   await val(s.treasurer, 'SELECT public.verify_payment($1,true,NULL)', [pay]);
   await assertBlocked(s, 'An opening dues bill has changed since go-live');
   // the blockers are checked in order: a waiting correction comes first

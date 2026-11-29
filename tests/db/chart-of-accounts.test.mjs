@@ -41,9 +41,10 @@ async function societyWithPosting(database, tag) {
   for (const u of [treasurer, resident]) await asUser(database, u, (tx) => tx.query('SELECT public.claim_my_invites()'));
   await asUser(database, secretary, (tx) => tx.query(`SELECT public.generate_bills($1,'2026-10-01','2026-10-31','2026-10-10')`, [societyId]));
   const unit = (await database.query(`SELECT id FROM units WHERE society_id=$1`, [societyId])).rows[0].id;
-  const pay = (await asUser(database, resident, (tx) => tx.query(
+  // written as the old UPI form did: this also runs on a database from before 019, long before submit_payment (047)
+  const pay = (await database.query(
     `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-     VALUES ($1,$2,$3,$4,1180,'625219401292','pending_verification') RETURNING id`, [societyId, unit, resident, `PAY-${tag}`]))).rows[0].id;
+     VALUES ($1,$2,$3,$4,1180,'625219401292','pending_verification') RETURNING id`, [societyId, unit, resident, `PAY-${tag}`])).rows[0].id;
   await asUser(database, treasurer, (tx) => tx.query('SELECT public.verify_payment($1, true)', [pay]));
   return { societyId, secretary, resident, treasurer };
 }

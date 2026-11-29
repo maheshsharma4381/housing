@@ -506,9 +506,10 @@ test("the imported mark on an expense is the import's alone", async () => {
 test("the cut-off is a soft lock once the import is approved (R20)", async () => {
   const s = await society();
   await approve(s);
+  // dated around the sample's fixed cut-off, so written as the old form did (submit_payment takes only the last 365 days)
   const pay = async (t, no, date) => {
-    const id = (await q(t.r101, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status, payment_date)
-      VALUES ($1,$2,$3,$4,500,$5,'pending_verification',$6) RETURNING id`, [t.societyId, t.u101, t.r101, no, `UTR${no}`, date]))[0].id;
+    const id = (await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status, payment_date)
+      VALUES ($1,$2,$3,$4,500,$5,'pending_verification',$6) RETURNING id`, [t.societyId, t.u101, t.r101, no, `UTR${no}`, date])).rows[0].id;
     await val(t.treasurer, 'SELECT public.verify_payment($1,true,NULL)', [id]);
     return (await db.query(`SELECT j.entry_date::text AS date, j.narration, array_agg(DISTINCT l.date::text) AS line_dates
       FROM journal_entries j JOIN ledger_entries l ON l.journal_entry_id = j.id WHERE j.reference_event_id = $1

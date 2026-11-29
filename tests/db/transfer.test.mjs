@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 const ids = {};
@@ -99,8 +100,7 @@ let payNo = 0;
 const payAll = async (user, unit) => {
   const due = Number((await db.query(`SELECT coalesce(sum(balance_due),0)::numeric d FROM bills WHERE unit_id=$1 AND status <> 'cancelled'`, [unit])).rows[0].d);
   payNo += 1;
-  const p = await val(user, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,$4,$5,$6,'pending_verification') RETURNING id`, [ids.soc, unit, user, `PAY-TR-${payNo}`, due, String(625219500000 + payNo)]);
+  const p = await submitPayment(db, user, { unitId: unit, amount: due, details: { reference: String(625219500000 + payNo) } });
   await q(ids.sec, 'SELECT public.verify_payment($1, true)', [p]);
 };
 
@@ -318,8 +318,7 @@ test('the request shows the flat dues while it is open', async () => {
 const advance = async (unit) => -(await dues(unit));
 const payExtra = async (user, unit, amount) => {
   payNo += 1;
-  const p = await val(user, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,$4,$5,$6,'pending_verification') RETURNING id`, [ids.soc, unit, user, `PAY-TR-${payNo}`, amount, String(625219500000 + payNo)]);
+  const p = await submitPayment(db, user, { unitId: unit, amount, details: { reference: String(625219500000 + payNo) } });
   await q(ids.sec, 'SELECT public.verify_payment($1, true)', [p]);
 };
 

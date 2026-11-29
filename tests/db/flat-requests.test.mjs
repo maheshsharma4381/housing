@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 const ids = {};
@@ -245,8 +246,7 @@ test('the dues line follows the flat\'s account', async () => {
   await decide(ids.sec, r, 'approve');
   assert.equal(Number((await letter(r)).dues_amount), Number(due));
   // pay more than is due: an advance is not "dues of ₹-…"
-  const pay = await val(ids.owner2, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,'PAY-NOC-1',$4,'625219401299','pending_verification') RETURNING id`, [ids.soc, ids.u102, ids.owner2, Number(due) + 500]);
+  const pay = await submitPayment(db, ids.owner2, { unitId: ids.u102, amount: Number(due) + 500, details: { reference: '625219401299' } });
   await q(ids.sec, 'SELECT public.verify_payment($1, true)', [pay]);
   const r2 = await ask(ids.owner2, 'gas', { unit: ids.u102, purpose: 'Second gas line' });
   await decide(ids.sec, r2, 'approve');

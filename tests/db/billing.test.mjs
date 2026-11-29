@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment as submit } from './payment-helpers.mjs';
 
 let db;
 let admin;
@@ -55,13 +56,7 @@ const generate = (user, dryRun) =>
   );
 
 const submitPayment = (user, unitId, amount, utr, billId = null) =>
-  asUser(db, user, async (tx) =>
-    (await tx.query(
-      `INSERT INTO payments (society_id, unit_id, user_id, bill_id, payment_number, amount, transaction_reference_utr, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending_verification') RETURNING id`,
-      [societyId, unitId, user, billId, `PAY-${crypto.randomUUID().slice(0, 8)}`, amount, utr]
-    )).rows[0].id
-  );
+  submit(db, user, { unitId, amount, billId, details: { reference: utr } });
 
 const verify = (user, paymentId, approve, notes = null) =>
   asUser(db, user, async (tx) =>
@@ -137,7 +132,7 @@ test('verify: partial payment issues receipt and allocates to the bill', async (
 });
 
 test('the same UTR cannot be submitted twice', async () => {
-  await assert.rejects(submitPayment(r1, r1Unit, 685, '111111111111'), /duplicate key|uq_payment_utr_active/);
+  await assert.rejects(submitPayment(r1, r1Unit, 685, '111111111111'), /already been submitted/);
 });
 
 test('verify: overpayment clears the bill and reports the advance', async () => {

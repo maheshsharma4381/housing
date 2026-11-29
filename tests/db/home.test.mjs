@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -33,9 +34,7 @@ before(async () => {
   await q(secretary, `SELECT public.generate_bills($1,'2099-01-01','2099-01-31','2099-01-10')`, [societyId]);
   // 102 has a payment waiting for verification
   const bill102 = (await db.query(`SELECT id FROM bills WHERE unit_id=$1 ORDER BY due_date LIMIT 1`, [ids.u102])).rows[0].id;
-  await asUser(db, ids['o102@home.test'], (tx) => tx.query(
-    `INSERT INTO payments (society_id, unit_id, user_id, bill_id, payment_number, amount, transaction_reference_utr, status)
-     VALUES ($1,$2,$3,$4,'PAY-H1',1000,'123456789012','pending_verification')`, [societyId, ids.u102, ids['o102@home.test'], bill102]));
+  await submitPayment(db, ids['o102@home.test'], { unitId: ids.u102, amount: 1000, billId: bill102, details: { reference: '123456789012' } });
   // vendor bills: one waiting for approval; one approved and unpaid (invoice 25 days ago: due within the week);
   // one approved with its invoice to follow (the attach-by date is not a payment due date)
   await db.query(`INSERT INTO expenses (society_id, category, title, subtotal, gst_amount, tds_amount, net_payable, status, created_by, payee_name, invoice_date)

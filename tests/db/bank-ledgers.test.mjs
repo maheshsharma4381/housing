@@ -3,6 +3,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment, utr12 } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -51,17 +52,14 @@ async function societyWithPosting(database, tag) {
   for (const u of [treasurer, resident]) await asUser(database, u, (tx) => tx.query('SELECT public.claim_my_invites()'));
   await asUser(database, secretary, (tx) => tx.query(`SELECT public.generate_bills($1,'2026-10-01','2026-10-31','2026-10-10')`, [societyId]));
   const unit = (await database.query(`SELECT id FROM units WHERE society_id=$1`, [societyId])).rows[0].id;
-  const payment = (await asUser(database, resident, (tx) => tx.query(
-    `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-     VALUES ($1,$2,$3,$4,1180,'625219401292','pending_verification') RETURNING id`, [societyId, unit, resident, `PAY-${tag}`]))).rows[0].id;
+  const payment = await submitPayment(database, resident, { unitId: unit, amount: 1180, details: { reference: '625219401292' } });
   await asUser(database, treasurer, (tx) => tx.query('SELECT public.verify_payment($1, true)', [payment]));
   return { societyId, secretary, resident, treasurer, unit, payment };
 }
 
 /** A pending resident payment. */
-const newPayment = (no, amount, utr, method = 'upi') => val(ids.resident,
-  `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, payment_method, status)
-   VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_verification') RETURNING id`, [ids.societyId, ids.unit, ids.resident, no, amount, utr, method]);
+const newPayment = (amount, utr, method = 'upi') => submitPayment(db, ids.resident, {
+  unitId: ids.unit, method, amount, details: method === 'cash' ? { received_by_user_id: ids.treasurer } : { reference: utr } });
 const verify = (payment) => q(ids.treasurer, 'SELECT public.verify_payment($1, true)', [payment]);
 const setPaymentBank = (user, payment, ledger) => q(user, 'SELECT public.set_payment_bank($1,$2)', [payment, ledger]);
 
@@ -99,9 +97,9 @@ test('the CA sets default banks; only active bank ledgers qualify', async () => 
 });
 
 test('a verified payment goes to the bank the secretary picked, else the default receiving bank', async () => {
-  ids.pA = await newPayment('P-A', 1000, 'UTR-A');
-  ids.pB = await newPayment('P-B', 500, 'UTR-B');
-  ids.pC = await newPayment('P-C', 300, 'CASH-1', 'cash');
+  ids.pA = await newPayment(1000, utr12(1));
+  ids.pB = await newPayment(500, utr12(2));
+  ids.pC = await newPayment(300, null, 'cash');
   await verify(ids.pA);
   assert.deepEqual(await bankCodes('payment.verified', ids.pA), ['1C001']);
   await setPaymentBank(ids.secretary, ids.pB, ids.b1000);
@@ -111,7 +109,7 @@ test('a verified payment goes to the bank the secretary picked, else the default
   await verify(ids.pC);
   assert.deepEqual(await bankCodes('payment.verified', ids.pC), ['1100']);
   await assert.rejects(setPaymentBank(ids.secretary, ids.pA, ids.b1000), /already in the books/);
-  const pD = await newPayment('P-D', 200, 'UTR-D');
+  const pD = await newPayment(200, utr12(4));
   await assert.rejects(setPaymentBank(ids.resident, pD, ids.b1000), /Only the society committee/);
   await assert.rejects(setPaymentBank(ids.secretary, pD, await ledgerId('1300')), /Choose a bank ledger/);
 });
@@ -195,7 +193,7 @@ test("the book balance is that bank ledger's own balance", async () => {
 });
 
 test('matching stays inside one bank', async () => {
-  const pX = await newPayment('P-X', 777, '998877665544');
+  const pX = await newPayment(777, '998877665544');
   await importInto(ids.stmt1000, [
     { description: 'UPI/998877665544/Flat 101', credit: 777 },
     { description: 'NEFT/VENDREF002/Lift', debit: 1000 },

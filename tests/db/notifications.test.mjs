@@ -2,6 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -61,8 +62,7 @@ test('a notice reaches its audience, not its publisher', async () => {
 });
 
 test('a payment to verify reaches the committee; its result reaches the payer', async () => {
-  const pay = await val(ids.r1, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,'P-N1',1000,'412345678901','pending_verification') RETURNING id`, [ids.societyId, ids.u101, ids.r1]);
+  const pay = await submitPayment(db, ids.r1, { unitId: ids.u101, amount: 1000, details: { reference: '412345678901' } });
   for (const u of [ids.secretary, ids.treasurer]) {
     const rows = await inbox(u, 'payment_to_verify');
     assert.equal(rows.length, 1);
@@ -153,8 +153,7 @@ test('only real push services can be saved as endpoints', async () => {
 
 test('no reminder while a payment for the flat waits to be verified, or to someone who no longer owns the flat', async () => {
   // r1's December bill (due 10 Oct in this test) is unpaid; day 12 is a reminder day for 2 / 5
-  const pend = await val(ids.r1, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,'P-N2',1000,'412345678902','pending_verification') RETURNING id`, [ids.societyId, ids.u101, ids.r1]);
+  const pend = await submitPayment(db, ids.r1, { unitId: ids.u101, amount: 1000, details: { reference: '412345678902' } });
   assert.equal(await remind('2026-10-22'), 0, 'paid, waiting for the committee');
   await db.query(`UPDATE payments SET status = 'rejected' WHERE id = $1`, [pend]);
   // a bill still held by someone who is not the flat's owner (a seller who stays on the committee)

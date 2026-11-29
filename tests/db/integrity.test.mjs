@@ -3,6 +3,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let A;
@@ -91,9 +92,7 @@ test('H2: bills, bill items and payments cannot be edited directly', async () =>
   const ins = await tryAs(A.admin, (tx) => tx.query(`INSERT INTO bill_items (bill_id, description, amount) VALUES ($1,'extra',500)`, [bill]));
   assert.equal(ins.ok, false);
 
-  const pay = (await asUser(db, r1.user, (tx) => tx.query(
-    `INSERT INTO payments (society_id,unit_id,user_id,payment_number,amount,transaction_reference_utr) VALUES ($1,$2,$3,'P-I1',1000,'121212121212') RETURNING id`,
-    [A.id, r1.unit, r1.user]))).rows[0].id;
+  const pay = await submitPayment(db, r1.user, { unitId: r1.unit, amount: 1000, details: { reference: '121212121212' } });
   const direct = await asUser(db, A.admin, async (tx) => (await tx.query(`UPDATE payments SET status='verified' WHERE id=$1`, [pay])).affectedRows);
   assert.equal(direct, 0, 'only verify_payment() can verify');
 

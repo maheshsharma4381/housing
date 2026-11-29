@@ -3,6 +3,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser, applyMigration } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -67,8 +68,7 @@ test('the secretary records an owner change; the old owner loses the flat; the n
   await db.query(`UPDATE ledger_entries SET date = '2026-10-01' WHERE journal_entry_id IN (SELECT j.id FROM journal_entries j
     WHERE j.reference_event_id IN (SELECT id FROM bills WHERE unit_id = $1))`, [ids.u101]);
   // a payment the old owner sent before the transfer, still to be verified
-  ids.oldPay = await val(ids.r1, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,'P-R1',500,'222222222222','pending_verification') RETURNING id`, [ids.societyId, ids.u101, ids.r1]);
+  ids.oldPay = await submitPayment(db, ids.r1, { unitId: ids.u101, amount: 500, details: { reference: '222222222222' } });
   const before = await val(ids.secretary, 'SELECT public.flat_balance($1)', [ids.u101]);
   assert.ok(Number(before.dues) > 0);
   ids.duesAtTransfer = Number(before.dues);
@@ -84,8 +84,7 @@ test('the secretary records an owner change; the old owner loses the flat; the n
   assert.equal(m.is_active, false);
   const tenant = (await db.query(`SELECT is_active FROM society_memberships WHERE user_id=$1 AND unit_id=$2`, [ids.t1, ids.u101])).rows[0];
   assert.equal(tenant.is_active, true, 'the tenant keeps the flat');
-  await assert.rejects(q(ids.r1, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
-    VALUES ($1,$2,$3,'P-OLD',100,'111111111111','pending_verification')`, [ids.societyId, ids.u101, ids.r1]), /row-level security/);
+  await assert.rejects(submitPayment(db, ids.r1, { unitId: ids.u101, amount: 100, details: { reference: '111111111111' } }), /your own flat/);
   const periods = await val(ids.secretary, 'SELECT public.flat_owner_periods($1)', [ids.u101]);
   assert.deepEqual(periods.map((p) => [p.owner_name, p.joined, p.owner_mobile]), [[periods[0].owner_name, true, null], ['Neha Shah', false, '9876500000']]);
   const invite = (await db.query(`SELECT role, status FROM member_invites WHERE email='neha@owners.test'`)).rows[0];
