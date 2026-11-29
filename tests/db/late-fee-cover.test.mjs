@@ -115,8 +115,9 @@ test('one payment is not counted twice across two bills', async () => {
 });
 
 test('a late payment fills its bill, so an on-time one reaches the next bill', async () => {
-  // As verify_payment allocates them: the first payment (late for bill 1) pays bill 1, the second pays bill 2,
-  // which is on time for bill 2. Bill 2 is covered; bill 1 is not.
+  // As verify_payment allocates them: the first payment (late for bill 1) pays bill 1; the run charges bill 1
+  // 268.50 first, so the second (on time for bill 2) pays that fee, then 2,416.50 of bill 2. Without the first
+  // filling bill 1, the second would be spent there and bill 2 would carry the full 268.50.
   const s = await society();
   await bill(s, D);
   await bill(s, addDays(D, 5), addDays(D, -15));
@@ -125,7 +126,36 @@ test('a late payment fills its bill, so an on-time one reaches the next bill', a
   await lateFees(s.soc, addDays(D, 6));
   const [b1, b2] = await bills(s.unit);
   assert.equal(money(b1.interest_or_late_fee), 268.5);
-  assert.deepEqual([b2.status, money(b2.interest_or_late_fee), b2.late_fee_applied_at], ['overdue', 0, null]);
+  assert.deepEqual([b2.status, money(b2.interest_or_late_fee)], ['overdue', 26.85]); // 10% of the 268.50 uncovered
+});
+
+test('a payment late for a bill pays its fee too before it reaches the next bill', async () => {
+  // Bill 1 (due D) was charged 268.50; a pending 3,953.50 dated D+3 is late for bill 1 and on time for bill 2 (due D+5).
+  // Allocation pays bill 1 in full, fee included (2,953.50), so only 1,000 reaches bill 2: the fee is 10% of 1,685.
+  const s = await society();
+  await bill(s, D);
+  await bill(s, addDays(D, 5), addDays(D, -15));
+  await lateFees(s.soc, addDays(D, 1));
+  await pay(s, 3953.5, addDays(D, 3));
+  await lateFees(s.soc, addDays(D, 6));
+  const [b1, b2] = await bills(s.unit);
+  assert.equal(money(b1.interest_or_late_fee), 268.5);
+  assert.equal(money(b2.interest_or_late_fee), 168.5);
+});
+
+test('the waiver counts the fee a late bill takes first', async () => {
+  // Both bills charged 268.50; a 5,370 payment dated D+3 is late for bill 1 (2,953.50 with its fee) and on time for
+  // bill 2, which it covers 2,416.50 of: 268.50 less 10% of the 268.50 left is waived.
+  const s = await society();
+  await bill(s, D);
+  await bill(s, addDays(D, 5), addDays(D, -15));
+  await lateFees(s.soc, addDays(D, 1));
+  await lateFees(s.soc, addDays(D, 6));
+  const [, b2] = await bills(s.unit);
+  assert.equal(money(b2.interest_or_late_fee), 268.5);
+  const id = await pay(s, 5370, addDays(D, 3));
+  assert.deepEqual((await waiver(s, id)).map((w) => [w.bill_id, money(w.amount)]), [[b2.id, 241.65]]);
+  assert.equal(money((await val(s.sec, 'SELECT public.verify_payment($1, true)', [id])).late_fee_waived), 241.65);
 });
 
 test('a rejected on-time payment lets the next night charge the fee', async () => {

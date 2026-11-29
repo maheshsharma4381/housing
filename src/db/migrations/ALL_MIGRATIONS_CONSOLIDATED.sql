@@ -22957,7 +22957,8 @@ CREATE POLICY payments_select ON payments
 -- ============================================================================
 
 -- What each bill owes before its fee, covered on time by these payments: (bill, rupees), covered > 0 only.
--- A rupee laid on a bill it is late for is spent there (allocation pays that bill first) but covers nothing.
+-- A rupee laid on a bill it is late for is spent there (allocation pays that bill first, its fee included) but
+-- covers nothing.
 CREATE OR REPLACE FUNCTION public.payment_cover(p_unit_id UUID, p_payment_ids UUID[])
 RETURNS TABLE (bill_id UUID, covered NUMERIC) AS $$
 #variable_conflict use_column
@@ -22977,14 +22978,18 @@ BEGIN
     LOOP
         v_remaining := v_p.amount;
         FOR v_b IN
-            SELECT bl.id, bl.due_date, greatest(bl.balance_due - bl.interest_or_late_fee, 0) AS need
+            -- room: a bill this payment is late for takes its balance, fee included (allocation pays the fee too);
+            -- a bill it is on time for takes what it owes before its fee
+            SELECT bl.id, bl.due_date,
+                   CASE WHEN v_p.payment_date > bl.due_date THEN greatest(bl.balance_due, 0)
+                        ELSE greatest(bl.balance_due - bl.interest_or_late_fee, 0) END AS room
             FROM bills bl
             WHERE bl.unit_id = p_unit_id AND bl.status IN ('issued', 'partially_paid', 'overdue')
             ORDER BY (bl.id = v_p.for_bill) DESC NULLS LAST, bl.due_date, bl.bill_date, bl.bill_number
         LOOP
             EXIT WHEN v_remaining <= 0;
             v_key := v_b.id::text;
-            v_give := least(v_remaining, v_b.need - coalesce((v_used ->> v_key)::numeric, 0));
+            v_give := least(v_remaining, v_b.room - coalesce((v_used ->> v_key)::numeric, 0));
             CONTINUE WHEN v_give <= 0;
             v_remaining := v_remaining - v_give;
             v_used := v_used || jsonb_build_object(v_key, coalesce((v_used ->> v_key)::numeric, 0) + v_give);
