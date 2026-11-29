@@ -1,0 +1,264 @@
+// 047: late fees follow the date a member paid. A pending payment dated on or before a bill's due date stops that
+// bill's late fee (in full or in part); a fee charged before such a payment was reported can be waived when the
+// payment is verified (Dr 4100 / Cr 1200 with the flat as party, bill.late_fee_waived).
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
+
+let db;
+let today; // the society's today (India), as YYYY-MM-DD
+let D; // the due date of the bills: 10 days ago, so payments dated around it are allowed
+let n = 0;
+
+const addDays = (iso, days) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+const q = async (user, sql, params = []) => (await asUser(db, user, (tx) => tx.query(sql, params))).rows;
+const val = async (user, sql, params = []) => Object.values((await q(user, sql, params))[0])[0];
+const lateFees = (soc, asOf) => db.query('SELECT public.run_late_fees($1, $2::date)', [soc, asOf]);
+const bills = async (unit) => (await db.query(
+  'SELECT * FROM bills WHERE unit_id = $1 ORDER BY due_date, bill_number', [unit])).rows;
+const payment = async (id) => (await db.query('SELECT * FROM payments WHERE id = $1', [id])).rows[0];
+const money = (x) => Number(x);
+const ledger = async (soc, code) => money((await db.query(
+  `SELECT coalesce(sum(l.amount), 0) AS s FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+   WHERE l.society_id = $1 AND a.code = $2`, [soc, code])).rows[0].s);
+
+/** A society with one flat (2,685 a bill: 2,000 + 18% GST + 0.5 x 650 sq.ft), its secretary and the flat's owner. */
+async function society({ feeType = 'percentage', fee = 10 } = {}) {
+  n += 1;
+  const tag = `lf${n}`;
+  const sec = await createUser(db, `sec@${tag}.test`);
+  const soc = await asUser(db, sec, async (tx) => {
+    const id = (await tx.query(`SELECT public.create_society($1,'Road','Pune','Maharashtra','411001',$2,'9876543210') AS id`,
+      [`Late Fee ${n} CHS`, `sec@${tag}.test`])).rows[0].id;
+    await tx.query('SELECT public.bulk_upsert_units($1,$2)', [id, JSON.stringify([{ unit_number: '101', unit_type: '2BHK', carpet_area_sqft: 650 }])]);
+    await tx.query(`INSERT INTO billing_rules (society_id, name, calculation_type, rate, tax_rate_percent) VALUES
+                      ($1,'Maintenance charges','flat_per_unit',2000,18), ($1,'Sinking fund','per_sqft',0.5,0)`, [id]);
+    await tx.query(`INSERT INTO member_invites (society_id,email,role,unit_id,invited_by)
+                      SELECT $1,$2,'resident_owner',id,$3 FROM units WHERE society_id=$1 AND unit_number='101'`, [id, `o101@${tag}.test`, sec]);
+    return id;
+  });
+  await db.query('UPDATE society_settings SET late_fee_type = $2, late_fee_amount = $3 WHERE society_id = $1', [soc, feeType, fee]);
+  const owner = await createUser(db, `o101@${tag}.test`);
+  await asUser(db, owner, (tx) => tx.query('SELECT public.claim_my_invites()'));
+  const unit = (await db.query(`SELECT id FROM units WHERE society_id = $1 AND unit_number = '101'`, [soc])).rows[0].id;
+  return { soc, sec, owner, unit };
+}
+
+/** One bill for the flat, due on `due`. */
+const bill = (s, due, start = addDays(due, -20)) =>
+  q(s.sec, 'SELECT public.generate_bills($1,$2::date,$3::date,$4::date)', [s.soc, start, addDays(due, -1), due]);
+const pay = (s, amount, date) => submitPayment(db, s.owner, { unitId: s.unit, amount, date });
+const waiver = (s, id) => val(s.sec, 'SELECT public.payment_late_fee_waiver($1)', [id]);
+
+before(async () => {
+  db = await createDb();
+  today = (await db.query(`SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS d`)).rows[0].d;
+  D = addDays(today, -10);
+});
+
+test('a pending payment dated on or before the due date stops the late fee', async () => {
+  const s = await society();
+  await bill(s, D);
+  await pay(s, 2685, D);
+  await lateFees(s.soc, addDays(D, 1));
+  const [b] = await bills(s.unit);
+  assert.deepEqual([b.status, money(b.interest_or_late_fee), money(b.balance_due), b.late_fee_applied_at], ['overdue', 0, 2685, null]);
+});
+
+test('a payment dated after the due date does not', async () => {
+  const s = await society();
+  await bill(s, D);
+  await pay(s, 2685, addDays(D, 1));
+  await lateFees(s.soc, addDays(D, 1));
+  const [b] = await bills(s.unit);
+  assert.deepEqual([b.status, money(b.interest_or_late_fee), money(b.balance_due)], ['overdue', 268.5, 2953.5]);
+  assert.notEqual(b.late_fee_applied_at, null);
+});
+
+test('part of the bill covered: the percentage fee is on the rest', async () => {
+  const s = await society();
+  await bill(s, D);
+  await pay(s, 1000, addDays(D, -1));
+  await lateFees(s.soc, addDays(D, 1));
+  const [b] = await bills(s.unit);
+  assert.equal(money(b.interest_or_late_fee), 168.5);
+  assert.equal(await ledger(s.soc, '4100'), -168.5);
+});
+
+test('a flat fee is charged in full when anything is uncovered', async () => {
+  const s = await society({ feeType: 'flat', fee: 100 });
+  await bill(s, D);
+  await pay(s, 1000, D);
+  await lateFees(s.soc, addDays(D, 1));
+  const [b] = await bills(s.unit);
+  assert.equal(money(b.interest_or_late_fee), 100);
+});
+
+test('one payment is not counted twice across two bills', async () => {
+  const s = await society();
+  await bill(s, D);
+  await bill(s, addDays(D, 5), addDays(D, -15));
+  await pay(s, 2685, addDays(D, -1)); // on time for both bills, but it pays only one of them
+  await lateFees(s.soc, addDays(D, 1));
+  let [b1, b2] = await bills(s.unit);
+  assert.deepEqual([b1.status, money(b1.interest_or_late_fee)], ['overdue', 0]);
+  assert.deepEqual([b2.status, money(b2.interest_or_late_fee)], ['issued', 0], 'the second bill is not due yet');
+  await lateFees(s.soc, addDays(D, 6));
+  [b1, b2] = await bills(s.unit);
+  assert.deepEqual([money(b1.interest_or_late_fee), b1.late_fee_applied_at], [0, null], 'the first bill stays covered');
+  assert.deepEqual([b2.status, money(b2.interest_or_late_fee)], ['overdue', 268.5]);
+});
+
+test('a late payment fills its bill, so an on-time one reaches the next bill', async () => {
+  // As verify_payment allocates them: the first payment (late for bill 1) pays bill 1, the second pays bill 2,
+  // which is on time for bill 2. Bill 2 is covered; bill 1 is not.
+  const s = await society();
+  await bill(s, D);
+  await bill(s, addDays(D, 5), addDays(D, -15));
+  await pay(s, 2685, addDays(D, 1));
+  await pay(s, 2685, addDays(D, 2));
+  await lateFees(s.soc, addDays(D, 6));
+  const [b1, b2] = await bills(s.unit);
+  assert.equal(money(b1.interest_or_late_fee), 268.5);
+  assert.deepEqual([b2.status, money(b2.interest_or_late_fee), b2.late_fee_applied_at], ['overdue', 0, null]);
+});
+
+test('a rejected on-time payment lets the next night charge the fee', async () => {
+  const s = await society();
+  await bill(s, D);
+  const id = await pay(s, 2685, D);
+  await lateFees(s.soc, addDays(D, 1));
+  assert.equal(money((await bills(s.unit))[0].interest_or_late_fee), 0);
+  await q(s.sec, 'SELECT public.verify_payment($1, false, $2)', [id, 'Not in the bank statement']);
+  await lateFees(s.soc, addDays(D, 2));
+  const [b] = await bills(s.unit);
+  assert.deepEqual([money(b.interest_or_late_fee), money(b.balance_due)], [268.5, 2953.5]);
+  assert.notEqual(b.late_fee_applied_at, null);
+});
+
+test('verifying a late-reported on-time payment offers and applies the waiver', async () => {
+  const s = await society();
+  await bill(s, D);
+  await lateFees(s.soc, addDays(D, 1)); // charged: nobody had reported a payment yet
+  let [b] = await bills(s.unit);
+  assert.equal(money(b.interest_or_late_fee), 268.5);
+
+  const id = await pay(s, 2685, addDays(D, -1));
+  const offer = await waiver(s, id);
+  assert.deepEqual(offer.map((w) => [w.bill_id, w.bill_number, money(w.amount)]), [[b.id, b.bill_number, 268.5]]);
+  await assert.rejects(q(s.owner, 'SELECT public.payment_late_fee_waiver($1)', [id]), /committee or the Accountant/);
+
+  const r = await val(s.sec, 'SELECT public.verify_payment($1, true)', [id]);
+  assert.deepEqual([r.status, money(r.late_fee_waived), money(r.allocated), money(r.unallocated)], ['verified', 268.5, 2685, 0]);
+  [b] = await bills(s.unit);
+  assert.deepEqual([b.status, money(b.interest_or_late_fee), money(b.total_amount), money(b.balance_due), money(b.amount_paid)],
+    ['paid', 0, 2685, 0, 2685]);
+  assert.equal(money((await payment(id)).late_fee_waived), 268.5);
+
+  // Books: the fee and its waiver cancel out; the flat owes nothing
+  assert.equal(await ledger(s.soc, '4100'), 0);
+  assert.equal(await ledger(s.soc, '1200'), 0);
+  const lines = (await db.query(
+    `SELECT a.code, l.amount, l.party_key FROM journal_entries j JOIN ledger_entries l ON l.journal_entry_id = j.id
+     JOIN accounts a ON a.id = l.account_id
+     WHERE j.society_id = $1 AND j.reference_event_type = 'bill.late_fee_waived' ORDER BY a.code`, [s.soc])).rows;
+  assert.deepEqual(lines.map((l) => [l.code, money(l.amount), l.party_key]), [['1200', -268.5, s.unit], ['4100', 268.5, null]]);
+  const party = (await db.query(
+    `SELECT coalesce(sum(amount), 0) AS s FROM public.party_entries($1) WHERE kind = 'flat' AND party_key = $2`, [s.soc, s.unit])).rows[0].s;
+  assert.equal(money(party), 0);
+  const log = (await db.query(`SELECT new_value FROM audit_logs WHERE action = 'payment.verified' AND entity_id = $1`, [id])).rows[0];
+  assert.equal(money(log.new_value.late_fee_waived), 268.5);
+  assert.equal(log.new_value.waived_on[0].bill_number, b.bill_number);
+});
+
+test('part payments on time: each waives its share of a percentage fee', async () => {
+  const s = await society();
+  await bill(s, D);
+  await lateFees(s.soc, addDays(D, 1));
+  const first = await pay(s, 1000, addDays(D, -2));
+  const second = await pay(s, 1685, addDays(D, -1));
+  assert.deepEqual((await waiver(s, first)).map((w) => money(w.amount)), [100]); // 268.50 less 10% of the 1,685 still uncovered
+  assert.equal(money((await val(s.sec, 'SELECT public.verify_payment($1, true)', [first])).late_fee_waived), 100);
+  assert.deepEqual((await waiver(s, second)).map((w) => money(w.amount)), [168.5]);
+  assert.equal(money((await val(s.sec, 'SELECT public.verify_payment($1, true)', [second])).late_fee_waived), 168.5);
+  const [b] = await bills(s.unit);
+  assert.deepEqual([b.status, money(b.interest_or_late_fee), money(b.balance_due)], ['paid', 0, 0]);
+  assert.equal(await ledger(s.soc, '4100'), 0);
+  assert.equal(await ledger(s.soc, '1200'), 0);
+  const journals = (await db.query(
+    `SELECT reference_event_id FROM journal_entries WHERE society_id = $1 AND reference_event_type = 'bill.late_fee_waived'
+     ORDER BY entry_number`, [s.soc])).rows.map((j) => j.reference_event_id);
+  assert.deepEqual(journals, [first, second], 'one waiver journal per payment');
+});
+
+test('a flat fee is not waived for a part payment', async () => {
+  const s = await society({ feeType: 'flat', fee: 100 });
+  await bill(s, D);
+  await lateFees(s.soc, addDays(D, 1));
+  const id = await pay(s, 1000, D);
+  assert.deepEqual(await waiver(s, id), []);
+  assert.equal(money((await val(s.sec, 'SELECT public.verify_payment($1, true)', [id])).late_fee_waived), 0);
+  assert.equal(money((await bills(s.unit))[0].interest_or_late_fee), 100);
+});
+
+test('the waiver can be refused', async () => {
+  const s = await society();
+  await bill(s, D);
+  await lateFees(s.soc, addDays(D, 1));
+  const id = await pay(s, 2685, addDays(D, -1));
+  const r = await val(s.sec, 'SELECT public.verify_payment($1, true, NULL, false)', [id]);
+  assert.deepEqual([r.status, money(r.late_fee_waived)], ['verified', 0]);
+  const [b] = await bills(s.unit);
+  assert.deepEqual([b.status, money(b.interest_or_late_fee), money(b.balance_due)], ['overdue', 268.5, 268.5]);
+  assert.equal(money((await payment(id)).late_fee_waived), 0);
+  assert.equal(await ledger(s.soc, '4100'), -268.5);
+  const n = (await db.query(`SELECT count(*)::int AS n FROM journal_entries WHERE society_id = $1 AND reference_event_type = 'bill.late_fee_waived'`, [s.soc])).rows[0].n;
+  assert.equal(n, 0);
+});
+
+test('a payment dated after the due date gets no waiver', async () => {
+  const s = await society();
+  await bill(s, D);
+  await lateFees(s.soc, addDays(D, 1));
+  const id = await pay(s, 2685, addDays(D, 1));
+  assert.deepEqual(await waiver(s, id), []);
+  const r = await val(s.sec, 'SELECT public.verify_payment($1, true)', [id]);
+  assert.equal(money(r.late_fee_waived), 0);
+  assert.equal(money((await bills(s.unit))[0].interest_or_late_fee), 268.5);
+});
+
+test('a payment dated inside a locked year still verifies', async () => {
+  // The latest 31 March before today: the audited year
+  const y = Number(today.slice(0, 4));
+  const lockEnd = today > `${y}-03-31` ? `${y}-03-31` : `${y - 1}-03-31`;
+  const s = await society();
+  await bill(s, lockEnd, addDays(lockEnd, -29));
+  await lateFees(s.soc, addDays(lockEnd, 1));
+  // dated on the year's last day, which is the due date (on time)
+  let id;
+  if (lockEnd >= addDays(today, -365)) {
+    id = await pay(s, 2685, lockEnd);
+  } else { // 31 March of a leap year: last year's 31 March is 366 days back, so written as the old form did
+    id = (await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr,
+                            payment_method, payment_date, status)
+                          VALUES ($1,$2,$3,'PAY-LOCKED',2685,'412345678999','upi',$4,'pending_verification') RETURNING id`,
+    [s.soc, s.unit, s.owner, lockEnd])).rows[0].id;
+  }
+  await db.query(`INSERT INTO financial_year_locks (society_id, fy_end, locked_by, note) VALUES ($1, $2, $3, 'Audited')`,
+    [s.soc, lockEnd, s.sec]);
+
+  const r = await val(s.sec, 'SELECT public.verify_payment($1, true)', [id]);
+  assert.deepEqual([r.status, money(r.late_fee_waived)], ['verified', 268.5]);
+  const j = (await db.query(
+    `SELECT entry_date::text AS d, narration FROM journal_entries WHERE reference_event_type = 'payment.verified' AND reference_event_id = $1`,
+    [id])).rows[0];
+  assert.equal(j.d, addDays(lockEnd, 1), 'posted on the first day of the open year');
+  assert.match(j.narration, /that year is locked\]$/);
+  assert.equal(await ledger(s.soc, '4100'), 0);
+  assert.equal(await ledger(s.soc, '1200'), 0);
+});
