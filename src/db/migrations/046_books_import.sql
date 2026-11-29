@@ -591,6 +591,7 @@ BEGIN
         'submitted_by_name', (SELECT full_name FROM profiles WHERE id = v_imp.submitted_by),
         'submitted_at', v_imp.submitted_at,
         'decision_note', v_imp.decision_note,
+        'decided_at', v_imp.decided_at,
         'totals', v_totals,     -- {flat_dues, flat_advances, vendor_payables, round_off} go-live will make
         -- an approved import can be undone while nothing depends on it; undo_blocker says what does
         'can_undo', coalesce(v_imp.status = 'approved' AND v_undo_blocker IS NULL, false),

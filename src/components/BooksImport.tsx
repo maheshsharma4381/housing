@@ -26,7 +26,7 @@ interface Match {
 interface BooksImportState {
   status: string; id: string | null; as_of: string | null; file_name: string | null; problem_count: number;
   problems: { sheet: string; row: number | null; message: string }[]; ledgers: ImportLedger[]; match: Match | null;
-  submitted_at: string | null; decision_note: string | null; submitted_by_name: string | null;
+  submitted_at: string | null; decided_at: string | null; decision_note: string | null; submitted_by_name: string | null;
 }
 interface Parsed { ledgers: LedgerRow[]; lines: LineRow[] }
 
@@ -52,7 +52,7 @@ const th = 'py-1.5 pr-3 font-medium text-fg-subtle';
  * Books import (CA login): the old software's books as an Excel file. Download the template, fill it,
  * upload it, fix what the screen lists, check the trial balance match and submit it to the committee.
  */
-export const BooksImport: React.FC<{ societyId: string; canManage: boolean }> = ({ societyId, canManage }) => {
+export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onChanged?: () => void }> = ({ societyId, canManage, onChanged }) => {
   const [data, setData] = useState<BooksImportState | null>(null);
   const [chart, setChart] = useState<Chart>(EMPTY_CHART);
   const [parsed, setParsed] = useState<Parsed | null>(null);
@@ -127,6 +127,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean }> = 
       setParsed({ ledgers: result.ledgers, lines: result.lines });
       setOpen(null);
       await load();
+      onChanged?.();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'The file could not be uploaded');
     } finally {
@@ -152,6 +153,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean }> = 
     else {
       toast.success(done);
       await load();
+      onChanged?.();
     }
     setBusy(false);
   };
@@ -186,7 +188,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean }> = 
       <Banner tone="error">{error}</Banner>
       {data.status === 'submitted' && <Banner tone="info">Waiting for the committee</Banner>}
       {data.status === 'draft' && data.decision_note && <Banner tone="error">Sent back: {data.decision_note}</Banner>}
-      {data.status === 'approved' && <Banner tone="success">Approved</Banner>}
+      {data.status === 'approved' && <Banner tone="success">Approved on {showDate(data.decided_at)}</Banner>}
 
       <Card>
         <CardHeader title="1. Template" description="Download the Excel file, fill in your ledgers, vouchers and trial balance, and save it." />

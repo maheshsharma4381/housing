@@ -51,6 +51,7 @@ test('approval posts the old books exactly', async () => {
   const s = await society();
   const b = await approve(s);
   assert.equal(b.status, 'approved');
+  assert.ok(b.decided_at);
 
   const { byName, byCode } = await trialBalance(s);
   assert.equal(byName['HDFC Bank'], 18000);

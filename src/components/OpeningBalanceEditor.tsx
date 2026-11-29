@@ -381,6 +381,7 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
   const [statuses, setStatuses] = useState<{ imp: string; ob: string } | null>(null);
   const [mode, setMode] = useState<'import' | 'summary' | null>(null);
 
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!supabase) return;
     let alive = true;
@@ -392,7 +393,7 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
       setStatuses({ imp: (i.data as { status?: string } | null)?.status ?? 'none', ob: (o.data as { status?: string } | null)?.status ?? 'none' });
     });
     return () => { alive = false; };
-  }, [societyId]);
+  }, [societyId, tick]);
 
   if (!statuses) return <div className="flex items-center gap-2 text-xs text-fg-muted"><Loader2 className="w-4 h-4 animate-spin" /> Loading opening balance…</div>;
 
@@ -410,7 +411,7 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
           ))}
         </div>
       )}
-      {current === 'import' ? <BooksImport societyId={societyId} canManage={canManage} /> : <SummaryEditor societyId={societyId} canManage={canManage} />}
+      {current === 'import' ? <BooksImport societyId={societyId} canManage={canManage} onChanged={() => setTick(t => t + 1)} /> : <SummaryEditor societyId={societyId} canManage={canManage} />}
     </div>
   );
 };
