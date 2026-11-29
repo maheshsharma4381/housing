@@ -76,6 +76,7 @@ import {
   FileSignature,
   Plus,
 } from 'lucide-react';
+import { Link } from '../../router/RouterContext';
 import { SignOutMenu, LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { nextSetupStep, type SetupStatus } from '../../lib/setup';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
@@ -153,6 +154,8 @@ export const SocietyDashboardPage: React.FC = () => {
   const readOnly = committeeMembership?.role === 'committee_member';
   // Phase 2D: the Accountant keeps the books, so the accounting screens appear only for them
   const isAccountant = Boolean(committeeMembership?.is_accountant);
+  // A committee member who also lives in a flat can jump to their own flat's page
+  const hasFlat = societyMemberships.some(m => activeSociety && m.society_id === activeSociety.id && m.is_active && m.unit_id);
   const NAV_ITEMS = societyNav({ isAccountant }).map(item => ({ ...item, icon: ICONS[item.id] }));
 
   const [activeTab, setActiveTab] = useState<Tab>('home');
@@ -348,6 +351,11 @@ export const SocietyDashboardPage: React.FC = () => {
         </nav>
 
         <div className="pt-4 border-t border-border space-y-2 px-1">
+          {hasFlat && (
+            <Link href="/resident" className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-fg-muted hover:bg-surface-muted hover:text-fg">
+              <Home className="w-5 h-5 shrink-0" aria-hidden="true" /> My flat
+            </Link>
+          )}
           <div className="flex items-center gap-2.5 px-2">
             <span className="w-8 h-8 shrink-0 rounded-full bg-surface-muted text-fg-muted text-xs font-semibold flex items-center justify-center uppercase">
               {initials(profile?.full_name)}
@@ -505,7 +513,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* PAYMENTS */}
         {activeTab === 'payments' && activeSociety && (
-          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={units} onChanged={loadSocietyData} />
+          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={units} onChanged={loadSocietyData} canVerify={!readOnly || isAccountant} />
         )}
 
         {/* TAB 4: EXPENSES */}
@@ -587,7 +595,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {activeTab === 'bank' && activeSociety && (
           <FeatureGate plan={plan} feature="bank_match" label="Bank statement match" planName={featurePlan('bank_match')} onUpgrade={() => goTo('plan')}>
-            <BankReconciliation societyId={activeSociety.id} canManage={isAccountant || !readOnly} canVerify={!readOnly} />
+            <BankReconciliation societyId={activeSociety.id} canManage={isAccountant || !readOnly} canVerify={!readOnly || isAccountant} />
           </FeatureGate>
         )}
 

@@ -437,7 +437,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className={l.match_kind === 'ignored' ? 'text-fg-muted' : 'text-success'}>
                           {l.match_kind === 'ignored' ? <EyeOff className="w-3.5 h-3.5 inline mr-1" /> : <CheckCircle2 className="w-3.5 h-3.5 inline mr-1" />}
-                          {label}{l.match_method && l.match_method !== 'manual' && l.match_kind !== 'ignored' && ` · ${l.match_method === 'recorded' ? 'recorded from statement' : `auto (${l.match_method === 'utr' ? 'UTR' : 'reference'})`}`}
+                          {label}{l.match_method && l.match_method !== 'manual' && l.match_kind !== 'ignored' && ` · ${l.match_method === 'recorded' ? 'recorded from statement' : `auto (${l.match_method === 'utr' ? 'UTR' : l.match_method === 'cheque' ? 'cheque no.' : 'reference'})`}`}
                         </span>
                         {canManage && l.match_method !== 'recorded' && (
                           <button onClick={async () => { if (await rpc(l.id, 'unlink_bank_line', { p_line_id: l.id })) done('Line reopened.'); }} disabled={busy !== null}

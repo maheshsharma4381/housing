@@ -20,16 +20,17 @@ import { BillTypes } from '../../components/BillTypes';
 import { PartyLedgers } from '../../components/PartyLedgers';
 import { OpeningBalanceEditor } from '../../components/OpeningBalanceEditor';
 import { BankReconciliation } from '../../components/BankReconciliation';
+import { PaymentsTab } from '../society/tabs/PaymentsTab';
 import { YearLockPanel } from '../../components/YearLockPanel';
-import { Expense } from '../../types/database';
-import { Briefcase, FileSpreadsheet, Landmark, Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3 } from 'lucide-react';
+import { Expense, Unit } from '../../types/database';
+import { Briefcase, FileSpreadsheet, Landmark, Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3, Wallet } from 'lucide-react';
 import { LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { Logo } from '../../components/ui/Logo';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../components/ui/cn';
 
-type Tab = 'gst' | 'financials' | 'ledgers' | 'billtypes' | 'opening' | 'expenses' | 'assets' | 'bank' | 'adjustments' | 'documents' | 'remarks' | 'my_societies';
+type Tab = 'payments' | 'gst' | 'financials' | 'ledgers' | 'billtypes' | 'opening' | 'expenses' | 'assets' | 'bank' | 'adjustments' | 'documents' | 'remarks' | 'my_societies';
 
 export const ProfessionalDashboardPage: React.FC = () => {
   const { user, profile, professionalGrants, activeSociety, logout } = useAuth();
@@ -39,6 +40,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
   const [bankMatch, setBankMatch] = useState(false);
   const bankPermission = permissions.includes('manage_accounts') || permissions.includes('view_bank_reconciliation');
   const allowed: Record<Tab, boolean> = {
+    payments: permissions.includes('manage_accounts'),
     gst: permissions.includes('audit_gst'),
     financials: permissions.includes('view_reports') || permissions.includes('view_ledger'),
     ledgers: permissions.includes('manage_accounts') || permissions.includes('view_reports') || permissions.includes('view_ledger'),
@@ -55,9 +57,18 @@ export const ProfessionalDashboardPage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<Tab>('my_societies');
 
+  // PaymentsTab needs the society's flats for names and the Record payment list
+  const [proUnits, setProUnits] = useState<Unit[]>([]);
+  useEffect(() => {
+    if (!supabase || !activeSociety || !permissions.includes('manage_accounts')) { setProUnits([]); return; }
+    supabase.from('units').select('*').eq('society_id', activeSociety.id).order('unit_number')
+      .then(({ data }) => setProUnits((data ?? []) as Unit[]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSociety?.id, currentGrant?.id]);
+
   // Land on the first module this grant allows when switching society
   useEffect(() => {
-    const first = (['financials', 'ledgers', 'billtypes', 'opening', 'gst', 'expenses', 'assets', 'bank', 'adjustments', 'documents', 'remarks'] as Tab[]).find(t => allowed[t]);
+    const first = (['payments', 'financials', 'ledgers', 'billtypes', 'opening', 'gst', 'expenses', 'assets', 'bank', 'adjustments', 'documents', 'remarks'] as Tab[]).find(t => allowed[t]);
     setActiveTab(first ?? 'my_societies');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSociety?.id]);
@@ -83,6 +94,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
   }, [activeTab, activeSociety, currentGrant, user]);
 
   const tabs: { id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'payments', label: 'Payments received', icon: Wallet },
     { id: 'financials', label: 'Financial Reports', icon: BarChart3 },
     { id: 'ledgers', label: 'Groups & Ledgers', icon: ListTree },
     { id: 'billtypes', label: 'Bill Types', icon: Tags },
@@ -155,6 +167,9 @@ export const ProfessionalDashboardPage: React.FC = () => {
           </p>
         </div>
 
+        {activeTab === 'payments' && activeSociety && allowed.payments && (
+          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={proUnits} onChanged={() => undefined} canVerify={permissions.includes('manage_accounts')} />
+        )}
         {activeTab === 'financials' && activeSociety && allowed.financials && (
           <FinancialReports societyId={activeSociety.id} societyName={activeSociety.name} />
         )}
@@ -176,7 +191,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
         {activeTab === 'expenses' && activeSociety && allowed.expenses && <ExpensesReadOnly societyId={activeSociety.id} />}
         {activeTab === 'assets' && activeSociety && allowed.assets && <AssetRegister societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} />}
         {activeTab === 'bank' && activeSociety && allowed.bank && (
-          <BankReconciliation societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} canVerify={false} />
+          <BankReconciliation societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} canVerify={permissions.includes('manage_accounts')} />
         )}
         {activeTab === 'adjustments' && activeSociety && allowed.adjustments && (
           <div className="space-y-8">

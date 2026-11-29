@@ -20,10 +20,12 @@ export interface PaymentDetailsFormProps {
   amountNote?: string | null;
   /** the latest date a payment may carry (India's today) */
   today: string;
+  /** committee entry: the person recording the cash is the receiver, so "Handed to" is not asked */
+  hideHandedTo?: boolean;
 }
 
 /** The method choice, amount, date and the fields of that method; shared by the member and committee dialogs. */
-export const PaymentDetailsForm: React.FC<PaymentDetailsFormProps> = ({ value, onChange, methods, committee, showUpiButton, amountNote, today }) => {
+export const PaymentDetailsForm: React.FC<PaymentDetailsFormProps> = ({ value, onChange, methods, committee, showUpiButton, amountNote, today, hideHandedTo }) => {
   const set = (patch: Partial<PaymentForm>) => onChange({ ...value, ...patch });
   const [someoneElse, setSomeoneElse] = useState(false);
   const handedTo = someoneElse ? SOMEONE_ELSE : value.receivedByUserId;
@@ -108,7 +110,7 @@ export const PaymentDetailsForm: React.FC<PaymentDetailsFormProps> = ({ value, o
         </>
       )}
 
-      {value.method === 'cash' && (
+      {value.method === 'cash' && !hideHandedTo && (
         <>
           <Field label="Handed to">
             <select
