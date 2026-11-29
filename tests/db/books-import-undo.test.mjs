@@ -570,3 +570,12 @@ test("a bill of the app in the import's one-day cycle is not the import's", asyn
   assert.deepEqual([b.status, Number(b.balance_due)], ['partially_paid', 300]);
   assert.deepEqual((await openingBills(s)).map((r) => r[3]), ['cancelled', 'cancelled']);
 });
+
+test('books_import() says when an import was undone, so the summary path stays shut', async () => {
+  const s = await society();
+  await approve(s);
+  assert.equal((await show(s)).has_undone, false);
+  await undo(s);
+  const after = await show(s);
+  assert.deepEqual([after.status, after.has_undone], ['none', true]);
+});

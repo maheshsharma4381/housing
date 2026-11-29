@@ -448,6 +448,61 @@ test('approval locks the society before it checks the import again', async () =>
   assert.equal((await show(s)).status, 'approved');
 });
 
+test('the preparer cannot approve either, though someone else submitted (R21)', async () => {
+  const t = await society();
+  await q(t.secretary, 'SELECT public.set_accountant($1,$2,true)', [t.societyId, t.treasurer]);
+  await uploadImport(db, t.treasurer, t.societyId);
+  await q(t.ca, 'SELECT public.submit_books_import($1)', [t.societyId]);
+  const mine = { message: 'You submitted this; another committee member must approve it' };
+  await assert.rejects(decide(t, t.treasurer, true), mine);
+  await assert.rejects(decide(t, t.treasurer, false, 'Not this way'), mine);
+  assert.equal((await decide(t, t.secretary, true))[0].decide_books_import.status, 'approved');
+});
+
+test("a one-day bill on the day after the cut-off is a problem until it is cancelled", async () => {
+  // charge_flat (042) bills on a one-day cycle of its day: one on 1 October would take the opening dues cycle's period
+  const s = await society();
+  const bill = await db.transaction(async (tx) => {
+    const cycle = (await tx.query(`INSERT INTO billing_cycles (society_id, cycle_name, period_start, period_end, due_date, status)
+      VALUES ($1,'Flat charges 01 Oct 2026','2026-10-01','2026-10-01','2026-10-08','published') RETURNING id`, [s.societyId])).rows[0].id;
+    const id = (await tx.query(`INSERT INTO bills (society_id, cycle_id, unit_id, user_id, bill_number, bill_date, due_date,
+        subtotal_amount, total_amount, amount_paid, balance_due, status)
+      VALUES ($1,$2,$3,$4,'C2610-0001','2026-10-01','2026-10-08',500,500,0,500,'issued') RETURNING id`,
+    [s.societyId, cycle, s.u103, s.r101])).rows[0].id;
+    await tx.query(`INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
+      VALUES ($1,'Move-in charge',1,500,500,500)`, [id]);
+    return id;
+  });
+  await uploadImport(db, s.ca, s.societyId);
+  assert.deepEqual((await show(s)).problems, [{ sheet: 'File', row: null,
+    message: 'A one-day bill already exists on 01-Oct-2026 (the day after the cut-off): choose another cut-off date or cancel that bill' }]);
+
+  await q(s.secretary, `SELECT public.cancel_bill($1,'Billed by mistake')`, [bill]);
+  assert.deepEqual((await show(s)).problems, []);
+  await q(s.ca, 'SELECT public.submit_books_import($1)', [s.societyId]);
+  assert.equal((await decide(s, s.secretary, true))[0].decide_books_import.status, 'approved');
+  // the opening dues bills went into that day's cycle, now the import's
+  const cycles = (await db.query(`SELECT c.book_import_id, array_agg(b.bill_number ORDER BY b.bill_number) AS bills
+    FROM billing_cycles c JOIN bills b ON b.cycle_id = c.id WHERE c.society_id = $1 GROUP BY c.id`, [s.societyId])).rows;
+  assert.deepEqual(cycles, [{ book_import_id: await importId(s), bills: ['C2610-0001', 'OB-0001', 'OB-0002'] }]);
+});
+
+test("the imported mark on an expense is the import's alone", async () => {
+  // the committee writes expenses directly (011): it may not take a payable out of the import, or put one in
+  const s = await society();
+  await approve(s);
+  const id = await importId(s);
+  const payable = (await db.query('SELECT id FROM expenses WHERE vendor_id = $1 AND is_opening_balance', [s.vendor])).rows[0].id;
+  const mark = { message: 'The imported mark is set only by the books import' };
+  await assert.rejects(q(s.secretary, 'UPDATE expenses SET book_import_id = NULL WHERE id = $1', [payable]), mark);
+  await assert.rejects(q(s.secretary, `INSERT INTO expenses (society_id, expense_number, category, title, subtotal, net_payable, book_import_id)
+    VALUES ($1,'EXP-9001','other','Not imported',100,100,$2)`, [s.societyId, id]), mark);
+  const other = (await q(s.secretary, `INSERT INTO expenses (society_id, expense_number, category, title, subtotal, net_payable)
+    VALUES ($1,'EXP-9002','other','Garden',100,100) RETURNING id`, [s.societyId]))[0].id;
+  await assert.rejects(q(s.secretary, 'UPDATE expenses SET book_import_id = $2 WHERE id = $1', [other, id]), mark);
+  assert.equal((await db.query('SELECT book_import_id FROM expenses WHERE id = $1', [payable])).rows[0].book_import_id, id);
+});
+
 test("the cut-off is a soft lock once the import is approved (R20)", async () => {
   const s = await society();
   await approve(s);

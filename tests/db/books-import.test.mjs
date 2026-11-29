@@ -225,6 +225,23 @@ test('the other ledger and file problems', async () => {
   assert.deepEqual([row(b, 'Generator').action, row(b, 'Generator').code], ['problem', '1510']);
 });
 
+test('names in other scripts keep their letters; a name with none is a problem', async () => {
+  // Devanagari names are not all one name (import_norm keeps Unicode letters and digits)
+  const E = await makeImportSociety(db, 'uni');
+  const d = copyOf();
+  const add = (name) => d.ledgers.push({ row: d.ledgers.length + 2, name, head: 'fund', flat: null, asset_type: null, put_to_use: null,
+    acc_dep: 0, opening: 0 });
+  add('इमारत निधि');
+  add('दुरुस्ती निधि');
+  add('-- --');
+  await upload(E, d);
+  const b = await show(E);
+  assert.deepEqual(b.problems, [{ sheet: 'Ledgers', row: d.ledgers.at(-1).row, message: 'Enter a ledger name with letters or digits' }]);
+  assert.deepEqual(['इमारत निधि', 'दुरुस्ती निधि'].map((n) => row(b, n).action), ['create', 'create']);
+  assert.deepEqual((await db.query(`SELECT public.import_norm('Flat A-101') AS a, public.import_norm('ÉCOLE Fund') AS b`)).rows[0],
+    { a: 'flata101', b: 'écolefund' });
+});
+
 test('uploads are limited', async () => {
   const id = await upload(A, SAMPLE);
   const many = Array.from({ length: 5001 }, (_, i) => ({ row: i + 2, date: '2026-05-01', voucher_type: 'Journal', voucher_no: `X-${i}`,

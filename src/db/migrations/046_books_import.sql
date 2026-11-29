@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS book_imports (
 -- One import at a time; an undone one makes way for the next
 CREATE UNIQUE INDEX IF NOT EXISTS uq_book_import_society ON book_imports (society_id) WHERE status <> 'undone';
 
+-- What an approved import made in the app's own registers: the opening dues cycle, held advances, opening payables,
+-- assets (here, before the checks below read the cycle's)
+ALTER TABLE billing_cycles ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+ALTER TABLE opening_advances ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+ALTER TABLE fixed_assets ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
+
 CREATE TABLE IF NOT EXISTS book_import_ledgers (
     import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
     row_no INT NOT NULL,
@@ -111,10 +118,11 @@ REVOKE INSERT, UPDATE, DELETE ON book_imports, book_import_ledgers, book_import_
 -- ============================================================================
 -- 2. HELPERS
 -- ============================================================================
--- Names match ignoring case, spaces and punctuation
+-- Names match ignoring case, spaces and punctuation: letters and digits of any script are kept (a Devanagari
+-- name is not stripped to nothing)
 CREATE OR REPLACE FUNCTION public.import_norm(p TEXT)
 RETURNS TEXT AS $$
-    SELECT lower(regexp_replace(coalesce(p, ''), '[^a-zA-Z0-9]', '', 'g'))
+    SELECT lower(regexp_replace(coalesce(p, ''), '[^[:alnum:]]', '', 'g'))
 $$ LANGUAGE sql IMMUTABLE;
 
 -- What Sahvaas calls a flat, without "Flat ": '101', or 'A-101' when another wing has a 101
@@ -239,6 +247,8 @@ RETURNS TABLE (row_no INT, name TEXT, head TEXT, target TEXT, code TEXT, unit_id
             CASE
                 -- chart_name's rule: the approval makes ledgers, vendors and assets by these names
                 WHEN length(x.name) NOT BETWEEN 2 AND 128 THEN 'A name must be 2 to 128 characters'
+                -- names are matched by their letters and digits: one with none matches nothing (and every other such name)
+                WHEN x.norm = '' THEN 'Enter a ledger name with letters or digits'
                 WHEN x.dup THEN format('Two ledgers are named "%s"', x.name)
                 WHEN x.head = 'member' AND x.unit IS NULL THEN format('Flat "%s" is not in Sahvaas', coalesce(x.flat_label, x.name))
                 WHEN x.head = 'vendor' AND x.ven_n > 1 THEN format('Two vendors in Sahvaas are named "%s"', x.name)
@@ -310,11 +320,23 @@ RETURNS TABLE (sheet TEXT, row_no INT, message TEXT, ord BIGINT) AS $$
         FROM imp
         WHERE books_locked_until(imp.society_id) >= imp.fy_start - 1
         UNION ALL
-        SELECT 0, NULL, 4, 'The opening balances do not balance: debits and credits differ by ' || money_text(sum(l.opening))
+        -- the opening dues go on a one-day cycle on go-live, and a society has one cycle per period: a one-day charge
+        -- (042 charge_flat) billed on that day holds it (an undone import's cycle, or one whose bills are all
+        -- cancelled, is taken over: import_dues_cycle)
+        SELECT 0, NULL, 4, format('A one-day bill already exists on %s (the day after the cut-off): choose another cut-off date or cancel that bill',
+                                  to_char(imp.as_of + 1, 'DD-Mon-YYYY'))
+        FROM imp
+        WHERE EXISTS (SELECT 1 FROM billing_cycles c
+                      JOIN bills bl ON bl.society_id = c.society_id AND bl.cycle_id = c.id AND bl.status <> 'cancelled'
+                      WHERE c.society_id = imp.society_id AND c.period_start = imp.as_of + 1 AND c.period_end = imp.as_of + 1
+                        AND c.book_import_id IS DISTINCT FROM imp.id
+                        AND NOT EXISTS (SELECT 1 FROM book_imports u WHERE u.id = c.book_import_id AND u.status = 'undone'))
+        UNION ALL
+        SELECT 0, NULL, 5, 'The opening balances do not balance: debits and credits differ by ' || money_text(sum(l.opening))
         FROM led l
         HAVING sum(l.opening) <> 0
         UNION ALL
-        SELECT 0, NULL, 5, format('Accumulated depreciation openings (%s) do not equal the Accumulated depreciation column (%s)',
+        SELECT 0, NULL, 6, format('Accumulated depreciation openings (%s) do not equal the Accumulated depreciation column (%s)',
                                   money_text(-sum(l.opening) FILTER (WHERE l.head = 'acc_dep')),
                                   money_text(sum(l.acc_dep) FILTER (WHERE l.head = 'fixed_asset')))
         FROM led l
@@ -596,6 +618,8 @@ BEGIN
         -- an approved import can be undone while nothing depends on it; undo_blocker says what does
         'can_undo', coalesce(v_imp.status = 'approved' AND v_undo_blocker IS NULL, false),
         'undo_blocker', v_undo_blocker,
+        -- an import of this society was undone: the summary opening (026) is refused then (R16), so it is not offered
+        'has_undone', EXISTS (SELECT 1 FROM book_imports u WHERE u.society_id = p_society_id AND u.status = 'undone'),
         -- the corrections waiting for the committee, oldest first, each with the voucher's lines now and as corrected
         'corrections', coalesce((
             SELECT jsonb_agg(jsonb_build_object(
@@ -857,13 +881,29 @@ CREATE POLICY book_import_vouchers_select ON book_import_vouchers
                               AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
 REVOKE INSERT, UPDATE, DELETE ON book_import_vouchers FROM PUBLIC, anon, authenticated;
 
--- What the import made in the app's own registers: the opening dues cycle, held advances, opening payables, assets
-ALTER TABLE billing_cycles ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
-ALTER TABLE opening_advances ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
-ALTER TABLE expenses ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
-ALTER TABLE fixed_assets ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES book_imports(id);
 -- Whether the approval filled last year's balance sheet column (an undo then removes it)
 ALTER TABLE book_imports ADD COLUMN IF NOT EXISTS prior_year_filled BOOLEAN NOT NULL DEFAULT false;
+
+-- The committee writes expenses directly (011's policies): the imported mark is the import's alone, set by
+-- import_set_vendor_payable under the sahvaas.books_import setting (as 026 guards is_opening_balance). Without it a
+-- payable could be taken out of the undo's reach, or a bill put into it.
+CREATE OR REPLACE FUNCTION public.trg_expense_import_mark()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF coalesce(current_setting('sahvaas.books_import', true), '') = 'on' THEN
+        RETURN NEW;
+    END IF;
+    IF (TG_OP = 'INSERT' AND NEW.book_import_id IS NOT NULL)
+       OR (TG_OP = 'UPDATE' AND NEW.book_import_id IS DISTINCT FROM OLD.book_import_id) THEN
+        RAISE EXCEPTION 'The imported mark is set only by the books import';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+DROP TRIGGER IF EXISTS trg_expense_import_mark ON expenses;
+CREATE TRIGGER trg_expense_import_mark
+    BEFORE INSERT OR UPDATE OF book_import_id ON expenses
+    FOR EACH ROW EXECUTE FUNCTION public.trg_expense_import_mark();
 
 -- Each use the import itself made of an advance it held (import_sync_flat, at go-live or for a correction): the bill
 -- and the amount. The undo checks tell the import's own doing from the app's by it (Ruling R19): a use on the
@@ -954,8 +994,9 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- The import's opening dues cycle, a one-day cycle on go-live (D + 1), found by its period (uq_society_billing_cycle):
--- its own; else an undone import's for the same day, taken over (its bills are cancelled; a society has one cycle
--- per period); else a new one
+-- its own; else the day's cycle taken over, as a society has one cycle per period: an undone import's (its bills
+-- are cancelled) or a one-day charge's (042 charge_flat) whose bills are all cancelled (one with a live bill is a
+-- File problem); else a new one. A bill of the app in it is never one of the import's (import_opening_bills).
 CREATE OR REPLACE FUNCTION public.import_dues_cycle(p_import_id UUID)
 RETURNS UUID AS $$
 DECLARE
@@ -970,7 +1011,8 @@ BEGIN
     IF v_cycle IS NULL THEN
         UPDATE billing_cycles SET book_import_id = p_import_id
         WHERE society_id = v_imp.society_id AND period_start = v_live AND period_end = v_live
-          AND book_import_id IN (SELECT b.id FROM book_imports b WHERE b.society_id = v_imp.society_id AND b.status = 'undone')
+          AND (book_import_id IS NULL
+               OR book_import_id IN (SELECT b.id FROM book_imports b WHERE b.society_id = v_imp.society_id AND b.status = 'undone'))
         RETURNING id INTO v_cycle;
     END IF;
     IF v_cycle IS NULL THEN
@@ -1112,6 +1154,7 @@ BEGIN
     IF v_amount > 0 THEN
         PERFORM set_config('sahvaas.expense_workflow', 'on', true);
         PERFORM set_config('sahvaas.opening_payable', 'on', true);
+        PERFORM set_config('sahvaas.books_import', 'on', true);
         INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, gst_amount, tds_amount,
                               invoice_number, invoice_date, expense_type, status, approved_by, approved_at, is_opening_balance,
                               book_import_id)
@@ -1119,6 +1162,7 @@ BEGIN
                 'Opening balance (payable as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY') || ')',
                 v_amount, 0, 0, 'OB-' || lpad(next_society_number(v_imp.society_id, 'expenses', 'invoice_number', 'OB-')::text, 4, '0'),
                 v_imp.as_of + 1, 'revenue', 'approved', auth.uid(), timezone('utc'::text, now()), true, p_import_id);
+        PERFORM set_config('sahvaas.books_import', 'off', true);
         PERFORM set_config('sahvaas.opening_payable', 'off', true);
         PERFORM set_config('sahvaas.expense_workflow', 'off', true);
     END IF;
@@ -1157,7 +1201,8 @@ BEGIN
     IF v_imp.status IS DISTINCT FROM 'submitted' THEN
         RAISE EXCEPTION 'There is no import waiting for approval';
     END IF;
-    IF v_imp.submitted_by = auth.uid() THEN
+    -- whoever uploaded the file is a preparer too, even when someone else submitted it (Ruling R21)
+    IF v_imp.submitted_by = auth.uid() OR v_imp.prepared_by = auth.uid() THEN
         RAISE EXCEPTION 'You submitted this; another committee member must approve it';
     END IF;
 
@@ -2228,6 +2273,7 @@ REVOKE ALL ON FUNCTION public.import_sync_flat(UUID, UUID, NUMERIC, UUID, INT) F
 REVOKE ALL ON FUNCTION public.import_opening_bills(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_set_vendor_payable(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.trg_journal_respect_lock() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.trg_expense_import_mark() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.opening_balance_problem(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_voucher_label(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_journal_lines(UUID) FROM PUBLIC, anon, authenticated;
