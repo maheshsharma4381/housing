@@ -22196,6 +22196,7 @@ DECLARE
     v_payables INT;
     v_assets INT;
     v_prior_rows INT := 0;
+    v_cycle UUID;
 BEGIN
     IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
         RAISE EXCEPTION 'Only the society committee can undo the import';
@@ -22213,7 +22214,11 @@ BEGIN
     -- here, none of them can change an opening dues bill, advance or payable between the checks and the undo; one
     -- that came first is seen by the checks. (The society's lock also numbers the journals, as post_journal.)
     PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;
-    PERFORM 1 FROM import_opening_bills(v_imp.id) bl JOIN bills x ON x.id = bl.id FOR UPDATE OF x;
+    -- the opening dues bills as import_opening_bills finds them, by the society's index (a join to that function's
+    -- rows could read every society's bills)
+    SELECT c.id INTO v_cycle FROM billing_cycles c
+    WHERE c.society_id = p_society_id AND c.period_start = v_imp.as_of + 1 AND c.period_end = v_imp.as_of + 1 AND c.book_import_id = v_imp.id;
+    PERFORM 1 FROM bills WHERE society_id = p_society_id AND cycle_id = v_cycle AND is_opening_balance FOR UPDATE;
     PERFORM 1 FROM opening_advances WHERE society_id = p_society_id AND book_import_id = v_imp.id FOR UPDATE;
     PERFORM 1 FROM expenses WHERE society_id = p_society_id AND book_import_id = v_imp.id AND status <> 'voided' FOR UPDATE;
     PERFORM 1 FROM fixed_assets WHERE society_id = p_society_id AND book_import_id = v_imp.id AND status <> 'voided' FOR UPDATE;
@@ -22291,7 +22296,7 @@ BEGIN
     --    on them goes with the advances, as 043's cancel_flat_charge clears it), the held advances removed (used only
     --    by the import), the opening payables and register assets voided
     UPDATE bills SET status = 'cancelled', amount_paid = 0, balance_due = 0, updated_at = timezone('utc'::text, now())
-    WHERE society_id = p_society_id AND id IN (SELECT bl.id FROM import_opening_bills(v_imp.id) bl) AND status <> 'cancelled';
+    WHERE society_id = p_society_id AND cycle_id = v_cycle AND is_opening_balance AND status <> 'cancelled';
     GET DIAGNOSTICS v_bills = ROW_COUNT;
     DELETE FROM opening_advances WHERE society_id = p_society_id AND book_import_id = v_imp.id;
     GET DIAGNOSTICS v_advances = ROW_COUNT;
