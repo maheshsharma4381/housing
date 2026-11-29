@@ -113,7 +113,7 @@ test('verify: partial payment issues receipt and allocates to the bill', async (
   const bill = (await db.query(`SELECT id FROM bills WHERE bill_number = 'B2610-0001'`)).rows[0].id;
   const payId = await submitPayment(r1, r1Unit, 2000, '111111111111', bill);
 
-  await assert.rejects(verify(r1, payId, true), /Only the society committee/);
+  await assert.rejects(verify(r1, payId, true), /Only the committee or the Accountant can verify payments/);
 
   const r = await verify(admin, payId, true);
   assert.equal(r.status, 'verified');

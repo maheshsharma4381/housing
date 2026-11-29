@@ -102,7 +102,7 @@ test('verify all matched: UTRs found in the bank are verified with a receipt', a
   const r = await val(ids.secretary, 'SELECT public.verify_matched_payments($1)', [ids.societyId]);
   assert.equal(r.verified, 1);
   assert.equal(await paymentStatus(ids.p1), 'verified');
-  await assert.rejects(q(ids.resident, 'SELECT public.verify_matched_payments($1)', [ids.societyId]), /Only the society committee/);
+  await assert.rejects(q(ids.resident, 'SELECT public.verify_matched_payments($1)', [ids.societyId]), /Only the committee or the Accountant can verify payments/);
 
   const sharma = await line('SHARMA');
   await val(ids.secretary, 'SELECT public.confirm_bank_suggestion($1)', [sharma.id]);

@@ -8,8 +8,13 @@
 --   2. payment_details_check(): the rules per method and the reference stored
 --   3. submit_payment(): a member records a pending payment for their own flat
 --   4. withdraw_payment(): a member takes back their own pending payment
---   5. RLS: no direct insert; whoever keeps the books sees the payments
---   6. Privileges
+--   5. record_payment(): the committee records cash (verified at once) or a
+--      cheque (waits to clear) for a flat
+--   6. verify_payment(): whoever keeps the books verifies; a cheque is Cleared
+--      (verified) or Bounced (rejected with the reason)
+--   7. verify_matched_payments(): whoever keeps the books
+--   8. RLS: no direct insert; whoever keeps the books sees the payments
+--   9. Privileges
 -- ============================================================================
 
 -- ============================================================================
@@ -238,7 +243,233 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
--- 5. RLS
+-- 5. RECORD: the committee (or the Accountant, or a CA with the accounts
+--    permission) records money handed over for a flat
+--      Cash    received by the person recording it; saved pending and verified
+--              in the same call (receipt, allocation, Cash in Hand)
+--      Cheque  waits to clear, as a member's cheque does
+--    UPI and net banking come from the member or the bank statement.
+--    The payment belongs to the flat's owner: the joined resident_owner, else
+--    units.current_owner_id, else nobody yet (033: the owner who joins takes it).
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.record_payment(
+    p_unit_id UUID,
+    p_method TEXT,
+    p_amount NUMERIC,
+    p_payment_date DATE,
+    p_details JSONB
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_unit units%ROWTYPE;
+    v_owner UUID;
+    v_details JSONB := coalesce(p_details, '{}'::jsonb);
+    v_ref TEXT;
+    v_number TEXT;
+    v_id UUID;
+    v_constraint TEXT;
+    v_result JSONB;
+BEGIN
+    SELECT * INTO v_unit FROM units WHERE id = p_unit_id;
+    IF NOT FOUND OR NOT can_keep_books(v_unit.society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the Accountant can record payments';
+    END IF;
+    IF p_method IS NULL OR p_method NOT IN ('cash', 'cheque') THEN
+        RAISE EXCEPTION 'The committee records cash or cheques; UPI and net banking come from the member or the bank statement';
+    END IF;
+
+    -- Cash was handed to the person recording it; payment_details_check holds
+    -- them to the same rule as a member's entry (an active committee member)
+    IF p_method = 'cash' THEN
+        v_details := (v_details - 'received_by_name') || jsonb_build_object('received_by_user_id', auth.uid());
+    END IF;
+    v_ref := payment_details_check(p_method, p_amount, p_payment_date, v_details, v_unit.society_id);
+
+    SELECT m.user_id INTO v_owner FROM society_memberships m
+    WHERE m.society_id = v_unit.society_id AND m.unit_id = p_unit_id AND m.role = 'resident_owner' AND m.is_active
+    ORDER BY m.created_at LIMIT 1;
+    v_owner := coalesce(v_owner, v_unit.current_owner_id);
+
+    LOOP
+        v_number := 'PAY-' || upper(left(md5(gen_random_uuid()::text), 8));
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM payments WHERE society_id = v_unit.society_id AND payment_number = v_number);
+    END LOOP;
+
+    BEGIN
+        INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, payment_method,
+                              transaction_reference_utr, payment_date, status,
+                              cheque_number, cheque_bank, cheque_date, received_by_user_id,
+                              entered_by, entered_as)
+        VALUES (v_unit.society_id, p_unit_id, v_owner, v_number, round(p_amount, 2), p_method,
+                v_ref, p_payment_date, 'pending_verification',
+                CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_number') END,
+                CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_bank') END,
+                CASE WHEN p_method = 'cheque' THEN (v_details ->> 'cheque_date')::date END,
+                CASE WHEN p_method = 'cash' THEN auth.uid() END,
+                auth.uid(), 'committee')
+        RETURNING id INTO v_id;
+    EXCEPTION WHEN unique_violation THEN
+        GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+        IF v_constraint = 'uq_payment_utr_active' THEN
+            RAISE EXCEPTION 'This reference has already been submitted';
+        END IF;
+        RAISE;
+    END;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_unit.society_id, auth.uid(), 'payment.recorded', 'payment', v_id::text,
+            jsonb_build_object('method', p_method, 'amount', round(p_amount, 2), 'payment_date', p_payment_date,
+                               'reference', v_ref, 'unit_id', p_unit_id));
+
+    IF p_method = 'cash' THEN
+        v_result := verify_payment(v_id, true, NULL);
+        RETURN jsonb_build_object('payment_id', v_id, 'status', v_result ->> 'status', 'receipt_number', v_result ->> 'receipt_number');
+    END IF;
+    RETURN jsonb_build_object('payment_id', v_id, 'status', 'pending_verification');
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 6. VERIFY / REJECT A PAYMENT
+--    from 006_billing.sql; + whoever keeps the books (can_keep_books: the
+--    committee, the Accountant, a CA with the accounts permission); + a cheque
+--    approved is Cleared (cleared_at / cleared_by), a cheque rejected is
+--    Bounced ("Cheque bounced: <reason>"); + p_waive_late_fee (used from the
+--    late fee waiver on). Allocation and receipt numbering are unchanged.
+--    The 3-argument function goes first, so 3-argument calls reach this one.
+-- ============================================================================
+DROP FUNCTION IF EXISTS public.verify_payment(UUID, BOOLEAN, TEXT);
+CREATE OR REPLACE FUNCTION public.verify_payment(
+    p_payment_id UUID,
+    p_approve BOOLEAN,
+    p_notes TEXT DEFAULT NULL,
+    p_waive_late_fee BOOLEAN DEFAULT true
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_payment payments%ROWTYPE;
+    v_bill RECORD;
+    v_remaining NUMERIC;
+    v_alloc NUMERIC;
+    v_allocated NUMERIC := 0;
+    v_receipt TEXT;
+    v_next INT;
+    v_reason TEXT;
+BEGIN
+    SELECT * INTO v_payment FROM payments WHERE id = p_payment_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Payment not found';
+    END IF;
+    IF NOT can_keep_books(v_payment.society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the Accountant can verify payments';
+    END IF;
+    IF v_payment.status <> 'pending_verification' THEN
+        RAISE EXCEPTION 'Payment is already %', v_payment.status;
+    END IF;
+
+    IF NOT p_approve THEN
+        IF length(trim(coalesce(p_notes, ''))) = 0 THEN
+            RAISE EXCEPTION 'A reason is required to reject a payment';
+        END IF;
+        v_reason := CASE WHEN v_payment.payment_method = 'cheque' THEN 'Cheque bounced: ' ELSE '' END || trim(p_notes);
+        UPDATE payments
+        SET status = 'rejected', verification_notes = v_reason,
+            verified_by = auth.uid(), verified_at = timezone('utc'::text, now())
+        WHERE id = p_payment_id;
+
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+        VALUES (v_payment.society_id, auth.uid(), 'payment.rejected', 'payment', p_payment_id::text,
+                jsonb_build_object('reason', v_reason, 'utr', v_payment.transaction_reference_utr));
+
+        RETURN jsonb_build_object('status', 'rejected');
+    END IF;
+
+    -- Serialize receipt numbering per society
+    PERFORM 1 FROM societies WHERE id = v_payment.society_id FOR UPDATE;
+    SELECT count(*) + 1 INTO v_next
+    FROM payments WHERE society_id = v_payment.society_id AND receipt_number IS NOT NULL;
+    v_receipt := 'RCPT-' || to_char(current_date, 'YYYY') || '-' || lpad(v_next::text, 5, '0');
+
+    v_remaining := v_payment.amount;
+    FOR v_bill IN
+        SELECT * FROM bills
+        WHERE society_id = v_payment.society_id
+          AND unit_id = v_payment.unit_id
+          AND balance_due > 0
+          AND status IN ('issued', 'partially_paid', 'overdue')
+        ORDER BY (id = v_payment.bill_id) DESC NULLS LAST, due_date, bill_date, bill_number
+        FOR UPDATE
+    LOOP
+        EXIT WHEN v_remaining <= 0;
+        v_alloc := least(v_remaining, v_bill.balance_due);
+
+        UPDATE bills
+        SET amount_paid = amount_paid + v_alloc,
+            balance_due = balance_due - v_alloc,
+            status = CASE
+                WHEN balance_due - v_alloc <= 0 THEN 'paid'
+                WHEN status = 'overdue' THEN 'overdue'
+                ELSE 'partially_paid'
+            END,
+            updated_at = timezone('utc'::text, now())
+        WHERE id = v_bill.id;
+
+        INSERT INTO payment_allocations (society_id, payment_id, bill_id, amount)
+        VALUES (v_payment.society_id, p_payment_id, v_bill.id, v_alloc);
+
+        v_remaining := v_remaining - v_alloc;
+        v_allocated := v_allocated + v_alloc;
+    END LOOP;
+
+    UPDATE payments
+    SET status = 'verified', receipt_number = v_receipt,
+        verification_notes = nullif(trim(coalesce(p_notes, '')), ''),
+        verified_by = auth.uid(), verified_at = timezone('utc'::text, now()),
+        cleared_at = CASE WHEN payment_method = 'cheque' THEN timezone('utc'::text, now()) END,
+        cleared_by = CASE WHEN payment_method = 'cheque' THEN auth.uid() END
+    WHERE id = p_payment_id;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_payment.society_id, auth.uid(), 'payment.verified', 'payment', p_payment_id::text,
+            jsonb_build_object('receipt', v_receipt, 'amount', v_payment.amount,
+                               'allocated', v_allocated, 'utr', v_payment.transaction_reference_utr));
+
+    RETURN jsonb_build_object(
+        'status', 'verified',
+        'receipt_number', v_receipt,
+        'allocated', v_allocated,
+        'unallocated', v_remaining
+    );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 7. VERIFY EVERY MATCHED PAYMENT
+--    from 017_bank_reconciliation.sql; + whoever keeps the books
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.verify_matched_payments(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    r RECORD;
+    v_ids UUID[] := '{}';
+BEGIN
+    IF NOT can_keep_books(p_society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the Accountant can verify payments';
+    END IF;
+    FOR r IN
+        SELECT p.id, b.transaction_date FROM bank_transactions b JOIN payments p ON p.id = b.reconciled_payment_id
+        WHERE b.society_id = p_society_id AND p.status = 'pending_verification'
+        ORDER BY b.transaction_date
+    LOOP
+        PERFORM verify_payment(r.id, true, 'Found in bank statement of ' || to_char(r.transaction_date, 'DD Mon YYYY'));
+        v_ids := v_ids || r.id;
+    END LOOP;
+    RETURN jsonb_build_object('verified', cardinality(v_ids), 'payment_ids', to_jsonb(v_ids));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 8. RLS
 --    Members write payments only through submit_payment / withdraw_payment.
 --    Whoever keeps the books (can_keep_books: the committee, the Accountant, a
 --    CA with the accounts permission) sees the society's payments.
@@ -258,10 +489,16 @@ CREATE POLICY payments_select ON payments
     );
 
 -- ============================================================================
--- 6. PRIVILEGES
+-- 9. PRIVILEGES
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.payment_details_check(TEXT, NUMERIC, DATE, JSONB, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.withdraw_payment(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.verify_matched_payments(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_payment(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_matched_payments(UUID) TO authenticated;

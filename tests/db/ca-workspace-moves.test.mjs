@@ -1,5 +1,5 @@
 // 027: the CA (or the society's Accountant) keeps the asset register and matches bank lines directly;
-// verifying payments stays with the committee; a year lock is proposed and another committee member approves it.
+// 047: they verify the payments too (spec 5.9); a year lock is proposed and another committee member approves it.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
@@ -50,21 +50,21 @@ test('the CA keeps the asset register and posts depreciation directly', async ()
     /Only the society committee can add assets/);
 });
 
-test('the CA matches bank lines but never verifies a payment', async () => {
+test('the CA matches bank lines and verifies the payments they show', async () => {
   const bank = await val(ids.ca, `INSERT INTO bank_accounts (society_id, bank_name, account_number, ifsc_code, branch_name, is_primary)
     VALUES ($1,'HDFC Bank','50100012345678','HDFC0000123','Baner',true) RETURNING id`, [ids.societyId]);
   await val(ids.ca, `SELECT public.import_bank_statement($1,'oct.csv','hdfc',$2)`, [bank, JSON.stringify(ROWS)]);
   const credit = (await db.query(`SELECT id FROM bank_transactions WHERE bank_account_id=$1 AND type='credit'`, [bank])).rows[0].id;
   const charges = (await db.query(`SELECT id FROM bank_transactions WHERE bank_account_id=$1 AND type='debit'`, [bank])).rows[0].id;
 
-  // The CA points the credit at flat 101: a pending payment the committee verifies in Payments
+  // The CA points the credit at flat 101: a pending payment, linked to the bank line
   const rec = await val(ids.ca, 'SELECT public.record_bank_receipt($1,$2)', [credit, ids.unit101]);
   const pay = (await db.query(`SELECT status, amount FROM payments WHERE id=$1`, [rec.payment_id])).rows[0];
   assert.deepEqual([pay.status, Number(pay.amount)], ['pending_verification', 4170]);
   assert.equal((await db.query(`SELECT reconciled_payment_id FROM bank_transactions WHERE id=$1`, [credit])).rows[0].reconciled_payment_id, rec.payment_id);
-  await assert.rejects(q(ids.ca, 'SELECT public.verify_matched_payments($1)', [ids.societyId]), /Only the society committee can verify payments/);
-  await assert.rejects(q(ids.ca, 'SELECT public.verify_payment($1,true)', [rec.payment_id]));
-  await q(ids.secretary, 'SELECT public.verify_payment($1,true)', [rec.payment_id]);
+  // 047: whoever keeps the books verifies; the bank line is the evidence
+  assert.deepEqual((await val(ids.ca, 'SELECT public.verify_matched_payments($1)', [ids.societyId])).payment_ids, [rec.payment_id]);
+  assert.equal((await db.query(`SELECT verified_by FROM payments WHERE id=$1`, [rec.payment_id])).rows[0].verified_by, ids.ca);
   assert.equal((await db.query(`SELECT status FROM payments WHERE id=$1`, [rec.payment_id])).rows[0].status, 'verified');
 
   await q(ids.ca, `SELECT public.ignore_bank_line($1,'Bank SMS charges')`, [charges]);
