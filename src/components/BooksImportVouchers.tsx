@@ -87,18 +87,16 @@ export const BooksImportVouchers: React.FC<{ societyId: string; canManage: boole
     });
   }, [societyId, canManage]);
 
-  const propose = async (voucherId: string, lines: unknown[], reason: string, done: string) => {
-    if (!supabase) return false;
+  // Returns the server's message when it refuses, null when sent; callers decide where to show it
+  const propose = async (voucherId: string, lines: unknown[], reason: string, done: string): Promise<string | null> => {
+    if (!supabase) return 'Not connected';
     setBusy(voucherId);
     const { error: err } = await supabase.rpc('propose_import_correction', { p_voucher_id: voucherId, p_lines: lines, p_reason: reason });
     setBusy(null);
-    if (err) {
-      toast.error(err.message);
-      return false;
-    }
+    if (err) return err.message;
     toast.success(done);
     await load();
-    return true;
+    return null;
   };
 
   const remove = async (v: Voucher) => {
@@ -109,7 +107,8 @@ export const BooksImportVouchers: React.FC<{ societyId: string; canManage: boole
     if (!ok) return;
     const reason = await promptDialog({ title: 'Why is it removed?', label: 'Reason', minLength: 1, multiline: true, confirmText: 'Send to the committee' });
     if (reason === null) return;
-    await propose(v.id, [], reason, 'Sent to the committee for approval.');
+    const err = await propose(v.id, [], reason, 'Sent to the committee for approval.');
+    if (err) toast.error(err);
   };
 
   const withdraw = async (v: Voucher) => {
@@ -181,8 +180,9 @@ export const BooksImportVouchers: React.FC<{ societyId: string; canManage: boole
       {editing && (
         <CorrectDialog voucher={editing} chart={chart} parties={parties} onClose={() => setEditing(null)}
           onSend={async (lines, reason) => {
-            const ok = await propose(editing.id, lines, reason, 'Sent to the committee for approval.');
-            if (ok) setEditing(null);
+            const err = await propose(editing.id, lines, reason, 'Sent to the committee for approval.');
+            if (!err) setEditing(null);
+            return err;
           }} />
       )}
     </Card>
@@ -190,12 +190,13 @@ export const BooksImportVouchers: React.FC<{ societyId: string; canManage: boole
 };
 
 const CorrectDialog: React.FC<{
-  voucher: Voucher; chart: Chart; parties: Parties; onClose: () => void; onSend: (lines: unknown[], reason: string) => Promise<void>;
+  voucher: Voucher; chart: Chart; parties: Parties; onClose: () => void; onSend: (lines: unknown[], reason: string) => Promise<string | null>;
 }> = ({ voucher, chart, parties, onClose, onSend }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const [lines, setLines] = useState<EditLine[]>(() => voucher.lines.map(toEdit));
   const [reason, setReason] = useState('');
   const [sending, setSending] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   useEffect(() => {
     const el = ref.current;
@@ -215,13 +216,15 @@ const CorrectDialog: React.FC<{
 
   const send = async () => {
     setSending(true);
-    await onSend(lines.map(toWire), reason.trim());
+    setServerError(null);
+    const err = await onSend(lines.map(toWire), reason.trim());
     setSending(false);
+    if (err) setServerError(err);
   };
 
   return (
-    <dialog ref={ref} aria-label="Correct voucher" onCancel={e => { e.preventDefault(); onClose(); }}
-      onClick={e => { if (e.target === ref.current) onClose(); }}
+    <dialog ref={ref} aria-label="Correct voucher" onCancel={e => { e.preventDefault(); if (!sending) onClose(); }}
+      onClick={e => { if (e.target === ref.current && !sending) onClose(); }}
       className="m-auto w-[calc(100%-2rem)] max-w-3xl rounded-2xl bg-surface text-fg p-0 shadow-pop backdrop:bg-fg/40">
       <div className="p-5 sm:p-6 space-y-4 text-xs">
         <div>
@@ -253,11 +256,12 @@ const CorrectDialog: React.FC<{
           <Button size="sm" variant="secondary" onClick={() => setLines(ls => [...ls, { target: 'L:', side: 'Dr', amount: '' }])}>Add line</Button>
         </div>
         {problem && <p className="text-danger" role="alert">{problem}</p>}
+        {serverError && <p className="text-danger" role="alert">{serverError}</p>}
         <Field label="Reason" hint="If a ledger here was closed, activate it first, then correct.">
           <textarea value={reason} onChange={e => setReason(e.target.value)} rows={2} placeholder="Why is this voucher being corrected?" className={`${fieldClass} h-auto py-2`} />
         </Field>
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant="secondary" disabled={sending} onClick={onClose}>Cancel</Button>
           <Button loading={sending} disabled={!ready} onClick={send}>Send to the committee</Button>
         </div>
       </div>
