@@ -180,11 +180,16 @@ test('a CA with manage_accounts verifies payments', async () => {
   assert.equal((await q(ids.ca, 'SELECT id FROM payments WHERE id = $1', [id])).length, 1);
   assert.equal((await verify(ids.ca, id, true)).status, 'verified');
   assert.equal((await payment(id)).verified_by, ids.ca);
-  // the CA records a cheque handed over; cash is recorded by the committee member who took it
+});
+
+test('a CA records a cheque but not cash: cash is recorded by the committee member who received it', async () => {
+  await assert.rejects(record(ids.ca, { unit: ids.u106, amount: 100 }),
+    (e) => e.message === 'Cash is recorded by the committee member who received it');
+  assert.equal((await db.query(`SELECT count(*)::int n FROM payments WHERE unit_id = $1`, [ids.u106])).rows[0].n, 0);
   const c = await record(ids.ca, { unit: ids.u106, method: 'cheque', amount: 2685, details: cheque('100106') });
   assert.equal(c.status, 'pending_verification');
-  assert.equal((await payment(c.payment_id)).entered_by, ids.ca);
-  await assert.rejects(record(ids.ca, { unit: ids.u106, amount: 100 }), /must be on the committee/);
+  const p = await payment(c.payment_id);
+  assert.deepEqual([p.entered_by, p.entered_as, p.received_by_user_id], [ids.ca, 'committee', null]);
 });
 
 test('the 3-argument verify_payment call still works', async () => {

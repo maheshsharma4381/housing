@@ -22670,8 +22670,14 @@ BEGIN
         RAISE EXCEPTION 'The committee records cash or cheques; UPI and net banking come from the member or the bank statement';
     END IF;
 
-    -- Cash was handed to the person recording it; payment_details_check holds
-    -- them to the same rule as a member's entry (an active committee member)
+    -- Cash was handed to the person recording it, who must be on the committee
+    -- (a CA or platform admin off the committee records cheques only)
+    IF p_method = 'cash' AND NOT (is_society_admin(v_unit.society_id) OR EXISTS (
+        SELECT 1 FROM society_memberships m
+        WHERE m.society_id = v_unit.society_id AND m.user_id = auth.uid() AND m.is_active
+          AND m.role IN ('society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member'))) THEN
+        RAISE EXCEPTION 'Cash is recorded by the committee member who received it';
+    END IF;
     IF p_method = 'cash' THEN
         v_details := (v_details - 'received_by_name') || jsonb_build_object('received_by_user_id', auth.uid());
     END IF;
