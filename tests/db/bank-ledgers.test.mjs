@@ -110,7 +110,7 @@ test('a verified payment goes to the bank the secretary picked, else the default
   assert.deepEqual(await bankCodes('payment.verified', ids.pC), ['1100']);
   await assert.rejects(setPaymentBank(ids.secretary, ids.pA, ids.b1000), /already in the books/);
   const pD = await newPayment(200, utr12(4));
-  await assert.rejects(setPaymentBank(ids.resident, pD, ids.b1000), /Only the society committee/);
+  await assert.rejects(setPaymentBank(ids.resident, pD, ids.b1000), /Only the committee or the Accountant can verify payments/);
   await assert.rejects(setPaymentBank(ids.secretary, pD, await ledgerId('1300')), /Choose a bank ledger/);
 });
 

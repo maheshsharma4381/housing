@@ -12,7 +12,7 @@
 --      cheque (waits to clear) for a flat
 --   6. verify_payment(): whoever keeps the books verifies; a cheque is Cleared
 --      (verified) or Bounced (rejected with the reason)
---   7. verify_matched_payments(): whoever keeps the books
+--   7. verify_matched_payments(), set_payment_bank(): whoever keeps the books
 --   8. RLS: no direct insert; whoever keeps the books sees the payments
 --   9. Privileges
 -- ============================================================================
@@ -474,6 +474,32 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
+-- from 022_bank_ledgers.sql; + whoever keeps the books picks the bank before verifying
+CREATE OR REPLACE FUNCTION public.set_payment_bank(p_payment_id UUID, p_bank_ledger_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_payment payments%ROWTYPE;
+BEGIN
+    SELECT * INTO v_payment FROM payments WHERE id = p_payment_id FOR UPDATE;
+    IF NOT FOUND OR NOT can_keep_books(v_payment.society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the Accountant can verify payments';
+    END IF;
+    IF v_payment.payment_method = 'cash' THEN
+        RAISE EXCEPTION 'Cash payments go to Cash-in-Hand';
+    END IF;
+    IF v_payment.status <> 'pending_verification' THEN
+        RAISE EXCEPTION 'This payment is already in the books — ask your CA to move it';
+    END IF;
+    IF EXISTS (SELECT 1 FROM bank_transactions WHERE reconciled_payment_id = p_payment_id) THEN
+        RAISE EXCEPTION 'This payment is matched to a bank statement line — that bank decides';
+    END IF;
+    IF NOT is_bank_ledger(v_payment.society_id, p_bank_ledger_id) THEN
+        RAISE EXCEPTION 'Choose a bank ledger of this society';
+    END IF;
+    UPDATE payments SET bank_ledger_id = p_bank_ledger_id WHERE id = p_payment_id;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
 -- ============================================================================
 -- 8. RLS
 --    Members write payments only through submit_payment / withdraw_payment.
@@ -503,6 +529,8 @@ REVOKE ALL ON FUNCTION public.withdraw_payment(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.verify_matched_payments(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.set_payment_bank(UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_payment_bank(UUID, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_payment(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) TO authenticated;

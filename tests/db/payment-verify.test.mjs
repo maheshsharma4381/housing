@@ -182,6 +182,20 @@ test('a CA with manage_accounts verifies payments', async () => {
   assert.equal((await payment(id)).verified_by, ids.ca);
 });
 
+test('with two bank accounts the Accountant picks the bank, then verifies', async () => {
+  await q(ids.secretary, 'SELECT public.set_accountant($1,$2,true)', [ids.societyId, ids.cm]);
+  const group = (await db.query(`SELECT id FROM account_groups WHERE society_id=$1 AND system_key='bank_accounts'`, [ids.societyId])).rows[0].id;
+  const code = await val(ids.cm, 'SELECT public.create_ledger($1,$2,$3)', [ids.societyId, group, 'ICICI Current']);
+  const icici = (await db.query('SELECT id FROM accounts WHERE society_id=$1 AND code=$2', [ids.societyId, code])).rows[0].id;
+  const id = await submitPayment(db, ids.owner, { unitId: ids.u101, amount: 600 });
+  await assert.rejects(q(ids.owner, 'SELECT public.set_payment_bank($1,$2)', [id, icici]),
+    /Only the committee or the Accountant can verify payments/);
+  await q(ids.cm, 'SELECT public.set_payment_bank($1,$2)', [id, icici]);
+  assert.equal((await verify(ids.cm, id, true)).status, 'verified');
+  assert.equal((await payment(id)).bank_ledger_id, icici);
+  assert.deepEqual(await posting(id), { [code]: 600, 2300: -600 });
+});
+
 test('a CA records a cheque but not cash: cash is recorded by the committee member who received it', async () => {
   await assert.rejects(record(ids.ca, { unit: ids.u106, amount: 100 }),
     (e) => e.message === 'Cash is recorded by the committee member who received it');
