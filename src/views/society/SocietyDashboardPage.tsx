@@ -21,6 +21,7 @@ import { AssetRegister } from '../../components/AssetRegister';
 import { BankReconciliation } from '../../components/BankReconciliation';
 import { AdjustmentsPanel } from '../../components/AdjustmentsPanel';
 import { OpeningBalanceReview } from '../../components/OpeningBalanceReview';
+import { BooksImportReview } from '../../components/BooksImportReview';
 import { JoinRequests } from '../../components/JoinRequests';
 import { NotificationBell } from '../../components/NotificationBell';
 import { OpeningBalanceEditor } from '../../components/OpeningBalanceEditor';
@@ -564,6 +565,7 @@ export const SocietyDashboardPage: React.FC = () => {
             <PendingVendorBills societyId={activeSociety.id} currentUserId={user?.id} canDecide={!readOnly} onDecided={loadSocietyData} />
             <JoinRequests societyId={activeSociety.id} units={units} canDecide={!readOnly} onDecided={loadSocietyData} />
             <OpeningBalanceReview societyId={activeSociety.id} canDecide={!readOnly} onDecided={loadSocietyData} />
+            <BooksImportReview societyId={activeSociety.id} canDecide={!readOnly} onDecided={loadSocietyData} />
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={!readOnly} canPropose={false} />
           </div>
         )}

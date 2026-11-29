@@ -4,6 +4,7 @@ import type { Cell, Sheet } from '../../src/lib/xlsx.ts';
 import {
   buildImportTemplate,
   chunks,
+  correctionProblem,
   parseAmount,
   parseDate,
   HEADS,
@@ -214,4 +215,11 @@ test('ledgersForHead keeps active ledgers under the head group, and the mapped o
   assert.deepEqual(ledgersForHead('bank', groups, l).map(x => x.code), ['A', 'B']);
   assert.deepEqual(ledgersForHead('bank', groups, l, 'C').map(x => x.code), ['A', 'B', 'C']);
   assert.deepEqual(ledgersForHead('fixed_asset', groups, l), []);
+});
+
+test('correctionProblem matches the database message', () => {
+  assert.equal(correctionProblem([{ amount: 100 }, { amount: -90 }]), 'Debits and credits must be equal (difference ₹10.00)');
+  assert.equal(correctionProblem([{ amount: -1234567.5 }, { amount: 0 }]), 'Debits and credits must be equal (difference ₹12,34,567.50)');
+  assert.equal(correctionProblem([{ amount: 100.1 }, { amount: -50.05 }, { amount: -50.05 }]), null);
+  assert.equal(correctionProblem([]), null);
 });

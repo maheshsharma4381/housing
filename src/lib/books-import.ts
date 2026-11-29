@@ -379,3 +379,16 @@ export function ledgersForHead<L extends { code: string; group_id: string; is_ac
   };
   return ledgers.filter(l => l.code === keep || (l.is_active && !!want && systemKey(l.group_id) === want));
 }
+
+// ---------------------------------------------------------------- corrections
+
+/** The rupee text the database uses in its messages: Indian grouping, two decimals, no sign */
+function rupees(n: number): string {
+  return `₹${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** Why a correction's lines cannot be sent yet (same text as the database), or null when they balance */
+export function correctionProblem(lines: { amount: number }[]): string | null {
+  const sum = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+  return sum === 0 ? null : `Debits and credits must be equal (difference ${rupees(sum)})`;
+}

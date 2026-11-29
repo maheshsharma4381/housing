@@ -11,6 +11,7 @@ import {
   type ImportProblem, type LedgerRow, type LineRow, type TemplateData,
 } from '../lib/books-import';
 import { Banner } from './Banner';
+import { BooksImportVouchers } from './BooksImportVouchers';
 import { Card, CardBody, CardHeader } from './ui/Card';
 import { Button } from './ui/Button';
 import { Badge, type BadgeTone } from './ui/Badge';
@@ -325,6 +326,8 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
           </CardBody>
         </Card>
       )}
+
+      {data.status === 'approved' && <BooksImportVouchers societyId={societyId} canManage={canManage} />}
 
       {canManage && (data.status === 'draft' || data.status === 'submitted') && (
         <div className="space-y-2">
