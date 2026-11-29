@@ -172,7 +172,8 @@ test('a read-only committee member who is the Accountant sees and verifies payme
   const r = await record(ids.cm, { unit: ids.u105, amount: 500 });
   assert.equal(r.status, 'verified');
   assert.equal((await payment(r.payment_id)).received_by_user_id, ids.cm);
-  assert.deepEqual(await val(ids.cm, 'SELECT public.verify_matched_payments($1)', [ids.societyId]), { verified: 0, payment_ids: [] });
+  assert.deepEqual(await val(ids.cm, 'SELECT public.verify_matched_payments($1)', [ids.societyId]),
+    { verified: 0, payment_ids: [], late_fee_waived: 0 });
 });
 
 test('a CA with manage_accounts verifies payments', async () => {

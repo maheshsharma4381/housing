@@ -12,7 +12,9 @@
 --      cheque (waits to clear) for a flat
 --   6. verify_payment(): whoever keeps the books verifies; a cheque is Cleared
 --      (verified) or Bounced (rejected with the reason)
---   7. verify_matched_payments(), set_payment_bank(): whoever keeps the books
+--   7. The bank statement: match_bank_lines() finds cheques; verify_matched_payments()
+--      and record_bank_receipt() verify for whoever keeps the books, the late fee
+--      waiver by the bank line's date (payment_verify()); set_payment_bank()
 --   8. RLS: no direct insert; whoever keeps the books sees the payments
 --   9. Late fees follow the date paid: payment_cover(), late_fee_amount(),
 --      run_late_fees(); the waiver on verify (payment_late_fee_waiver())
@@ -345,7 +347,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 --    Bounced ("Cheque bounced: <reason>"); + p_waive_late_fee: a late fee
 --    charged before this on-time payment was reported comes off before the
 --    payment is allocated (section 9). Allocation and receipt numbering are
---    unchanged.
+--    unchanged. Approving is payment_verify() below, with the payment's own
+--    date for the waiver.
 --    The 3-argument function goes first, so 3-argument calls reach this one.
 -- ============================================================================
 DROP FUNCTION IF EXISTS public.verify_payment(UUID, BOOLEAN, TEXT);
@@ -358,16 +361,7 @@ CREATE OR REPLACE FUNCTION public.verify_payment(
 RETURNS JSONB AS $$
 DECLARE
     v_payment payments%ROWTYPE;
-    v_bill RECORD;
-    v_remaining NUMERIC;
-    v_alloc NUMERIC;
-    v_allocated NUMERIC := 0;
-    v_receipt TEXT;
-    v_next INT;
     v_reason TEXT;
-    v_waivers JSONB := '[]'::jsonb;
-    v_waived NUMERIC := 0;
-    v_w RECORD;
 BEGIN
     SELECT * INTO v_payment FROM payments WHERE id = p_payment_id FOR UPDATE;
     IF NOT FOUND THEN
@@ -397,6 +391,39 @@ BEGIN
         RETURN jsonb_build_object('status', 'rejected');
     END IF;
 
+    -- Approve: the payment's own date decides the late fee waiver
+    RETURN payment_verify(p_payment_id, p_notes, p_waive_late_fee, v_payment.payment_date);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Approve a pending payment: the late fee waiver (p_waive), allocation to the flat's bills, the receipt; a cheque is
+-- Cleared. p_paid_on is the date the waiver goes by: the payment's own date from verify_payment, the bank line's date
+-- from the bank statement paths (verify_matched_payments, record_bank_receipt), where the bank line is the evidence.
+CREATE OR REPLACE FUNCTION public.payment_verify(p_payment_id UUID, p_notes TEXT, p_waive BOOLEAN, p_paid_on DATE)
+RETURNS JSONB AS $$
+DECLARE
+    v_payment payments%ROWTYPE;
+    v_bill RECORD;
+    v_remaining NUMERIC;
+    v_alloc NUMERIC;
+    v_allocated NUMERIC := 0;
+    v_receipt TEXT;
+    v_next INT;
+    v_waivers JSONB := '[]'::jsonb;
+    v_waived NUMERIC := 0;
+    v_w RECORD;
+BEGIN
+    SELECT * INTO v_payment FROM payments WHERE id = p_payment_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Payment not found';
+    END IF;
+    IF NOT can_keep_books(v_payment.society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the Accountant can verify payments';
+    END IF;
+    IF v_payment.status <> 'pending_verification' THEN
+        RAISE EXCEPTION 'Payment is already %', v_payment.status;
+    END IF;
+
     -- Serialize receipt numbering per society
     PERFORM 1 FROM societies WHERE id = v_payment.society_id FOR UPDATE;
     SELECT count(*) + 1 INTO v_next
@@ -409,12 +436,12 @@ BEGIN
     WHERE society_id = v_payment.society_id AND unit_id = v_payment.unit_id
       AND status IN ('issued', 'partially_paid', 'overdue')
     FOR UPDATE;
-    IF p_waive_late_fee THEN
+    IF coalesce(p_waive, false) THEN
         SELECT coalesce(jsonb_agg(jsonb_build_object('bill_id', w.bill_id, 'bill_number', w.bill_number, 'amount', w.amount)),
                         '[]'::jsonb),
                coalesce(sum(w.amount), 0)
         INTO v_waivers, v_waived
-        FROM late_fee_waiver_lines(p_payment_id) w;
+        FROM late_fee_waiver_lines(p_payment_id, p_paid_on) w;
 
         FOR v_w IN SELECT * FROM jsonb_to_recordset(v_waivers) AS x(bill_id UUID, bill_number TEXT, amount NUMERIC) LOOP
             UPDATE bills
@@ -424,7 +451,7 @@ BEGIN
                 updated_at = timezone('utc'::text, now())
             WHERE id = v_w.bill_id;
         END LOOP;
-        PERFORM ledger_post_late_fee_waiver(p_payment_id, v_waivers);
+        PERFORM ledger_post_late_fee_waiver(p_payment_id, v_waivers, p_paid_on);
     END IF;
 
     v_remaining := v_payment.amount;
@@ -471,7 +498,7 @@ BEGIN
     VALUES (v_payment.society_id, auth.uid(), 'payment.verified', 'payment', p_payment_id::text,
             jsonb_build_object('receipt', v_receipt, 'amount', v_payment.amount,
                                'allocated', v_allocated, 'utr', v_payment.transaction_reference_utr,
-                               'late_fee_waived', v_waived, 'waived_on', v_waivers));
+                               'late_fee_waived', v_waived, 'waived_on', v_waivers, 'paid_on', p_paid_on));
 
     RETURN jsonb_build_object(
         'status', 'verified',
@@ -484,14 +511,132 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
--- 7. VERIFY EVERY MATCHED PAYMENT
---    from 017_bank_reconciliation.sql; + whoever keeps the books
+-- 7. THE BANK STATEMENT: match cheques, verify what it shows
+--    The bank line is the evidence: a matched cheque counts as Cleared, and
+--    the late fee waiver goes by the bank line's date (on or before the due
+--    date), not the date the member typed.
 -- ============================================================================
+
+-- 017 allows 'utr', 'reference', 'amount_date', 'manual', 'recorded'; + 'cheque'
+ALTER TABLE bank_transactions DROP CONSTRAINT IF EXISTS bank_transactions_match_method_check;
+ALTER TABLE bank_transactions ADD CONSTRAINT bank_transactions_match_method_check
+    CHECK (match_method IN ('utr', 'reference', 'amount_date', 'manual', 'recorded', 'cheque'));
+
+-- from 023_bank_statement_ledgers.sql; + a credit whose narration has a pending cheque's number, of the same amount,
+-- dated from the cheque's payment date up to 15 days later, matches it ('cheque'); a number without the amount does
+-- not. The same-amount suggestion looks 15 days ahead for a cheque; other methods keep 3 days either side.
+CREATE OR REPLACE FUNCTION public.match_bank_lines(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    r bank_transactions%ROWTYPE;
+    v_text TEXT;
+    v_id UUID;
+    v_n INT;
+    v_matched INT := 0;
+    v_suggested INT := 0;
+    v_ledger UUID;
+BEGIN
+    FOR r IN SELECT * FROM bank_transactions WHERE society_id = p_society_id AND match_kind IS NULL ORDER BY transaction_date LOOP
+        v_text := bank_line_text(r);
+        SELECT ledger_id INTO v_ledger FROM bank_accounts WHERE id = r.bank_account_id;
+        v_id := NULL;
+
+        IF r.type = 'credit' THEN
+            -- Resident payment whose UTR appears in the narration
+            SELECT p.id INTO v_id FROM payments p
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified')
+              AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
+              AND abs(p.amount - r.amount) < 0.01 AND length(p.transaction_reference_utr) >= 6
+              AND position(upper(p.transaction_reference_utr) IN v_text) > 0
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id)
+            ORDER BY p.payment_date LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'payment', match_method = 'utr', reconciled_payment_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            -- 047: a pending cheque whose number appears in the narration (not inside a longer number), same amount,
+            -- credited from its payment date up to 15 days later
+            SELECT p.id INTO v_id FROM payments p
+            WHERE p.society_id = p_society_id AND p.status = 'pending_verification' AND p.payment_method = 'cheque'
+              AND (p.bank_ledger_id = v_ledger OR p.bank_ledger_id IS NULL)
+              AND p.cheque_number IS NOT NULL
+              AND abs(p.amount - r.amount) < 0.01
+              AND r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
+              AND v_text ~ ('(^|[^0-9])' || p.cheque_number || '([^0-9]|$)')
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id)
+            ORDER BY p.payment_date, p.created_at LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'payment', match_method = 'cheque', reconciled_payment_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            -- Otherwise: one payment of the same amount within 3 days (a cheque: up to 15 days after its date) -> suggestion
+            SELECT count(*), min(p.id::text)::uuid INTO v_n, v_id FROM payments p
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified')
+              AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
+              AND abs(p.amount - r.amount) < 0.01
+              AND CASE WHEN p.payment_method = 'cheque' THEN r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
+                       ELSE abs(p.payment_date - r.transaction_date) <= 3 END
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id);
+            IF v_n = 1 THEN
+                UPDATE bank_transactions SET suggested_kind = 'payment', suggested_id = v_id WHERE id = r.id;
+                v_suggested := v_suggested + 1;
+            END IF;
+        ELSE
+            -- Vendor payment whose UTR / cheque reference appears in the narration
+            SELECT vp.id INTO v_id FROM vendor_payments vp
+            WHERE vp.society_id = p_society_id AND vp.status = 'recorded' AND vp.bank_ledger_id = v_ledger AND abs(vp.amount - r.amount) < 0.01
+              AND length(coalesce(vp.reference, '')) >= 6 AND position(upper(vp.reference) IN v_text) > 0
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_vendor_payment_id = vp.id)
+            ORDER BY vp.paid_on LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'vendor_payment', match_method = 'reference', reconciled_vendor_payment_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            -- TDS deposit: same amount, near the date, narration names the challan or TDS
+            SELECT c.id INTO v_id FROM tds_challans c
+            WHERE c.society_id = p_society_id AND c.bank_ledger_id = v_ledger AND abs(c.amount - r.amount) < 0.01 AND abs(c.paid_on - r.transaction_date) <= 7
+              AND (position(upper(c.challan_number) IN v_text) > 0 OR v_text ~ '(TDS|ITNS|CBDT|INCOME TAX|OLTAS)')
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_challan_id = c.id)
+            ORDER BY c.paid_on LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'tds_challan', match_method = 'reference', reconciled_challan_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            SELECT count(*), min(vp.id::text)::uuid INTO v_n, v_id FROM vendor_payments vp
+            WHERE vp.society_id = p_society_id AND vp.status = 'recorded' AND vp.bank_ledger_id = v_ledger AND abs(vp.amount - r.amount) < 0.01
+              AND abs(vp.paid_on - r.transaction_date) <= 5
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_vendor_payment_id = vp.id);
+            IF v_n = 1 THEN
+                UPDATE bank_transactions SET suggested_kind = 'vendor_payment', suggested_id = v_id WHERE id = r.id;
+                v_suggested := v_suggested + 1;
+            END IF;
+        END IF;
+    END LOOP;
+    RETURN jsonb_build_object('matched', v_matched, 'suggested', v_suggested);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 017_bank_reconciliation.sql; + whoever keeps the books; + each payment through payment_verify() with the bank
+-- line's date for the late fee waiver (a matched cheque is Cleared there); + late_fee_waived, the total waived
 CREATE OR REPLACE FUNCTION public.verify_matched_payments(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
     r RECORD;
     v_ids UUID[] := '{}';
+    v_result JSONB;
+    v_waived NUMERIC := 0;
 BEGIN
     IF NOT can_keep_books(p_society_id) THEN
         RAISE EXCEPTION 'Only the committee or the Accountant can verify payments';
@@ -501,10 +646,63 @@ BEGIN
         WHERE b.society_id = p_society_id AND p.status = 'pending_verification'
         ORDER BY b.transaction_date
     LOOP
-        PERFORM verify_payment(r.id, true, 'Found in bank statement of ' || to_char(r.transaction_date, 'DD Mon YYYY'));
+        v_result := payment_verify(r.id, 'Found in bank statement of ' || to_char(r.transaction_date, 'DD Mon YYYY'),
+                                   true, r.transaction_date);
         v_ids := v_ids || r.id;
+        v_waived := v_waived + coalesce((v_result ->> 'late_fee_waived')::numeric, 0);
     END LOOP;
-    RETURN jsonb_build_object('verified', cardinality(v_ids), 'payment_ids', to_jsonb(v_ids));
+    RETURN jsonb_build_object('verified', cardinality(v_ids), 'payment_ids', to_jsonb(v_ids), 'late_fee_waived', v_waived);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 033_flat_bills.sql; + entered by whoever keeps the books, as the committee (the owner cannot withdraw it);
+-- + verified at once for anyone who keeps the books (the Accountant and a CA too, 047 / spec 5.9), the waiver by the
+-- bank line's date. "Waiting for the committee to verify" stays only for a caller who may match but not verify.
+CREATE OR REPLACE FUNCTION public.record_bank_receipt(p_line_id UUID, p_unit_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_line bank_transactions;
+    v_unit units%ROWTYPE;
+    v_owner UUID;
+    v_utr TEXT;
+    v_payment UUID;
+    v_result JSONB;
+BEGIN
+    v_line := bank_line_for_update(p_line_id);
+    IF v_line.type <> 'credit' OR v_line.match_kind IS NOT NULL THEN
+        RAISE EXCEPTION 'Only an unmatched credit can be recorded as a payment';
+    END IF;
+    SELECT * INTO v_unit FROM units WHERE id = p_unit_id AND society_id = v_line.society_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Flat not found';
+    END IF;
+    SELECT m.user_id INTO v_owner FROM society_memberships m
+    WHERE m.society_id = v_line.society_id AND m.unit_id = p_unit_id AND m.role = 'resident_owner' AND m.is_active
+    ORDER BY m.created_at LIMIT 1;
+    -- 033: nobody joined yet means no payer yet; the owner who joins takes the payment (never the seller)
+
+    v_utr := coalesce(substring(bank_line_text(v_line) FROM '([0-9]{12})'), v_line.reference_number, 'BANK-' || left(v_line.id::text, 8));
+    INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, payment_method, transaction_reference_utr,
+                          payment_date, status, bank_account_id, entered_by, entered_as)
+    VALUES (v_line.society_id, p_unit_id, v_owner, 'BNK-' || to_char(v_line.transaction_date, 'YYYYMMDD') || '-' || left(md5(v_line.id::text), 6),
+            v_line.amount, CASE WHEN bank_line_text(v_line) ~ 'UPI' THEN 'upi' ELSE 'neft_rtgs' END, v_utr,
+            v_line.transaction_date, 'pending_verification', v_line.bank_account_id, auth.uid(), 'committee')
+    RETURNING id INTO v_payment;
+    IF can_keep_books(v_line.society_id) THEN
+        v_result := payment_verify(v_payment, 'Received in bank; recorded by the committee from the statement',
+                                   true, v_line.transaction_date);
+    ELSE
+        -- A caller who may match lines but not verify points the credit at the flat; the committee verifies it
+        v_result := jsonb_build_object('status', 'pending_verification');
+    END IF;
+
+    UPDATE bank_transactions
+    SET match_kind = 'payment', match_method = 'recorded', is_reconciled = true, reconciled_payment_id = v_payment,
+        suggested_kind = NULL, suggested_id = NULL, matched_by = auth.uid(), matched_at = timezone('utc'::text, now()),
+        match_note = 'Recorded for flat ' || v_unit.unit_number
+                     || CASE WHEN v_result ->> 'status' = 'pending_verification' THEN ' — waiting for the committee to verify' ELSE '' END
+    WHERE id = p_line_id;
+    RETURN v_result || jsonb_build_object('payment_id', v_payment);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
@@ -566,8 +764,10 @@ CREATE POLICY payments_select ON payments
 
 -- What each bill owes before its fee, covered on time by these payments: (bill, rupees), covered > 0 only.
 -- A rupee laid on a bill it is late for is spent there (allocation pays that bill first, its fee included) but
--- covers nothing.
-CREATE OR REPLACE FUNCTION public.payment_cover(p_unit_id UUID, p_payment_ids UUID[])
+-- covers nothing. p_paid_on, when given, is the date paid instead of the payments' own (the bank line's date when a
+-- bank statement path verifies one payment).
+DROP FUNCTION IF EXISTS public.payment_cover(UUID, UUID[]);
+CREATE OR REPLACE FUNCTION public.payment_cover(p_unit_id UUID, p_payment_ids UUID[], p_paid_on DATE DEFAULT NULL)
 RETURNS TABLE (bill_id UUID, covered NUMERIC) AS $$
 #variable_conflict use_column
 DECLARE
@@ -580,7 +780,7 @@ DECLARE
     v_give NUMERIC;
 BEGIN
     FOR v_p IN
-        SELECT py.id, py.amount, py.payment_date, py.bill_id AS for_bill FROM payments py
+        SELECT py.id, py.amount, coalesce(p_paid_on, py.payment_date) AS payment_date, py.bill_id AS for_bill FROM payments py
         WHERE py.id = ANY (coalesce(p_payment_ids, '{}')) AND py.unit_id = p_unit_id
         ORDER BY py.payment_date, py.created_at, py.id
     LOOP
@@ -647,6 +847,8 @@ BEGIN
           AND balance_due > 0
           AND status IN ('issued', 'partially_paid', 'overdue')
           AND NOT is_opening_balance
+        -- a flat's older bill gets its fee before the cover walk reaches the later one (P13)
+        ORDER BY due_date, bill_date, bill_number
         FOR UPDATE
     LOOP
         IF v_bill.status <> 'overdue' THEN
@@ -693,8 +895,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- The waiver a pending payment earns: for each bill it covers on time that already carries a late fee, the fee less
 -- what the run would charge on what this payment leaves uncovered. The whole fee when it covers the bill's balance
--- before the fee; the covered share of a percentage fee; nothing for a flat fee on a part payment.
-CREATE OR REPLACE FUNCTION public.late_fee_waiver_lines(p_payment_id UUID)
+-- before the fee; the covered share of a percentage fee; nothing for a flat fee on a part payment. p_paid_on: the date
+-- the payment counts as paid (default its own payment_date; the bank line's date on the bank statement paths).
+DROP FUNCTION IF EXISTS public.late_fee_waiver_lines(UUID);
+CREATE OR REPLACE FUNCTION public.late_fee_waiver_lines(p_payment_id UUID, p_paid_on DATE DEFAULT NULL)
 RETURNS TABLE (bill_id UUID, bill_number TEXT, amount NUMERIC) AS $$
     SELECT x.id, x.bill_number, x.amount
     FROM (
@@ -702,7 +906,7 @@ RETURNS TABLE (bill_id UUID, bill_number TEXT, amount NUMERIC) AS $$
                greatest(b.interest_or_late_fee
                         - late_fee_amount(b.society_id, greatest(b.balance_due - b.interest_or_late_fee, 0) - c.covered), 0) AS amount
         FROM payments p
-        CROSS JOIN LATERAL payment_cover(p.unit_id, ARRAY[p.id]) c
+        CROSS JOIN LATERAL payment_cover(p.unit_id, ARRAY[p.id], p_paid_on) c
         JOIN bills b ON b.id = c.bill_id
         WHERE p.id = p_payment_id AND p.status = 'pending_verification'
           AND b.late_fee_applied_at IS NOT NULL AND b.interest_or_late_fee > 0
@@ -729,7 +933,9 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 
 -- The waiver in the books, as ledger_post_late_fee posts the fee, reversed: Dr 4100 / Cr 1200 for each bill, the
 -- flat as party. One journal per payment (event id = the payment): a bill can be waived again by a later payment.
-CREATE OR REPLACE FUNCTION public.ledger_post_late_fee_waiver(p_payment_id UUID, p_waivers JSONB)
+-- p_paid_on: the date the waiver went by, named in the narration (the bank's date when it differs from the payment's).
+DROP FUNCTION IF EXISTS public.ledger_post_late_fee_waiver(UUID, JSONB);
+CREATE OR REPLACE FUNCTION public.ledger_post_late_fee_waiver(p_payment_id UUID, p_waivers JSONB, p_paid_on DATE DEFAULT NULL)
 RETURNS UUID AS $$
 DECLARE
     v_payment payments%ROWTYPE;
@@ -752,7 +958,10 @@ BEGIN
     RETURN post_journal(
         v_payment.society_id, current_date, 'bill.late_fee_waived', p_payment_id,
         'Late payment charge waived on bill ' || v_numbers || ': payment ' || v_payment.payment_number
-            || ' dated ' || to_char(v_payment.payment_date, 'DD-MM-YYYY') || ' was on time',
+            || CASE WHEN p_paid_on IS NOT NULL AND p_paid_on <> v_payment.payment_date
+                    THEN ' credited in the bank on ' || to_char(p_paid_on, 'DD-MM-YYYY')
+                    ELSE ' dated ' || to_char(v_payment.payment_date, 'DD-MM-YYYY') END
+            || ' was on time',
         v_lines
     );
 END;
@@ -767,6 +976,10 @@ REVOKE ALL ON FUNCTION public.withdraw_payment(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.verify_matched_payments(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.payment_verify(UUID, TEXT, BOOLEAN, DATE) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.match_bank_lines(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.record_bank_receipt(UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_bank_receipt(UUID, UUID) TO authenticated;
 REVOKE ALL ON FUNCTION public.set_payment_bank(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.set_payment_bank(UUID, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) TO authenticated;
@@ -774,10 +987,10 @@ GRANT EXECUTE ON FUNCTION public.withdraw_payment(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_matched_payments(UUID) TO authenticated;
-REVOKE ALL ON FUNCTION public.payment_cover(UUID, UUID[]) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.payment_cover(UUID, UUID[], DATE) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.late_fee_amount(UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.run_late_fees(UUID, DATE) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.late_fee_waiver_lines(UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.ledger_post_late_fee_waiver(UUID, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.late_fee_waiver_lines(UUID, DATE) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ledger_post_late_fee_waiver(UUID, JSONB, DATE) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.payment_late_fee_waiver(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.payment_late_fee_waiver(UUID) TO authenticated;

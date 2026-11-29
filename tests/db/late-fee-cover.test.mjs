@@ -129,6 +129,22 @@ test('a late payment fills its bill, so an on-time one reaches the next bill', a
   assert.deepEqual([b2.status, money(b2.interest_or_late_fee)], ['overdue', 26.85]); // 10% of the 268.50 uncovered
 });
 
+test('the older bill is charged first, whatever order the bills were made in (P13)', async () => {
+  // The later bill (due D+5) is made first, so it comes first in the table. A pending 5,370 dated D+3 is late for
+  // bill 1 (due D) and on time for bill 2. Bill 1 must take its 268.50 fee before the cover walk reaches bill 2:
+  // then bill 1 takes 2,953.50 and bill 2 is covered 2,416.50, so its fee is 10% of the 268.50 left. Charging bill 2
+  // first would see bill 1 without its fee and cover bill 2 in full.
+  const s = await society();
+  await bill(s, addDays(D, 5), addDays(D, -15));
+  await bill(s, D);
+  await pay(s, 5370, addDays(D, 3));
+  await lateFees(s.soc, addDays(D, 6));
+  const [b1, b2] = await bills(s.unit);
+  assert.equal(b1.due_date.toISOString().slice(0, 10), D);
+  assert.equal(money(b1.interest_or_late_fee), 268.5);
+  assert.deepEqual([b2.status, money(b2.interest_or_late_fee)], ['overdue', 26.85]);
+});
+
 test('a payment late for a bill pays its fee too before it reaches the next bill', async () => {
   // Bill 1 (due D) was charged 268.50; a pending 3,953.50 dated D+3 is late for bill 1 and on time for bill 2 (due D+5).
   // Allocation pays bill 1 in full, fee included (2,953.50), so only 1,000 reaches bill 2: the fee is 10% of 1,685.

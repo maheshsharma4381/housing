@@ -172,16 +172,17 @@ test('a member cannot withdraw a payment the bank statement already shows', asyn
   const line = async (text) => (await db.query(`SELECT * FROM bank_transactions WHERE bank_account_id = $1 AND description LIKE $2`,
     [bank, `%${text}%`])).rows[0];
   assert.equal((await line(utr12(600))).reconciled_payment_id, own.payment_id);
-  // a credit the CA points at flat 101: pending, in the owner's name
+  await assert.rejects(q(ids.owner, 'SELECT public.withdraw_payment($1)', [own.payment_id]),
+    { message: 'The bank statement already shows this payment; ask the committee' });
+  assert.equal((await payment(own.payment_id)).status, 'pending_verification');
+
+  // a credit the CA points at flat 101: in the owner's name, entered by the CA as the committee (verified at once,
+  // since the CA keeps the books), so it is not the member's to withdraw
   const rec = await val(ca, 'SELECT public.record_bank_receipt($1,$2)', [(await line('NEFT-SHARMA')).id, ids.u101]);
   const recorded = await payment(rec.payment_id);
-  assert.deepEqual([recorded.status, recorded.user_id], ['pending_verification', ids.owner]);
-
-  for (const id of [own.payment_id, rec.payment_id]) {
-    await assert.rejects(q(ids.owner, 'SELECT public.withdraw_payment($1)', [id]),
-      { message: 'The bank statement already shows this payment; ask the committee' });
-    assert.equal((await payment(id)).status, 'pending_verification');
-  }
+  assert.deepEqual([recorded.status, recorded.user_id, recorded.entered_as, recorded.entered_by], ['verified', ids.owner, 'committee', ca]);
+  await assert.rejects(q(ids.owner, 'SELECT public.withdraw_payment($1)', [rec.payment_id]),
+    { message: 'You can withdraw only your own payment' });
 });
 
 test('a pending payment made before 047 still verifies and reads as a member entry', async () => {

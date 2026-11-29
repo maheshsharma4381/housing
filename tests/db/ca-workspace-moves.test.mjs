@@ -57,15 +57,14 @@ test('the CA matches bank lines and verifies the payments they show', async () =
   const credit = (await db.query(`SELECT id FROM bank_transactions WHERE bank_account_id=$1 AND type='credit'`, [bank])).rows[0].id;
   const charges = (await db.query(`SELECT id FROM bank_transactions WHERE bank_account_id=$1 AND type='debit'`, [bank])).rows[0].id;
 
-  // The CA points the credit at flat 101: a pending payment, linked to the bank line
+  // The CA points the credit at flat 101: linked to the bank line and, 047, verified at once (whoever keeps the
+  // books verifies; the bank line is the evidence)
   const rec = await val(ids.ca, 'SELECT public.record_bank_receipt($1,$2)', [credit, ids.unit101]);
-  const pay = (await db.query(`SELECT status, amount FROM payments WHERE id=$1`, [rec.payment_id])).rows[0];
-  assert.deepEqual([pay.status, Number(pay.amount)], ['pending_verification', 4170]);
+  assert.equal(rec.status, 'verified');
+  const pay = (await db.query(`SELECT status, amount, verified_by FROM payments WHERE id=$1`, [rec.payment_id])).rows[0];
+  assert.deepEqual([pay.status, Number(pay.amount), pay.verified_by], ['verified', 4170, ids.ca]);
   assert.equal((await db.query(`SELECT reconciled_payment_id FROM bank_transactions WHERE id=$1`, [credit])).rows[0].reconciled_payment_id, rec.payment_id);
-  // 047: whoever keeps the books verifies; the bank line is the evidence
-  assert.deepEqual((await val(ids.ca, 'SELECT public.verify_matched_payments($1)', [ids.societyId])).payment_ids, [rec.payment_id]);
-  assert.equal((await db.query(`SELECT verified_by FROM payments WHERE id=$1`, [rec.payment_id])).rows[0].verified_by, ids.ca);
-  assert.equal((await db.query(`SELECT status FROM payments WHERE id=$1`, [rec.payment_id])).rows[0].status, 'verified');
+  assert.deepEqual((await val(ids.ca, 'SELECT public.verify_matched_payments($1)', [ids.societyId])).payment_ids, []);
 
   await q(ids.ca, `SELECT public.ignore_bank_line($1,'Bank SMS charges')`, [charges]);
   assert.equal((await db.query(`SELECT match_kind FROM bank_transactions WHERE id=$1`, [charges])).rows[0].match_kind, 'ignored');
