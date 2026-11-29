@@ -23,7 +23,6 @@ interface ReceiptData {
   received_by_user_id: string | null;
   entered_as: 'member' | 'committee';
   late_fee_waived: number;
-  receiver: { full_name: string } | null;
   payment_date: string;
   status: string;
   receipt_number: string | null;
@@ -55,7 +54,6 @@ export const ReceiptPage: React.FC<{ paymentId: string }> = ({ paymentId }) => {
         id, amount, payment_method, transaction_reference_utr, cheque_number, cheque_bank, cheque_date,
         received_by_name, received_by_user_id, entered_as, late_fee_waived, payment_date, status, receipt_number, verified_at,
         profiles:user_id (full_name),
-        receiver:received_by_user_id (full_name),
         units:unit_id (unit_number),
         societies:society_id (name, registration_number, address_line1, address_line2, city, state, pincode),
         payment_allocations (amount, bills:bill_id (bill_number, due_date))
@@ -113,7 +111,7 @@ export const ReceiptPage: React.FC<{ paymentId: string }> = ({ paymentId }) => {
         <DocFacts rows={[
           ['Received from', receipt.profiles?.full_name ?? '—'],
           ['Flat', receipt.units?.unit_number ?? '—'],
-          ['Mode', methodLine({ ...receipt, receivedBy: receipt.receiver?.full_name })],
+          ['Mode', methodLine(receipt)],
           ['Payment date', fmtDate(receipt.payment_date)],
           ...(receipt.entered_as === 'committee' ? [['Entry', 'Recorded by the committee'] as [string, string]] : []),
           ...(Number(receipt.late_fee_waived) > 0 ? [['Late fee waived', formatINR(receipt.late_fee_waived)] as [string, string]] : []),

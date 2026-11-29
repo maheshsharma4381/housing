@@ -218,3 +218,25 @@ test("whoever keeps the books sees the society's payments; another member does n
   assert.equal((await q(ca, 'SELECT id FROM payments')).length, all);
   assert.equal((await q(plain, 'SELECT id FROM payments')).length, 0);
 });
+
+test('payment_receivers: a resident sees the committee; an outsider is refused', async () => {
+  const list = await val(ids.owner, 'SELECT public.payment_receivers($1)', [ids.societyId]);
+  assert.ok(Array.isArray(list) && list.length >= 1);
+  const sec = list.find((r) => r.user_id === ids.secretary);
+  assert.ok(sec, 'the secretary is listed');
+  assert.equal(sec.name, 'sec');
+  assert.ok(['secretary', 'society_admin'].includes(sec.role));
+  assert.ok(!list.some((r) => r.user_id === ids.owner), 'a resident owner is not listed');
+
+  const outsider = await createUser(db, 'outsider@entry.test');
+  await assert.rejects(() => val(outsider, 'SELECT public.payment_receivers($1)', [ids.societyId]),
+    /Only members of this society can see its committee/);
+});
+
+test('cash handed to a listed committee member stores that person\'s name', async () => {
+  const cash = await submit(ids.owner, { method: 'cash', amount: 300, details: { received_by_user_id: ids.secretary } });
+  assert.equal((await payment(cash.payment_id)).received_by_name, 'sec');
+  const rec = await val(ids.secretary, 'SELECT public.record_payment($1,$2,$3,$4,$5::jsonb)',
+    [ids.u101, 'cash', 400, today, JSON.stringify({})]);
+  assert.equal((await payment(rec.payment_id)).received_by_name, 'sec');
+});

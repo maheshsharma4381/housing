@@ -64,7 +64,7 @@ test('the treasurer records cash for a flat: verified at once, receipt, Cash in 
   assert.match(r.receipt_number, /^RCPT-/);
   const p = await payment(r.payment_id);
   assert.deepEqual([p.status, p.receipt_number, p.payment_method, p.entered_as, p.entered_by, p.received_by_user_id, p.received_by_name],
-    ['verified', r.receipt_number, 'cash', 'committee', ids.treasurer, ids.treasurer, null]);
+    ['verified', r.receipt_number, 'cash', 'committee', ids.treasurer, ids.treasurer, 'tre']);
   assert.equal(p.user_id, ids.owner, 'the payment belongs to the flat owner');
   assert.equal(p.verified_by, ids.treasurer);
   assert.match(p.transaction_reference_utr, new RegExp(`^CASH-${today.replaceAll('-', '')}-[A-Z0-9]{6}$`));

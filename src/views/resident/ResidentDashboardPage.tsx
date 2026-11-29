@@ -200,20 +200,13 @@ export const ResidentDashboardPage: React.FC = () => {
     loadResidentData();
   }, [loadResidentData]);
 
-  // "Handed to" for cash: the society's committee (what RLS lets this member read; "Someone else" is always offered)
+  // "Handed to" for cash: the society's committee ("Someone else" is always offered)
   useEffect(() => {
     if (!supabase || !activeSociety) return;
-    supabase
-      .from('society_memberships')
-      .select('user_id, role, profiles:user_id (full_name)')
-      .eq('society_id', activeSociety.id)
-      .eq('is_active', true)
-      .in('role', COMMITTEE_ROLES)
-      .then(({ data }) => {
-        const rows = ((data ?? []) as unknown) as { user_id: string; role: string; profiles: { full_name: string } | null }[];
-        const unique = new Map(rows.map(r => [r.user_id, `${r.profiles?.full_name ?? 'Committee member'} (${r.role.replace('_', ' ')})`]));
-        setCommittee([...unique].map(([user_id, name]) => ({ user_id, name })));
-      });
+    supabase.rpc('payment_receivers', { p_society_id: activeSociety.id }).then(({ data }) => {
+      const rows = (Array.isArray(data) ? data : []) as { user_id: string; name: string; role: string }[];
+      setCommittee(rows.map(r => ({ user_id: r.user_id, name: `${r.name} (${r.role.replace('_', ' ')})` })));
+    });
   }, [activeSociety]);
 
   // Phase 10: notices shown on the Notices screen are recorded as seen, once each (never blocks reading)

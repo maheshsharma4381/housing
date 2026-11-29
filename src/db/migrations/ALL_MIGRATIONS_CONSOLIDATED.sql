@@ -22556,6 +22556,7 @@ DECLARE
     v_id UUID;
     v_details JSONB := coalesce(p_details, '{}'::jsonb);
     v_by UUID;
+    v_by_name TEXT;
     v_constraint TEXT;
 BEGIN
     SELECT m.society_id INTO v_society
@@ -22573,6 +22574,12 @@ BEGIN
     v_ref := payment_details_check(p_method, p_amount, p_payment_date, v_details, v_society);
     IF p_method = 'cash' THEN
         v_by := nullif(trim(coalesce(v_details ->> 'received_by_user_id', '')), '')::uuid;
+        IF v_by IS NOT NULL THEN
+            -- the receipt reads this stored name (a resident cannot read the committee's profiles)
+            SELECT coalesce(pr.full_name, pr.email, 'Committee member') INTO v_by_name FROM profiles pr WHERE pr.id = v_by;
+        ELSE
+            v_by_name := trim(v_details ->> 'received_by_name');
+        END IF;
     END IF;
 
     LOOP
@@ -22591,7 +22598,7 @@ BEGIN
                 CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_bank') END,
                 CASE WHEN p_method = 'cheque' THEN (v_details ->> 'cheque_date')::date END,
                 v_by,
-                CASE WHEN p_method = 'cash' AND v_by IS NULL THEN trim(v_details ->> 'received_by_name') END,
+                v_by_name,
                 auth.uid(), 'member')
         RETURNING id INTO v_id;
     EXCEPTION WHEN unique_violation THEN
@@ -22609,6 +22616,30 @@ BEGIN
     RETURN jsonb_build_object('payment_id', v_id, 'payment_number', v_number, 'reference', v_ref);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 3b. THE COMMITTEE, for the "Handed to" list: a resident cannot read other members' rows
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.payment_receivers(p_society_id UUID)
+RETURNS JSONB AS $$
+BEGIN
+    IF NOT (EXISTS (SELECT 1 FROM society_memberships m
+                    WHERE m.society_id = p_society_id AND m.user_id = auth.uid() AND m.is_active)
+            OR can_keep_books(p_society_id)) THEN
+        RAISE EXCEPTION 'Only members of this society can see its committee';
+    END IF;
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object('user_id', x.user_id, 'name', x.name, 'role', x.role) ORDER BY x.name)
+        FROM (
+            SELECT DISTINCT ON (m.user_id) m.user_id, m.role,
+                   coalesce(pr.full_name, pr.email, 'Committee member') AS name
+            FROM society_memberships m JOIN profiles pr ON pr.id = m.user_id
+            WHERE m.society_id = p_society_id AND m.is_active
+              AND m.role IN ('society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member')
+            ORDER BY m.user_id, m.created_at
+        ) x), '[]'::jsonb);
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
 -- 4. WITHDRAW: a member takes back their own pending entry (wrong details);
@@ -22700,7 +22731,7 @@ BEGIN
     BEGIN
         INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, payment_method,
                               transaction_reference_utr, payment_date, status,
-                              cheque_number, cheque_bank, cheque_date, received_by_user_id,
+                              cheque_number, cheque_bank, cheque_date, received_by_user_id, received_by_name,
                               entered_by, entered_as)
         VALUES (v_unit.society_id, p_unit_id, v_owner, v_number, round(p_amount, 2), p_method,
                 v_ref, p_payment_date, 'pending_verification',
@@ -22708,6 +22739,7 @@ BEGIN
                 CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_bank') END,
                 CASE WHEN p_method = 'cheque' THEN (v_details ->> 'cheque_date')::date END,
                 CASE WHEN p_method = 'cash' THEN auth.uid() END,
+                CASE WHEN p_method = 'cash' THEN (SELECT coalesce(pr.full_name, pr.email, 'Committee member') FROM profiles pr WHERE pr.id = auth.uid()) END,
                 auth.uid(), 'committee')
         RETURNING id INTO v_id;
     EXCEPTION WHEN unique_violation THEN
@@ -23438,6 +23470,7 @@ CREATE TRIGGER trg_notify_payment AFTER INSERT OR UPDATE OF status ON payments F
 REVOKE ALL ON FUNCTION public.payment_details_check(TEXT, NUMERIC, DATE, JSONB, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.withdraw_payment(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.payment_receivers(UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.verify_matched_payments(UUID) FROM PUBLIC, anon;
@@ -23449,6 +23482,7 @@ REVOKE ALL ON FUNCTION public.set_payment_bank(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.set_payment_bank(UUID, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_payment(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.payment_receivers(UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_payment(UUID, TEXT, NUMERIC, DATE, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_payment(UUID, BOOLEAN, TEXT, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_matched_payments(UUID) TO authenticated;
