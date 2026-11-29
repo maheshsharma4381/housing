@@ -22817,7 +22817,7 @@ BEGIN
     SET status = 'verified', receipt_number = v_receipt,
         verification_notes = nullif(trim(coalesce(p_notes, '')), ''),
         verified_by = auth.uid(), verified_at = timezone('utc'::text, now()),
-        cleared_at = CASE WHEN payment_method = 'cheque' THEN timezone('utc'::text, now()) END,
+        cleared_at = CASE WHEN payment_method = 'cheque' THEN now() END,
         cleared_by = CASE WHEN payment_method = 'cheque' THEN auth.uid() END
     WHERE id = p_payment_id;
 
