@@ -460,6 +460,19 @@ function withAdvance() {
   return d;
 }
 
+/** Nothing of the import is left: the trial balance on the cut-off date, on go-live and later, and every flat */
+async function assertNothingLeft(s) {
+  assert.deepEqual(await trialBalance(s, '2026-09-30'), []);
+  assert.deepEqual(await trialBalance(s, '2026-10-01'), []);
+  assert.deepEqual(await trialBalance(s, '2999-12-31'), []);
+  assert.deepEqual(await balances(s, 'flat'), [['Flat 101', 0], ['Flat 102', 0], ['Flat 103', 0]]);
+  assert.deepEqual(await balances(s, 'vendor'), [['Om Electricals', 0], ['Shiv Lifts', 0]]);
+  assert.ok((await openingBills(s)).every((b) => b[3] === 'cancelled'), 'every opening dues bill is cancelled');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM opening_advances WHERE society_id = $1', [s.societyId])).rows[0].n, 0);
+  await assertInStep(s);
+  await assertRunningBalances(s);
+}
+
 test('undo locks the society and what the import made before it checks what depends on it', async () => {
   // verify_payment locks the society, then the bill it pays: undo must hold both before its checks, or a payment
   // made in between would be cancelled with the bill
@@ -474,6 +487,64 @@ test('undo locks the society and what the import made before it checks what depe
   }, () => undo(s));
   assert.deepEqual(held, { advances: true, bills: true, payables: true, society: true });
   assert.equal((await db.query('SELECT status FROM book_imports WHERE id = $1', [id])).rows[0].status, 'undone');
+});
+
+test("undo works after the import's own corrections (R19)", async () => {
+  // R-1 moved from flat 101 to 102: flat 101 gets a second opening dues bill; flat 102's change is held as an advance
+  // that pays its opening dues bill. That is the import's own doing, so the undo may still go ahead.
+  const s = await society();
+  await approve(s);
+  const hdfc = (await db.query(`SELECT code FROM accounts WHERE society_id = $1 AND name = 'HDFC Bank'`, [s.societyId])).rows[0].code;
+  await decide(s.secretary, await propose(s.ca, (await voucher(s, 'R-1')).id,
+    [{ code: hdfc, amount: 2000 }, { unit_id: s.u102, amount: -2000 }], 'Paid by 102'), true);
+  assert.deepEqual(await openingBills(s), [['OB-0001', 4000, 4000, 'issued'], ['OB-0002', 1000, 0, 'paid'], ['OB-0003', 2000, 2000, 'issued']]);
+  const ready = await show(s);
+  assert.deepEqual([ready.can_undo, ready.undo_blocker], [true, null]);
+
+  await undo(s, 'Wrong file');
+  await assertNothingLeft(s);
+  assert.deepEqual(await payables(s), [['Shiv Lifts', 'voided', 8000]]);
+});
+
+test('undo takes back an advance a corrected flat used on its new opening dues bill', async () => {
+  // flat 102 holds an advance of 1,000; its bill B-2 corrected from 2,000 to 2,500 makes a new opening dues bill of
+  // 500, which takes 500 of the advance (advance.applied, keyed by the bill)
+  const s = await society();
+  await approve(s, withAdvance());
+  const codeOf = async (name) => (await db.query('SELECT code FROM accounts WHERE society_id = $1 AND name = $2', [s.societyId, name])).rows[0].code;
+  await decide(s.secretary, await propose(s.ca, (await voucher(s, 'B-2')).id,
+    [{ unit_id: s.u102, amount: 2500 }, { code: await codeOf('Maintenance Charges'), amount: -2300 },
+      { code: await codeOf('Sinking Fund'), amount: -200 }], 'The bill was 2,500'), true);
+  const adv = (await db.query('SELECT amount, remaining FROM opening_advances WHERE unit_id = $1', [s.u102])).rows;
+  assert.deepEqual(adv.map((a) => [Number(a.amount), Number(a.remaining)]), [[1000, 500]]);
+  assert.deepEqual((await openingBills(s)).filter((b) => b[1] === 500), [['OB-0002', 500, 0, 'paid']]);
+  await assertInStep(s);
+  const ready = await show(s);
+  assert.deepEqual([ready.can_undo, ready.undo_blocker], [true, null]);
+
+  await undo(s);
+  await assertNothingLeft(s);
+});
+
+test("an advance go-live put on the app's bill blocks undo, even once that bill gives it back", async () => {
+  // flat 102's transfer fee bill is in the app before approval and go-live's advance pays it. A withdrawn transfer
+  // cancels the fee bill and puts the money back on the advance (043), but the import's use of it cannot be undone:
+  // undo would leave the fee bill's 1200 +600 / 2300 -600 on the books.
+  const s = await society();
+  const asSecretary = (sql, params) => db.transaction(async (tx) => {
+    await tx.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [s.secretary]);
+    return (await tx.query(sql, params)).rows[0];
+  });
+  const fee = (await asSecretary(`SELECT public.charge_flat($1,$2,current_date + 7) AS id`,
+    [s.u102, JSON.stringify([{ rule_key: 'transfer_fee', description: 'Transfer fee', amount: 600 }])])).id;
+  await approve(s, withAdvance());
+  const blocked = 'An opening advance has been used on a bill';
+  await assertBlocked(s, blocked);
+
+  await asSecretary(`SELECT public.cancel_flat_charge($1,'Transfer withdrawn')`, [fee]);
+  const adv = (await db.query('SELECT amount, remaining FROM opening_advances WHERE unit_id = $1', [s.u102])).rows;
+  assert.deepEqual(adv.map((a) => [Number(a.amount), Number(a.remaining)]), [[1000, 1000]]);
+  await assertBlocked(s, blocked);
 });
 
 test("a bill of the app in the import's one-day cycle is not the import's", async () => {

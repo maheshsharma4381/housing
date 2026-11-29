@@ -865,6 +865,25 @@ ALTER TABLE fixed_assets ADD COLUMN IF NOT EXISTS book_import_id UUID REFERENCES
 -- Whether the approval filled last year's balance sheet column (an undo then removes it)
 ALTER TABLE book_imports ADD COLUMN IF NOT EXISTS prior_year_filled BOOLEAN NOT NULL DEFAULT false;
 
+-- Each use the import itself made of an advance it held (import_sync_flat, at go-live or for a correction): the bill
+-- and the amount. The undo checks tell the import's own doing from the app's by it (Ruling R19): a use on the
+-- import's own opening dues bill is undone with it; any other use of its advances depends on the app.
+CREATE TABLE IF NOT EXISTS book_import_advance_uses (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    import_id UUID NOT NULL REFERENCES book_imports(id) ON DELETE CASCADE,
+    advance_id UUID NOT NULL REFERENCES opening_advances(id) ON DELETE CASCADE,
+    bill_id UUID NOT NULL REFERENCES bills(id) ON DELETE CASCADE,
+    amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+CREATE INDEX IF NOT EXISTS idx_book_import_advance_uses_import ON book_import_advance_uses (import_id);
+ALTER TABLE book_import_advance_uses ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS book_import_advance_uses_select ON book_import_advance_uses;
+CREATE POLICY book_import_advance_uses_select ON book_import_advance_uses
+    FOR SELECT USING (EXISTS (SELECT 1 FROM book_imports b WHERE b.id = import_id
+                              AND (can_view_financials(b.society_id) OR can_manage_accounts(b.society_id))));
+REVOKE INSERT, UPDATE, DELETE ON book_import_advance_uses FROM PUBLIC, anon, authenticated;
+
 -- A voucher's key: its date, voucher type (any case) and voucher no, the grouping the checks use
 CREATE OR REPLACE FUNCTION public.book_import_voucher_key(p_date DATE, p_type TEXT, p_no TEXT)
 RETURNS TEXT AS $$
@@ -978,6 +997,7 @@ DECLARE
     v_amount NUMERIC := abs(round(coalesce(p_delta, 0), 2));
     v_bill_no INT := p_bill_no;
     v_bill UUID;
+    v_held JSONB;
     v_adv UUID;
     v_flat TEXT;
     v_open RECORD;
@@ -1004,7 +1024,18 @@ BEGIN
         INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
         VALUES (v_bill, 'Opening balance (dues as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY') || ')', 1,
                 v_amount, v_amount, v_amount);
+        -- ledger_apply_advance takes the flat's held advances first: what it takes from the import's is the import's
+        -- own use of them (R19), told apart from the app's by book_import_advance_uses
+        SELECT coalesce(jsonb_object_agg(a.id, a.remaining), '{}'::jsonb) INTO v_held
+        FROM opening_advances a
+        WHERE a.unit_id = p_unit_id AND a.society_id = v_imp.society_id AND a.book_import_id = p_import_id AND a.remaining > 0;
         PERFORM ledger_apply_advance(v_bill);
+        IF v_held <> '{}'::jsonb THEN
+            INSERT INTO book_import_advance_uses (import_id, advance_id, bill_id, amount)
+            SELECT p_import_id, a.id, v_bill, (v_held ->> a.id::text)::numeric - a.remaining
+            FROM opening_advances a
+            WHERE a.unit_id = p_unit_id AND v_held ? a.id::text AND a.remaining < (v_held ->> a.id::text)::numeric;
+        END IF;
         RETURN v_bill_no + 1;
     END IF;
 
@@ -1034,6 +1065,8 @@ BEGIN
             status = CASE WHEN balance_due - v_alloc <= 0 THEN 'paid' ELSE 'partially_paid' END,
             updated_at = timezone('utc'::text, now())
         WHERE id = v_open.id;
+        -- the import's own use of its advance (R19): on its opening dues bill, or on a bill of the app
+        INSERT INTO book_import_advance_uses (import_id, advance_id, bill_id, amount) VALUES (p_import_id, v_adv, v_open.id, v_alloc);
         v_used := v_used + v_alloc;
     END LOOP;
     -- as 026 step 7
@@ -1952,22 +1985,33 @@ RETURNS SETOF bills AS $$
     WHERE b.id = p_import_id
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
--- What in the app relies on the import, so it cannot be undone (NULL: nothing does), in this order
+-- What in the app relies on the import, so it cannot be undone (NULL: nothing does), in this order. Only the app's
+-- doing counts (Ruling R19): what the import's own go-live and corrections did to its bills and advances (an advance
+-- held for a corrected flat paying its opening dues, another opening dues bill) is undone with it.
 CREATE OR REPLACE FUNCTION public.book_import_undo_blocker(p_import_id UUID)
 RETURNS TEXT AS $$
+    WITH own AS (    -- the import's opening dues bills (a bill of an import undone earlier, in a cycle this import took over, is cancelled)
+        SELECT bl.* FROM import_opening_bills(p_import_id) bl
+    ),
+    uses AS (        -- the import's own uses of its advances
+        SELECT u.advance_id, u.bill_id, u.amount FROM book_import_advance_uses u WHERE u.import_id = p_import_id
+    )
     SELECT CASE
         WHEN EXISTS (SELECT 1 FROM book_import_corrections c WHERE c.import_id = b.id AND c.status = 'submitted') THEN
             'A correction is waiting for the committee'
-        -- each bill as go-live made it: nothing paid or allocated, no late fee (a bill of an import undone earlier,
-        -- whose cycle this import took over, is cancelled already)
-        WHEN EXISTS (SELECT 1 FROM import_opening_bills(b.id) bl
+        -- each bill as the import left it: paid only by the import's advances, nothing allocated, no late fee
+        WHEN EXISTS (SELECT 1 FROM own bl
                      WHERE bl.status <> 'cancelled'
-                       AND (bl.amount_paid <> 0 OR bl.interest_or_late_fee <> 0 OR bl.balance_due <> bl.total_amount
-                            OR bl.status NOT IN ('issued', 'overdue')
+                       AND (bl.interest_or_late_fee <> 0 OR bl.balance_due <> bl.total_amount - bl.amount_paid
+                            OR bl.amount_paid <> coalesce((SELECT sum(u.amount) FROM uses u WHERE u.bill_id = bl.id), 0)
                             OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.bill_id = bl.id))) THEN
             'An opening dues bill has changed since go-live'
+        -- each advance used only by the import, and only on its own bills: a use on a bill of the app (by the app, or
+        -- by go-live on a bill the app already had) cannot be undone, even once that bill gave it back (043
+        -- cancel_flat_charge's advance.returned: the undo would leave its 1200 / 2300 lines behind)
         WHEN EXISTS (SELECT 1 FROM opening_advances a WHERE a.society_id = b.society_id AND a.book_import_id = b.id
-                     AND a.remaining < a.amount) THEN
+                     AND a.amount - a.remaining <> coalesce((SELECT sum(u.amount) FROM uses u WHERE u.advance_id = a.id), 0))
+          OR EXISTS (SELECT 1 FROM uses u WHERE NOT EXISTS (SELECT 1 FROM own bl WHERE bl.id = u.bill_id)) THEN
             'An opening advance has been used on a bill'
         WHEN EXISTS (SELECT 1 FROM expenses e WHERE e.society_id = b.society_id AND e.book_import_id = b.id AND e.status <> 'voided'
                      AND (e.status = 'paid' OR e.amount_settled > 0
@@ -2040,13 +2084,19 @@ BEGIN
     --    approval's lookups are). They are numbered after the society's journals in the originals' order, as one
     --    post_journal call each would number them.
     SELECT count(*) INTO v_next FROM journal_entries WHERE society_id = p_society_id;
+    --    An opening dues bill a correction made took from the flat's held advance (ledger_apply_advance's
+    --    advance.applied, keyed by the bill; the checks made sure nothing else paid it): that is the import's too. Its
+    --    lines carry no party (025's party_entries finds the flat from the bill), so its reversal names the flat.
     SELECT coalesce(jsonb_object_agg(j.id, jsonb_build_object(
-               'id', gen_random_uuid(), 'date', j.entry_date, 'number', 'JV-' || lpad((v_next + j.seq)::text, 6, '0'))),
+               'id', gen_random_uuid(), 'date', j.entry_date, 'number', 'JV-' || lpad((v_next + j.seq)::text, 6, '0'),
+               'party', j.party)),
            '{}'::jsonb)
     INTO v_rev
     FROM (
-        SELECT j.id, j.entry_date, row_number() OVER (ORDER BY j.entry_number) AS seq
+        SELECT j.id, j.entry_date, row_number() OVER (ORDER BY j.entry_number) AS seq, ob.unit_id::text AS party
         FROM journal_entries j
+        LEFT JOIN import_opening_bills(v_imp.id) ob ON j.reference_event_type = 'advance.applied' AND ob.id = j.reference_event_id
+                                                   AND ob.status <> 'cancelled'
         WHERE j.society_id = p_society_id
           AND (   (j.reference_event_type IN ('import.opening', 'import.voucher')
                    AND j.reference_event_id IN (SELECT v.id FROM book_import_vouchers v WHERE v.import_id = v_imp.id))
@@ -2055,7 +2105,8 @@ BEGIN
                    AND j.reference_event_id IN (SELECT a.id FROM opening_advances a
                                                 WHERE a.society_id = p_society_id AND a.book_import_id = v_imp.id))
                OR (j.reference_event_type IN ('import.voucher_reversed', 'import.voucher_corrected')
-                   AND j.reference_event_id IN (SELECT c.id FROM book_import_corrections c WHERE c.import_id = v_imp.id)))
+                   AND j.reference_event_id IN (SELECT c.id FROM book_import_corrections c WHERE c.import_id = v_imp.id))
+               OR ob.id IS NOT NULL)
     ) j;
 
     -- 2. import_reverse_journal(j, 'import.undone', j's id, j's date, 'Import undone: <reason>') for every one, written
@@ -2085,7 +2136,7 @@ BEGIN
            v_narration, x.party_key
     FROM (
         SELECT l.account_id, (r.rev ->> 'id')::uuid AS journal_id, (r.rev ->> 'date')::date AS entry_date, r.rev ->> 'number' AS number,
-               -l.amount AS amount, l.party_key,
+               -l.amount AS amount, coalesce(l.party_key, r.rev ->> 'party') AS party_key,
                row_number() OVER (PARTITION BY l.journal_entry_id ORDER BY l.amount > 0, a.code, l.party_key, l.id) AS seq
         FROM ledger_entries l
         JOIN accounts a ON a.id = l.account_id
