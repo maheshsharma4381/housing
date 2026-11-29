@@ -16,7 +16,14 @@ export interface WriteSheet {
   hidden?: boolean;
   widths?: number[];
   lists?: { range: string; source: string }[];
+  /** Columns (0-based) in text format (@, numFmtId 49): Excel keeps what is typed there as typed, a date included */
+  textColumns?: number[];
+  /** Single cells in text format, such as 'B1' (written even when empty, so the format is there to type into) */
+  textCells?: string[];
 }
+
+// The cellXfs index of the text format in styles.xml
+const TEXT_STYLE = 1;
 
 const NOT_XLSX = 'This is not an Excel file (.xlsx)';
 const enc = new TextEncoder();
@@ -350,30 +357,51 @@ function sheetXml(sheet: WriteSheet): string {
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
 
-  if (sheet.widths && sheet.widths.length) {
+  const widths = sheet.widths ?? [];
+  const textCols = new Set(sheet.textColumns ?? []);
+  const colCount = Math.max(widths.length, ...[...textCols].map(c => c + 1), 0);
+  if (colCount > 0) {
     xml += '<cols>';
-    sheet.widths.forEach((w, i) => {
-      xml += `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`;
-    });
+    for (let i = 0; i < colCount; i++) {
+      const w = widths[i];
+      if (w === undefined && !textCols.has(i)) continue;
+      xml += `<col min="${i + 1}" max="${i + 1}" width="${w ?? 9}"${w === undefined ? '' : ' customWidth="1"'}${textCols.has(i) ? ` style="${TEXT_STYLE}"` : ''}/>`;
+    }
     xml += '</cols>';
   }
 
+  // text cells by row index: their column indexes
+  const textCells = new Map<number, Set<number>>();
+  for (const ref of sheet.textCells ?? []) {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(ref);
+    if (!m) continue;
+    const r = parseInt(m[2], 10) - 1;
+    if (!textCells.has(r)) textCells.set(r, new Set());
+    textCells.get(r)!.add(colIndex(m[1]));
+  }
+  const rowCount = Math.max(sheet.rows.length, ...[...textCells.keys()].map(r => r + 1));
+
   xml += '<sheetData>';
-  sheet.rows.forEach((row, r) => {
+  for (let r = 0; r < rowCount; r++) {
+    const row = sheet.rows[r] ?? [];
+    const textHere = textCells.get(r) ?? new Set<number>();
     let cells = '';
-    row.forEach((v, c) => {
-      if (v === null || v === undefined) return;
+    for (let c = 0; c < Math.max(row.length, ...[...textHere].map(x => x + 1)); c++) {
+      const v = row[c];
       const ref = colLetters(c) + (r + 1);
-      if (typeof v === 'number') {
-        if (Number.isFinite(v)) cells += `<c r="${ref}"><v>${v}</v></c>`;
+      const s = textCols.has(c) || textHere.has(c) ? ` s="${TEXT_STYLE}"` : '';
+      if (v === null || v === undefined) {
+        if (textHere.has(c)) cells += `<c r="${ref}"${s}/>`;
+      } else if (typeof v === 'number') {
+        if (Number.isFinite(v)) cells += `<c r="${ref}"${s}><v>${v}</v></c>`;
       } else if (typeof v === 'boolean') {
-        cells += `<c r="${ref}" t="b"><v>${v ? 1 : 0}</v></c>`;
+        cells += `<c r="${ref}"${s} t="b"><v>${v ? 1 : 0}</v></c>`;
       } else {
-        cells += `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(v)}</t></is></c>`;
+        cells += `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${escapeXml(v)}</t></is></c>`;
       }
-    });
+    }
     if (cells) xml += `<row r="${r + 1}">${cells}</row>`;
-  });
+  }
   xml += '</sheetData>';
 
   if (sheet.lists && sheet.lists.length) {
@@ -449,7 +477,9 @@ export async function writeXlsx(sheets: WriteSheet[], opts?: { compress?: boolea
       '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
       '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>' +
+      // 0: General; 1 (TEXT_STYLE): text, numFmtId 49 ("@"), a built-in format
+      '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>' +
       '</styleSheet>'
   );
   sheets.forEach((s, i) => add(`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s)));

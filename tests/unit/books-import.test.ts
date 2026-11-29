@@ -217,6 +217,27 @@ test('ledgersForHead keeps active ledgers under the head group, and the mapped o
   assert.deepEqual(ledgersForHead('fixed_asset', groups, l), []);
 });
 
+test('the template keeps dates as text and explains assets, the year, the trial balance and dates', () => {
+  const sheets = buildImportTemplate({ society_name: 'S', ledgers: [], flats: [], vendors: [], asset_types: ['Furniture'] });
+  const by = (n: string) => sheets.find(s => s.name === n)!;
+  // Put-to-use date (E), Transactions Date (A) and the trial balance's As on (B1) are text cells
+  assert.deepEqual(by('Ledgers').textColumns, [4]);
+  assert.equal(by('Ledgers').rows[0][4], 'Put-to-use date');
+  assert.deepEqual(by('Transactions').textColumns, [0]);
+  assert.equal(by('Transactions').rows[0][0], 'Date');
+  assert.deepEqual(by('Trial Balance').textCells, ['B1']);
+  assert.equal(by('Trial Balance').rows[0][0], 'As on');
+
+  const how = sheets[0].rows.map(r => String(r[0] ?? '')).join('\n');
+  for (const line of [
+    /One import covers one financial year/,
+    /Fixed assets: one row per asset, Head "Fixed asset"\. Pick its Asset type, enter its Put-to-use date and its Accumulated depreciation/,
+    /only the written-down value, enter that value as the cost and 0 as the accumulated depreciation/,
+    /Put each member and each vendor on its own row, named as in Ledgers; leave out group totals/,
+    /Type dates as DD-MM-YYYY/,
+  ]) assert.match(how, line);
+});
+
 test('correctionProblem matches the database message', () => {
   assert.equal(correctionProblem([{ amount: 100 }, { amount: -90 }]), 'Debits and credits must be equal (difference ₹10.00)');
   assert.equal(correctionProblem([{ amount: -1234567.5 }, { amount: 0 }]), 'Debits and credits must be equal (difference ₹12,34,567.50)');

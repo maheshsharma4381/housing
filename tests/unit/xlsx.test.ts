@@ -98,6 +98,35 @@ test('writes data-validation lists', async () => {
   assert.ok(xml.includes('sqref="B2:B2000"'));
 });
 
+test('text columns and cells keep what is typed as typed (number format 49)', async () => {
+  // en-US Excel reads a typed 01-05-2026 in a General cell as 5 January: a text cell keeps it as typed
+  const bytes = await writeXlsx([
+    { name: 'Lines', rows: [['Date', 'Amount'], ['01-05-2026', 100]], widths: [14, 12], textColumns: [0, 3] },
+    { name: 'TB', rows: [['As on', null], [null], ['Name']], textCells: ['B1', 'C5'] },
+  ]);
+  const files = await unzip(bytes);
+  const styles = dec.decode(files.get('xl/styles.xml'));
+  assert.ok(styles.includes('<cellXfs count="2">'));
+  assert.ok(styles.includes('<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'));
+
+  const lines = dec.decode(files.get('xl/worksheets/sheet1.xml'));
+  assert.ok(lines.includes('<col min="1" max="1" width="14" customWidth="1" style="1"/>'), lines);
+  assert.ok(lines.includes('<col min="2" max="2" width="12" customWidth="1"/>'));
+  assert.ok(lines.includes('<col min="4" max="4" width="9" style="1"/>'));
+  assert.ok(lines.includes('<c r="A2" s="1" t="inlineStr">'));
+  assert.ok(lines.includes('<c r="B2"><v>100</v></c>'));
+
+  const tb = dec.decode(files.get('xl/worksheets/sheet2.xml'));
+  assert.ok(tb.includes('<c r="B1" s="1"/>'), tb);
+  assert.ok(tb.includes('<row r="5"><c r="C5" s="1"/></row>'));
+  assert.ok(!tb.includes('<cols>'));
+
+  // the reader sees the same rows (an empty text cell is blank; C5 widens the sheet to three columns)
+  const sheets = await readXlsx(bytes);
+  assert.deepEqual(sheets[0].rows, [['Date', 'Amount'], ['01-05-2026', 100]]);
+  assert.deepEqual(sheets[1].rows, [['As on', null, null], [null, null, null], ['Name', null, null]]);
+});
+
 test('refuses a file that is not a zip', async () => {
   await assert.rejects(() => readXlsx(new Uint8Array([1, 2, 3])), /not an Excel file/);
 });

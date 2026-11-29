@@ -289,10 +289,13 @@ const HOW_TO_FILL: Cell[][] = [
   ['How to fill this workbook'],
   [null],
   ['1. Fill the three sheets: Ledgers, Transactions and Trial Balance. Do not rename or delete any sheet.'],
-  ['2. Ledgers: one row per account. Pick the Head from the list. Opening balance goes in Opening debit or Opening credit, never both.'],
-  ['3. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
-  ['4. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance.'],
-  ['5. Dates are DD-MM-YYYY. Amounts are plain numbers.'],
+  ['2. One import covers one financial year: openings as on the 31 March before it, then every voucher from 1 April up to the "As on" date.'],
+  ['3. Ledgers: one row per account. Pick the Head from the list. Opening balance goes in Opening debit or Opening credit, never both.'],
+  ['4. Fixed assets: one row per asset, Head "Fixed asset". Pick its Asset type, enter its Put-to-use date and its Accumulated depreciation, and its cost as the Opening debit. The Accumulated depreciation row takes the total as its Opening credit.'],
+  ['   If your books keep only the written-down value, enter that value as the cost and 0 as the accumulated depreciation.'],
+  ['5. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
+  ['6. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance. Put each member and each vendor on its own row, named as in Ledgers; leave out group totals such as Sundry Debtors.'],
+  ['7. Type dates as DD-MM-YYYY, for example 01-05-2026 for 1 May 2026: the date cells are text, so Excel keeps them as typed. Amounts are plain numbers.'],
   ['Fund / Reserve covers share capital and the Income & Expenditure account.'],
   [null],
   ['Example 1: a bill'],
@@ -332,9 +335,11 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
   ];
   if (data.flats.length) ledgerLists.push({ range: `C2:C${LEDGER_LIST_ROWS}`, source: listRef('D', data.flats.length) });
 
+  // The date cells are text: a DD-MM-YYYY typed into a General cell is read by the computer's own date order (en-US
+  // Excel makes 01-05-2026 the 5th of January); as text it reaches parseDate as typed
   return [
     { name: 'How to fill', rows: [[`Society: ${data.society_name}`], ...HOW_TO_FILL], widths: [120] },
-    { name: 'Ledgers', rows: ledgerRows, widths: [30, 22, 10, 36, 16, 24, 16, 16], lists: ledgerLists },
+    { name: 'Ledgers', rows: ledgerRows, widths: [30, 22, 10, 36, 16, 24, 16, 16], lists: ledgerLists, textColumns: [4] },
     {
       name: 'Transactions',
       rows: [TXN_HEADERS],
@@ -343,8 +348,9 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
         { range: `B2:B${LINE_LIMIT + 1}`, source: listRef('C', VOUCHER_TYPES.length) },
         { range: `D2:D${LINE_LIMIT + 1}`, source: `=Ledgers!$A$2:$A$${LEDGER_LIST_ROWS}` },
       ],
+      textColumns: [0],
     },
-    { name: 'Trial Balance', rows: [['As on', null], [null], TB_HEADERS], widths: [36, 16, 16] },
+    { name: 'Trial Balance', rows: [['As on', null], [null], TB_HEADERS], widths: [36, 16, 16], textCells: ['B1'] },
     { name: '_sahvaas', rows: hidden, hidden: true },
   ];
 }
