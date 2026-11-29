@@ -32,7 +32,7 @@
 
 ## Choices (decided here; the spec leaves them open or is out of date)
 
-- **Flat with no owner.** Spec 5.3 says that recording a payment for a flat with no owner fails. Migration 033 since made `payments.user_id` nullable: "the owner who joins takes the payment". `record_payment` follows 033: `user_id` is the active `resident_owner`, else `units.current_owner_id`, else NULL.
+- **Flat with no owner.** Spec 5.3 says that recording a payment for a flat with no owner fails. Migration 033 since made `payments.user_id` nullable: "the owner who joins takes the payment". `record_payment` follows 033: `user_id` is the active `resident_owner`, else NULL, as `record_bank_receipt` (no `units.current_owner_id` fallback: that is the seller while an owner change waits; final review M3).
 - **Function arguments.** Member and committee entries take method details as one JSONB argument, `p_details`, with keys `reference`, `cheque_number`, `cheque_bank`, `cheque_date`, `received_by_user_id`, `received_by_name`.
 - **Cleared and Bounced.** These are `verify_payment` on a cheque: approve means Cleared, reject means Bounced. The function sets `cleared_at` / `cleared_by` on approve. On reject it prefixes the notes with `Cheque bounced: `.
 - **Withdraw.** Withdrawing sets `status = 'rejected'` and `verification_notes = 'Withdrawn by member'`, with no notification.
