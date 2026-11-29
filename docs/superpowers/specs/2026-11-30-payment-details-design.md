@@ -48,7 +48,8 @@ The owner wants:
 - A member clearing a late fee by typing an earlier date with no one checking it.
 - A cheque counted as paid before it clears.
 - Any payment reaching the books without a verified status, or a receipt existing for money not received.
-- A committee member verifying the payment for their own flat on their own (see Call 6).
+- A payment verified on someone's word alone when the bank statement could prove it: the Accountant verifies UPI, net
+  banking and cheques against the statement.
 
 ## 3. How it works today (what this builds on)
 
@@ -111,8 +112,13 @@ decision), which may differ from `cheque_date`.
 |---|---|---|
 | UPI | the UTR | exactly 12 digits |
 | Net banking | the UTR / reference no. | 6–22 letters or digits |
-| Cheque | `CHQ <cheque no> <bank>` | built by the server |
+| Cheque | `CHQ <cheque no> <cheque date YYYYMMDD> <amount>` | built by the server; the bank name stays out because free text ("HDFC" / "HDFC Bank") would let one cheque in twice |
 | Cash | `CASH-<YYYYMMDD>-<6 chars>` | built by the server |
+
+A bounced or withdrawn cheque frees its reference, so a cheque presented again is entered again.
+
+Pending rows that exist when 047 runs get `entered_by = user_id` and `entered_as = 'member'` and stay valid as they are;
+the new date and amount rules apply to new entries only.
 
 ### 5.2 Member: "Record a payment"
 
@@ -158,22 +164,41 @@ The payment belongs to the flat's owner (the `resident_owner` membership, else `
   - Cleared verifies the payment: receipt, allocation, books. The journal date stays `payment_date`.
   - Bounced needs a reason and becomes `rejected` with "Cheque bounced: <reason>". The member is told. The bill stays
     unpaid, and the reference is free again.
-- **Bank statement**: a credit whose narration contains a pending cheque's number with the same amount is matched like
-  a UTR. "Verify all matched" clears it.
+- **Bank account**: as on today's Payments screen, Verify and Cleared ask which bank account the money reached when the
+  society has more than one (`set_payment_bank`). With one bank account, it is used without asking. Cash goes to Cash
+  in Hand.
+- **Bank statement**: a credit whose narration contains a pending cheque's number **and** has the same amount, dated from
+  the payment date up to 15 days later, is matched like a UTR. A number without the amount is not matched. Without the
+  number, the same-amount suggestion (needs a person's confirmation) uses the same 15-day window for cheques; other
+  methods keep 3 days.
+- **Paths without a dialog** (`verify_matched_payments`, `record_bank_receipt`): the bank line is the evidence.
+  - A matched cheque counts as Cleared: `cleared_at` / `cleared_by` are set to the verifier.
+  - The late fee waiver is applied automatically when the **bank line's date** is on or before the bill's due date.
+- **Cash handed to someone**: the person named in "Handed to" also gets their own notification ("Cash from Flat 101:
+  ₹5,000 — did you receive it?"). Any committee member may verify it, including that person, since they hold the cash.
 
 ### 5.5 Late fees follow the payment date
 
-- `run_late_fees` skips a bill when the flat's pending payments dated on or before the bill's due date cover the bill's
-  balance. If such a payment is later rejected or bounces, the next nightly run charges the fee as usual (the bill is still
-  past due with no fee applied).
-- If pending on-time payments cover only part of the balance, a percentage fee is charged on the uncovered part, and a
-  flat fee is charged in full.
-- **Waiver on verify.** When the committee verifies a payment dated on or before the due date of a bill that already
-  carries a late fee (charged before the member reported the payment), the verify dialog offers "Remove the late fee of
-  ₹X on bill B-…" (ticked by default). The date is the member's word, so the committee checks it against the bank or
-  cheque before keeping it ticked. Waiving reduces the bill's late fee and balance and posts Dr 4100 / Cr 1200 with the
-  flat as party (`bill.late_fee_waived`), before the payment is allocated. The amount is stored in `late_fee_waived` and
-  the audit log.
+- **Which pending money counts for which bill.** For each flat, the nightly run lays its pending payments over its
+  overdue bills in the same order `verify_payment` would allocate them: the payment's chosen bill first, then oldest due
+  date. Each rupee is counted once. A payment counts toward a bill only if its date is on or before that bill's due
+  date; otherwise it moves on to the next bill without covering this one.
+- A bill fully covered this way gets no late fee that night. If the covering payment is later rejected or bounces, the
+  next nightly run charges the fee as usual (the bill is still past due with no fee applied).
+- A bill partly covered gets a percentage fee on the uncovered part only. A flat fee is charged in full if anything is
+  uncovered.
+- **Waiver on verify.** The same rule decides the waiver, so the result matches what the nightly run would have done had
+  it known about the payment. When the committee verifies a payment dated on or before the due date of a bill that
+  already carries a late fee (charged before the member reported the payment), the verify dialog offers "Remove ₹X of
+  the late fee on bill B-…", ticked by default. X is the fee minus what the partial-cover rule above would charge:
+  - the whole fee if the payment covers the bill's balance before the fee;
+  - the covered share of a percentage fee;
+  - nothing for a flat fee on a part payment.
+
+  The date is the member's word, so the committee checks it against the bank or cheque before keeping it ticked.
+  Waiving reduces the bill's late fee and balance and posts Dr 4100 / Cr 1200 with the flat as party
+  (`bill.late_fee_waived`), before the payment is allocated. The amount is stored in `late_fee_waived` and the audit
+  log.
 
 ### 5.6 Receipt
 
@@ -201,6 +226,25 @@ their payments as today.
 - On the resident screen, a **Committee** link back to `/society` for a user with a committee role there.
 - No change to login: committee members still land on `/society`.
 
+### 5.9 Who verifies (owner's decision)
+
+The owner: "sabhi member ka accountant payment verify karega": the society's Accountant verifies every member's
+payment, committee members' own flats included, when they reconcile the bank statement or check it earlier.
+
+- **Who may verify, clear, bounce, reject and record**: `can_keep_books(society)`. That is the committee (Secretary,
+  Chairman, Treasurer, society admin), the committee member made Accountant, and an outside CA holding the accounts
+  permission. Today `verify_payment` and `verify_matched_payments` allow only the committee
+  (`is_society_admin`). They widen to `can_keep_books`, and `record_bank_receipt` then verifies at once for the
+  Accountant too, instead of leaving it "waiting for the committee to verify".
+- **The usual path for UPI, net banking and cheques**: the Accountant imports the bank statement. Matched lines (UTR or
+  cheque number, same amount) are verified with "Verify all matched", which also clears matched cheques. The Payments
+  screen's own Verify / Cleared buttons stay for anyone above who checks the bank another way.
+- **Cash** never appears in the statement. The committee member who took it records it (verified at once). A member's
+  cash entry is verified by whoever above confirms the cash was received.
+- **No own-flat rule**: the bank statement is the evidence, not the verifier's word. The audit log names who verified
+  every payment.
+- The Payments screen and its badge show for the Accountant as well as the committee.
+
 ## 6. Invariants
 
 1. A payment reaches the books only on verification (cash recorded by the committee is verified in the same step).
@@ -211,7 +255,9 @@ their payments as today.
 5. A late fee is never charged on a bill whose balance is covered by on-time pending payments, and is charged once
    those are rejected.
 6. A member writes payments only through `submit_payment` / `withdraw_payment`. The insert policy is gone.
-7. A committee member cannot verify, clear, or record-as-verified a payment for a flat they hold (Call 6).
+7. Verifying, clearing and recording-as-verified are open to the society's Accountant (an outside CA with the accounts
+   permission, or the committee member made Accountant) and to the committee, for every flat, committee members' own
+   flats included (owner's decision, 5.9).
 
 ## 7. Constraints
 
@@ -231,9 +277,18 @@ their payments as today.
 4. Bank-statement matching also covers cheque numbers.
 5. Late fee waiver is offered, ticked by default, only when the verified payment's date is on or before that bill's due
    date.
-6. A committee member cannot verify, clear or record-as-verified a payment for their own flat; another committee member
-   must. A society whose only committee member owns a flat would be stuck (see open question).
-7. The cash reference is generated; cheque references are `CHQ <no> <bank>`.
+6. (Replaced by the owner's decision in 5.9: no own-flat rule; the Accountant verifies everyone's payments against the
+   bank statement.)
+7. The cash reference is generated. A cheque's reference is `CHQ <no> <cheque date> <amount>`; the bank name stays out
+   of it so that "HDFC" and "HDFC Bank" cannot let one cheque in twice.
+8. Pending money counts toward overdue bills in the order `verify_payment` allocates it, once per rupee, and only
+   toward bills due on or after the payment's date. The waiver uses the same rule, so verifying late gives the same
+   result as the nightly run would have.
+9. Bank-statement paths verify without a dialog: a matched cheque counts as Cleared, and the waiver follows the bank
+   line's date.
+10. A cheque matches the statement on its number **and** amount, from the payment date up to 15 days later.
+11. Verify and Cleared ask for the bank account only when the society has more than one, as today.
+12. The person named in "Handed to" for cash gets their own notification and may verify it.
 
 ## 9. Left to the builder
 
@@ -241,5 +296,5 @@ their payments as today.
 - How the resident and committee screens share the method-details form.
 - Test cases, including: a member's part payment; an overpayment to Advance; a duplicate UTR; a cheque cleared and a
   cheque bounced; a committee cash entry; picking a member's pending entry instead of a duplicate; late fee skipped,
-  then charged after a rejection; the waiver posting; the own-flat block; the bank match by cheque number; the receipt
+  then charged after a rejection; the waiver posting; the Accountant verifying (and an outsider refused); the bank match by cheque number; the receipt
   text per method.
