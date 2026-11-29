@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PAYMENT_METHODS, paymentFormProblem, paymentDetails, methodLine, paymentStatusLabel, extraNote, todayIST, emptyPaymentForm,
+  verifiableFromRecord, comesThroughBank, lateFeeRemovedNote,
   type PaymentForm,
 } from '../../src/lib/payment-details.ts';
 
@@ -129,4 +130,22 @@ test('emptyPaymentForm starts dated today', () => {
   assert.equal(e.date, '2026-11-30');
   assert.equal(e.chequeDate, '2026-11-30');
   assert.equal(e.method, 'cheque');
+});
+
+test('Record payment: only cash, UPI and net banking can be verified there; a cheque waits to clear (I2)', () => {
+  assert.equal(verifiableFromRecord('cash'), true);
+  assert.equal(verifiableFromRecord('upi'), true);
+  assert.equal(verifiableFromRecord('neft_rtgs'), true);
+  assert.equal(verifiableFromRecord('cheque'), false);
+});
+
+test('cash never comes through the bank (I3)', () => {
+  assert.deepEqual((['upi', 'neft_rtgs', 'cheque', 'cash'] as const).filter(comesThroughBank), ['upi', 'neft_rtgs', 'cheque']);
+});
+
+test('lateFeeRemovedNote (M2)', () => {
+  assert.equal(lateFeeRemovedNote(268.5), 'Late fee of ₹268.50 removed');
+  assert.equal(lateFeeRemovedNote('1000'), 'Late fee of ₹1,000 removed');
+  assert.equal(lateFeeRemovedNote(0), null);
+  assert.equal(lateFeeRemovedNote(undefined), null);
 });

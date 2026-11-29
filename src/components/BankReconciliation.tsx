@@ -6,6 +6,7 @@ import { formatINR } from '../lib/inr';
 import { parseBankStatement, ParsedStatement } from '../lib/bank-statement';
 import { notify } from '../lib/notify';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../lib/banks';
+import { comesThroughBank, type PaymentMethod } from '../lib/payment-details';
 import { Banner } from './Banner';
 import { EmptyState } from './EmptyState';
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, EyeOff, FileUp, Landmark, Link2, Loader2, Plus, Sparkles, Unlink } from 'lucide-react';
@@ -92,8 +93,10 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                  vendor_payment:reconciled_vendor_payment_id (payment_number, expense:expense_id (title)),
                  challan:reconciled_challan_id (challan_number)`)
         .eq('bank_account_id', accountId).order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).limit(500),
-      supabase.from('payments').select('id, payment_number, amount, payment_date, transaction_reference_utr, unit:unit_id (unit_number)')
-        .eq('society_id', societyId).in('status', ['pending_verification', 'verified']).order('payment_date', { ascending: false }).limit(1000),
+      // cash never comes through the bank, so it is no candidate for a credit (link_bank_line refuses it)
+      supabase.from('payments').select('id, payment_number, amount, payment_date, transaction_reference_utr, payment_method, unit:unit_id (unit_number)')
+        .eq('society_id', societyId).in('status', ['pending_verification', 'verified']).neq('payment_method', 'cash')
+        .order('payment_date', { ascending: false }).limit(1000),
       supabase.from('vendor_payments').select('id, payment_number, amount, paid_on, reference, expense:expense_id (title)')
         .eq('society_id', societyId).eq('status', 'recorded').order('paid_on', { ascending: false }).limit(500),
       supabase.from('tds_challans').select('id, challan_number, amount, paid_on').eq('society_id', societyId).order('paid_on', { ascending: false }).limit(200),
@@ -101,11 +104,11 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
     if (sRes.error) setError(sRes.error.message);
     else setSummary(sRes.data as Summary);
     setLines((lRes.data ?? []) as unknown as Line[]);
-    type P = { id: string; payment_number: string; amount: number; payment_date: string; transaction_reference_utr: string; unit: { unit_number: string } | null };
+    type P = { id: string; payment_number: string; amount: number; payment_date: string; transaction_reference_utr: string; payment_method: PaymentMethod; unit: { unit_number: string } | null };
     type V = { id: string; payment_number: string; amount: number; paid_on: string; reference: string | null; expense: { title: string } | null };
     type C = { id: string; challan_number: string; amount: number; paid_on: string };
     setCandidates([
-      ...((pRes.data ?? []) as unknown as P[]).map(p => ({ kind: 'payment' as const, id: p.id, amount: Number(p.amount), date: p.payment_date,
+      ...((pRes.data ?? []) as unknown as P[]).filter(p => comesThroughBank(p.payment_method)).map(p => ({ kind: 'payment' as const, id: p.id, amount: Number(p.amount), date: p.payment_date,
         label: `Flat ${p.unit?.unit_number ?? '—'} · ${p.payment_number} · UTR ${p.transaction_reference_utr}` })),
       ...((vRes.data ?? []) as unknown as V[]).map(v => ({ kind: 'vendor_payment' as const, id: v.id, amount: Number(v.amount), date: v.paid_on,
         label: `${v.payment_number} · ${v.expense?.title ?? 'Vendor'}${v.reference ? ` · ${v.reference}` : ''}` })),

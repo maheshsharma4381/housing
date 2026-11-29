@@ -114,6 +114,25 @@ export function extraNote(amount: number, outstanding: number): string | null {
   return extra > 0 ? `${formatINR(extra)} more than due will be kept as an advance for future bills` : null;
 }
 
+/**
+ * Record payment's "Verify this one": cash, UPI and net banking can be verified there. A cheque is not verified until
+ * it clears (Cleared in To verify, or the bank statement), so it shows "Already entered — waits to clear".
+ */
+export function verifiableFromRecord(method: PaymentMethod): boolean {
+  return method !== 'cheque';
+}
+
+/** Money that can show up on a bank statement: everything but cash. */
+export function comesThroughBank(method: PaymentMethod): boolean {
+  return method !== 'cash';
+}
+
+/** What committee cash says after it was recorded, when its verification removed a late fee. */
+export function lateFeeRemovedNote(waived: number | string | null | undefined): string | null {
+  const amount = Number(waived ?? 0);
+  return Number.isFinite(amount) && amount > 0 ? `Late fee of ${formatINR(amount)} removed` : null;
+}
+
 /** Today's date in India (YYYY-MM-DD): the payment date checks use India's date wherever the phone is. */
 export function todayIST(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);

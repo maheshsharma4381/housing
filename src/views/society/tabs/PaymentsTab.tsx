@@ -13,7 +13,10 @@ import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/b
 import { QrCode, CheckCircle2, XCircle, Receipt, MessageCircle, Plus, X } from 'lucide-react';
 import { useAuth, COMMITTEE_ROLES } from '../../../context/AuthContext';
 import { PaymentDetailsForm } from '../../../components/PaymentDetailsForm';
-import { emptyPaymentForm, methodLine, paymentDetails, paymentFormProblem, paymentStatusLabel, todayIST, type PaymentForm } from '../../../lib/payment-details';
+import {
+  emptyPaymentForm, lateFeeRemovedNote, methodLine, paymentDetails, paymentFormProblem, paymentStatusLabel, todayIST, verifiableFromRecord,
+  type PaymentForm,
+} from '../../../lib/payment-details';
 import { Banner } from '../../../components/Banner';
 import { PageHeader } from '../../../components/ui/PageHeader';
 import { Card, CardHeader } from '../../../components/ui/Card';
@@ -53,7 +56,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
   const [recForm, setRecForm] = useState<PaymentForm>(() => emptyPaymentForm(isCommittee ? 'cash' : 'cheque', '', todayIST()));
   const [recError, setRecError] = useState<string | null>(null);
   const [recSaving, setRecSaving] = useState(false);
-  const [recDone, setRecDone] = useState<{ paymentId: string; receipt: string } | null>(null);
+  const [recDone, setRecDone] = useState<{ paymentId: string; receipt: string; lateFeeWaived: number } | null>(null);
   const today = todayIST();
 
   const unitNumber = (id: string) => units.find(u => u.id === id)?.unit_number ?? '—';
@@ -182,10 +185,10 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
     });
     setRecSaving(false);
     if (rpcErr) { setRecError(rpcErr.message); return; }
-    const r = data as { payment_id: string; status: string; receipt_number?: string };
+    const r = data as { payment_id: string; status: string; receipt_number?: string; late_fee_waived?: number };
     load();
     onChanged();
-    if (r.status === 'verified') setRecDone({ paymentId: r.payment_id, receipt: r.receipt_number ?? '' });
+    if (r.status === 'verified') setRecDone({ paymentId: r.payment_id, receipt: r.receipt_number ?? '', lateFeeWaived: Number(r.late_fee_waived ?? 0) });
     else { setRecording(false); toast.success(`Cheque recorded for flat ${unitNumber(recUnit)}. It stays in To verify until it clears.`); }
   };
 
@@ -331,6 +334,9 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
             {recDone ? (
               <div className="space-y-4">
                 <p className="text-[13px] text-fg">Recorded and verified for flat {unitNumber(recUnit)}.</p>
+                {lateFeeRemovedNote(recDone.lateFeeWaived) && (
+                  <p className="text-[13px] text-success">{lateFeeRemovedNote(recDone.lateFeeWaived)}</p>
+                )}
                 <Link href={`/receipt/${recDone.paymentId}`} className="inline-flex items-center gap-1 text-[13px] text-brand hover:underline">
                   <Receipt className="w-4 h-4" aria-hidden="true" /> Receipt {recDone.receipt}
                 </Link>
@@ -351,8 +357,15 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
                       {recPending.map(p => (
                         <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                           <span className="min-w-0 text-fg"><span className="tabular-nums font-semibold">{formatINR(p.amount)}</span> · {fmtDate(p.payment_date)} · {methodLine(p)}</span>
-                          {asksBank(p) && bankSelect(p)}
-                          <Button size="sm" variant="secondary" disabled={busyId !== null} onClick={() => { setRecording(false); void approve(p); }}>Verify this one</Button>
+                          {verifiableFromRecord(p.payment_method) ? (
+                            <>
+                              {asksBank(p) && bankSelect(p)}
+                              <Button size="sm" variant="secondary" disabled={busyId !== null} onClick={() => { setRecording(false); void approve(p); }}>Verify this one</Button>
+                            </>
+                          ) : (
+                            // a cheque is verified only when it clears (Cleared in To verify, or the bank statement)
+                            <span className="text-fg-muted">Already entered — waits to clear</span>
+                          )}
                         </li>
                       ))}
                     </ul>
