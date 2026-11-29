@@ -5,7 +5,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, asUser } from './harness.mjs';
-import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear } from './books-import-helpers.mjs';
+import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear, lockProbe } from './books-import-helpers.mjs';
 
 let db;
 let tags = 0;
@@ -432,4 +432,18 @@ test('a Ledgers name Sahvaas cannot give a ledger is a problem', async () => {
   const rowOf = (name) => d.ledgers.find((l) => l.name === name).row;
   assert.deepEqual((await show(s)).problems, [' Q ', 'L'.repeat(129)].map((name) =>
     ({ sheet: 'Ledgers', row: rowOf(name), message: 'A name must be 2 to 128 characters' })));
+});
+
+// ---------------------------------------------------------------- final review fixes
+
+test('approval locks the society before it checks the import again', async () => {
+  // post_journal locks the society to number a journal: holding it first, no entry dated on or before the cut-off
+  // can slip in between the checks and the posting
+  const s = await society();
+  await submitImport(db, s.ca, s.societyId);
+  const held = await lockProbe(db, 'book_import_problem_list', 'UUID, JSONB', 'TABLE (sheet TEXT, row_no INT, message TEXT, ord BIGINT)', {
+    society: `SELECT xmax FROM societies WHERE id = '${s.societyId}'`,
+  }, () => decide(s, s.secretary, true));
+  assert.deepEqual(held, { society: true });
+  assert.equal((await show(s)).status, 'approved');
 });

@@ -934,16 +934,49 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
+-- The import's opening dues cycle, a one-day cycle on go-live (D + 1), found by its period (uq_society_billing_cycle):
+-- its own; else an undone import's for the same day, taken over (its bills are cancelled; a society has one cycle
+-- per period); else a new one
+CREATE OR REPLACE FUNCTION public.import_dues_cycle(p_import_id UUID)
+RETURNS UUID AS $$
+DECLARE
+    v_imp book_imports%ROWTYPE;
+    v_live DATE;
+    v_cycle UUID;
+BEGIN
+    SELECT * INTO v_imp FROM book_imports WHERE id = p_import_id;
+    v_live := v_imp.as_of + 1;
+    SELECT id INTO v_cycle FROM billing_cycles
+    WHERE society_id = v_imp.society_id AND period_start = v_live AND period_end = v_live AND book_import_id = p_import_id;
+    IF v_cycle IS NULL THEN
+        UPDATE billing_cycles SET book_import_id = p_import_id
+        WHERE society_id = v_imp.society_id AND period_start = v_live AND period_end = v_live
+          AND book_import_id IN (SELECT b.id FROM book_imports b WHERE b.society_id = v_imp.society_id AND b.status = 'undone')
+        RETURNING id INTO v_cycle;
+    END IF;
+    IF v_cycle IS NULL THEN
+        INSERT INTO billing_cycles (society_id, cycle_name, period_start, period_end, due_date, status, book_import_id)
+        VALUES (v_imp.society_id, 'Opening balance (dues)', v_live, v_live, v_live, 'published', p_import_id)
+        RETURNING id INTO v_cycle;
+    END IF;
+    RETURN v_cycle;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
 -- A flat's balance on D, or a change to it, becomes the app's own items. p_delta: debit positive, credit negative.
---   more dues: an opening dues bill, posting nothing (the import's party lines hold it), then any advance it can use
+--   more dues: an opening dues bill in p_cycle (import_dues_cycle) numbered OB-<p_bill_no>, posting nothing (the
+--              import's party lines hold it), then any advance it can use
 --   an advance: held for the flat (moved from 1200 to 2300 for it), then used on its open bills oldest first (026 steps 4, 7)
-CREATE OR REPLACE FUNCTION public.import_sync_flat(p_import_id UUID, p_unit_id UUID, p_delta NUMERIC)
-RETURNS VOID AS $$
+-- The caller works the cycle and the first OB- number out once (the society is locked) and passes them along: returns
+-- the number the next opening dues bill takes. NULLs are worked out here.
+DROP FUNCTION IF EXISTS public.import_sync_flat(UUID, UUID, NUMERIC);
+CREATE OR REPLACE FUNCTION public.import_sync_flat(p_import_id UUID, p_unit_id UUID, p_delta NUMERIC, p_cycle UUID, p_bill_no INT)
+RETURNS INT AS $$
 DECLARE
     v_imp book_imports%ROWTYPE;
     v_live DATE;
     v_amount NUMERIC := abs(round(coalesce(p_delta, 0), 2));
-    v_cycle UUID;
+    v_bill_no INT := p_bill_no;
     v_bill UUID;
     v_adv UUID;
     v_flat TEXT;
@@ -952,39 +985,27 @@ DECLARE
     v_alloc NUMERIC;
 BEGIN
     IF v_amount = 0 THEN
-        RETURN;
+        RETURN p_bill_no;
     END IF;
     SELECT * INTO v_imp FROM book_imports WHERE id = p_import_id;
     v_live := v_imp.as_of + 1;
 
     IF p_delta > 0 THEN
-        SELECT id INTO v_cycle FROM billing_cycles WHERE book_import_id = p_import_id;
-        IF v_cycle IS NULL THEN
-            -- an undone import's cycle for the same go-live day (its bills cancelled) is taken over: a society has
-            -- one cycle per period
-            UPDATE billing_cycles SET book_import_id = p_import_id
-            WHERE society_id = v_imp.society_id AND period_start = v_live AND period_end = v_live
-              AND book_import_id IN (SELECT b.id FROM book_imports b WHERE b.society_id = v_imp.society_id AND b.status = 'undone')
-            RETURNING id INTO v_cycle;
-        END IF;
-        IF v_cycle IS NULL THEN
-            INSERT INTO billing_cycles (society_id, cycle_name, period_start, period_end, due_date, status, book_import_id)
-            VALUES (v_imp.society_id, 'Opening balance (dues)', v_live, v_live, v_live, 'published', p_import_id)
-            RETURNING id INTO v_cycle;
+        IF v_bill_no IS NULL THEN
+            v_bill_no := next_society_number(v_imp.society_id, 'bills', 'bill_number', 'OB-');
         END IF;
         -- the payer is set after the insert, so the new-bill notification (030) stays quiet: imported dues are not news
         INSERT INTO bills (society_id, cycle_id, unit_id, user_id, bill_number, bill_date, due_date,
                            subtotal_amount, total_amount, amount_paid, balance_due, status, is_opening_balance)
-        VALUES (v_imp.society_id, v_cycle, p_unit_id, NULL,
-                'OB-' || lpad(next_society_number(v_imp.society_id, 'bills', 'bill_number', 'OB-')::text, 4, '0'),
-                v_live, v_live, v_amount, v_amount, 0, v_amount, 'issued', true)
+        VALUES (v_imp.society_id, coalesce(p_cycle, import_dues_cycle(p_import_id)), p_unit_id, NULL,
+                'OB-' || lpad(v_bill_no::text, 4, '0'), v_live, v_live, v_amount, v_amount, 0, v_amount, 'issued', true)
         RETURNING id INTO v_bill;
         UPDATE bills SET user_id = opening_unit_owner(p_unit_id) WHERE id = v_bill;
         INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
         VALUES (v_bill, 'Opening balance (dues as on ' || to_char(v_imp.as_of, 'DD-Mon-YYYY') || ')', 1,
                 v_amount, v_amount, v_amount);
         PERFORM ledger_apply_advance(v_bill);
-        RETURN;
+        RETURN v_bill_no + 1;
     END IF;
 
     v_flat := party_name(v_imp.society_id, 'flat', p_unit_id::text);
@@ -1024,6 +1045,7 @@ BEGIN
                 jsonb_build_object('code', '2300', 'amount', v_used, 'party', p_unit_id::text),
                 jsonb_build_object('code', '1200', 'amount', -v_used, 'party', p_unit_id::text)));
     END IF;
+    RETURN p_bill_no;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
@@ -1037,8 +1059,10 @@ DECLARE
     v_amount NUMERIC := -round(coalesce(p_balance, 0), 2);
 BEGIN
     SELECT * INTO v_imp FROM book_imports WHERE id = p_import_id;
+    -- the society's expenses (idx_expenses_society_id), not every society's
     SELECT * INTO v_old FROM expenses
-    WHERE book_import_id = p_import_id AND vendor_id = p_vendor_id AND is_opening_balance AND status <> 'voided'
+    WHERE society_id = v_imp.society_id AND book_import_id = p_import_id AND vendor_id = p_vendor_id AND is_opening_balance
+      AND status <> 'voided'
     FOR UPDATE;
     IF v_old.id IS NOT NULL THEN
         IF v_old.status = 'paid' OR v_old.amount_settled > 0 THEN
@@ -1090,6 +1114,8 @@ DECLARE
     v_vouchers JSONB;
     v_prior JSONB;
     v_prior_filled BOOLEAN := false;
+    v_cycle UUID;
+    v_bill_no INT;
 BEGIN
     IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
         RAISE EXCEPTION 'Only the society committee can approve the import';
@@ -1117,6 +1143,10 @@ BEGIN
             'Books import sent back: ' || v_note, v_society, 'opening', v_imp.id);
         RETURN books_import(p_society_id);
     END IF;
+
+    -- The society first, as post_journal and verify_payment lock it: no app entry dated on or before D, no bill or
+    -- payment for a flat, can come in between the checks below and the posting (journal numbers need it too)
+    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;
 
     -- The checks again: no problems, then (below) a trial balance that matches
     SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) INTO v_targets FROM book_import_targets(v_imp.id) t;
@@ -1189,8 +1219,7 @@ BEGIN
     -- 2 and 3. The opening and every voucher, one journal each, written together rather than one post_journal call
     -- each. Here a voucher is known by its first row (the opening by 0). The journals are numbered the opening
     -- first, then by date and first row; each line keeps post_journal's running balance.
-    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;  -- journal numbers, as post_journal
-    SELECT count(*) INTO v_next FROM journal_entries WHERE society_id = p_society_id;
+    SELECT count(*) INTO v_next FROM journal_entries WHERE society_id = p_society_id;  -- the society is locked (above)
     SELECT jsonb_object_agg(v.first_row::text, jsonb_build_object(
                'id', gen_random_uuid(), 'journal', CASE WHEN v.posts THEN gen_random_uuid() END, 'key', v.voucher_key,
                'date', v.entry_date, 'type', v.voucher_type, 'no', v.voucher_no, 'narration', v.narration,
@@ -1295,7 +1324,8 @@ BEGIN
         'Imported opening assets at their written-down value: accumulated depreciation as on '
             || to_char(v_imp.fy_start - 1, 'DD-Mon-YYYY') || ' set off against cost', v_lines);
 
-    -- Each flat's and vendor's balance on D (each target ends on the old figure) becomes the app's own items
+    -- Each flat's and vendor's balance on D (each target ends on the old figure) becomes the app's own items: the
+    -- opening dues cycle and the first OB- number worked out once, at the first flat that owes
     FOR v_row IN
         SELECT u.id, x.ends
         FROM (SELECT substr(r ->> 'key', 3)::uuid AS unit_id, (r ->> 'ours')::numeric + (r ->> 'difference')::numeric AS ends
@@ -1305,7 +1335,11 @@ BEGIN
         WHERE x.ends <> 0
         ORDER BY w.name, u.unit_number
     LOOP
-        PERFORM import_sync_flat(v_imp.id, v_row.id, v_row.ends);
+        IF v_row.ends > 0 AND v_cycle IS NULL THEN
+            v_cycle := import_dues_cycle(v_imp.id);
+            v_bill_no := next_society_number(p_society_id, 'bills', 'bill_number', 'OB-');
+        END IF;
+        v_bill_no := import_sync_flat(v_imp.id, v_row.id, v_row.ends, v_cycle, v_bill_no);
     END LOOP;
     FOR v_row IN
         SELECT v.id, x.ends
@@ -1468,6 +1502,8 @@ CREATE TABLE IF NOT EXISTS book_import_corrections (
 );
 -- One waiting correction per voucher
 CREATE UNIQUE INDEX IF NOT EXISTS uq_book_import_correction_waiting ON book_import_corrections (voucher_id) WHERE status = 'submitted';
+-- An import's waiting corrections (books_import() and the undo checks read them), without a scan of every import's
+CREATE INDEX IF NOT EXISTS idx_book_import_corrections_import ON book_import_corrections (import_id) WHERE status = 'submitted';
 ALTER TABLE book_import_corrections ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS book_import_corrections_select ON book_import_corrections;
 CREATE POLICY book_import_corrections_select ON book_import_corrections
@@ -1784,6 +1820,8 @@ DECLARE
     v_journal UUID;
     v_row RECORD;
     v_balance NUMERIC;
+    v_cycle UUID;
+    v_bill_no INT;
 BEGIN
     -- the import first, locked: an undo locks it too, so a correction is never posted while the import is
     -- reversed (Ruling R12)
@@ -1823,6 +1861,9 @@ BEGIN
         RETURN books_import(v_imp.society_id);
     END IF;
 
+    -- The society before the flats' bills, in the order verify_payment and undo take them
+    PERFORM 1 FROM societies WHERE id = v_imp.society_id FOR UPDATE;
+
     -- On the voucher's date, or the first open day when its year is locked (with its own date in the narrations)
     v_date := greatest(v_v.entry_date, books_locked_until(v_imp.society_id) + 1);
     IF v_date <> v_v.entry_date THEN
@@ -1858,7 +1899,11 @@ BEGIN
         ORDER BY x.kind, w.name, u.unit_number, x.party
     LOOP
         IF v_row.kind = 'flat' THEN
-            PERFORM import_sync_flat(v_imp.id, v_row.party::uuid, v_row.delta);
+            IF v_row.delta > 0 AND v_cycle IS NULL THEN
+                v_cycle := import_dues_cycle(v_imp.id);
+                v_bill_no := next_society_number(v_imp.society_id, 'bills', 'bill_number', 'OB-');
+            END IF;
+            v_bill_no := import_sync_flat(v_imp.id, v_row.party::uuid, v_row.delta, v_cycle, v_bill_no);
         ELSE
             SELECT coalesce(sum(l.amount), 0) INTO v_balance
             FROM ledger_entries l
@@ -1894,6 +1939,19 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 --    removed, the opening payables and register assets voided, and last year's balance sheet column removed when the
 --    approval filled it. Created ledgers and vendors stay. The import is marked undone, so a new one can start.
 -- ============================================================================
+-- What the import made is read by society (every lookup on an index the society leads, never a scan of every
+-- society's rows): its opening dues bills are the society's opening-balance bills in its cycle (import_dues_cycle;
+-- an app bill a one-day charge put in that cycle is not one of them)
+CREATE OR REPLACE FUNCTION public.import_opening_bills(p_import_id UUID)
+RETURNS SETOF bills AS $$
+    SELECT bl.*
+    FROM book_imports b
+    JOIN billing_cycles c ON c.society_id = b.society_id AND c.period_start = b.as_of + 1 AND c.period_end = b.as_of + 1
+                         AND c.book_import_id = b.id
+    JOIN bills bl ON bl.society_id = b.society_id AND bl.cycle_id = c.id AND bl.is_opening_balance
+    WHERE b.id = p_import_id
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
 -- What in the app relies on the import, so it cannot be undone (NULL: nothing does), in this order
 CREATE OR REPLACE FUNCTION public.book_import_undo_blocker(p_import_id UUID)
 RETURNS TEXT AS $$
@@ -1902,15 +1960,16 @@ RETURNS TEXT AS $$
             'A correction is waiting for the committee'
         -- each bill as go-live made it: nothing paid or allocated, no late fee (a bill of an import undone earlier,
         -- whose cycle this import took over, is cancelled already)
-        WHEN EXISTS (SELECT 1 FROM billing_cycles c JOIN bills bl ON bl.cycle_id = c.id
-                     WHERE c.book_import_id = b.id AND bl.status <> 'cancelled'
+        WHEN EXISTS (SELECT 1 FROM import_opening_bills(b.id) bl
+                     WHERE bl.status <> 'cancelled'
                        AND (bl.amount_paid <> 0 OR bl.interest_or_late_fee <> 0 OR bl.balance_due <> bl.total_amount
                             OR bl.status NOT IN ('issued', 'overdue')
                             OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.bill_id = bl.id))) THEN
             'An opening dues bill has changed since go-live'
-        WHEN EXISTS (SELECT 1 FROM opening_advances a WHERE a.book_import_id = b.id AND a.remaining < a.amount) THEN
+        WHEN EXISTS (SELECT 1 FROM opening_advances a WHERE a.society_id = b.society_id AND a.book_import_id = b.id
+                     AND a.remaining < a.amount) THEN
             'An opening advance has been used on a bill'
-        WHEN EXISTS (SELECT 1 FROM expenses e WHERE e.book_import_id = b.id AND e.status <> 'voided'
+        WHEN EXISTS (SELECT 1 FROM expenses e WHERE e.society_id = b.society_id AND e.book_import_id = b.id AND e.status <> 'voided'
                      AND (e.status = 'paid' OR e.amount_settled > 0
                           OR EXISTS (SELECT 1 FROM vendor_payments vp WHERE vp.expense_id = e.id AND vp.status = 'recorded'))) THEN
             'An opening payable has been paid'
@@ -1922,12 +1981,17 @@ RETURNS TEXT AS $$
                      AND (r.fy_end >= b.fy_start OR r.posted_at >= b.decided_at)) THEN
             'Depreciation has been posted since this import'
         -- its disposal journal takes the asset off the ledgers the undo empties
-        WHEN EXISTS (SELECT 1 FROM fixed_assets f WHERE f.book_import_id = b.id AND f.status = 'disposed') THEN
+        WHEN EXISTS (SELECT 1 FROM fixed_assets f WHERE f.society_id = b.society_id AND f.status = 'disposed'
+                     AND f.book_import_id = b.id) THEN
             'An imported asset has been disposed of'
     END
     FROM book_imports b
     WHERE b.id = p_import_id
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The advances an import holds, read by the import: opening_advances has no index the society leads, and this one
+-- stays small (a row for each advance an import holds)
+CREATE INDEX IF NOT EXISTS idx_opening_advances_import ON opening_advances (book_import_id) WHERE book_import_id IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION public.undo_books_import(p_society_id UUID, p_reason TEXT)
 RETURNS JSONB AS $$
@@ -1957,6 +2021,15 @@ BEGIN
     IF v_reason IS NULL THEN
         RAISE EXCEPTION 'Give a reason for undoing the import';
     END IF;
+    -- The society, then what the import made, before the checks: verify_payment locks the society and then the bills
+    -- it pays, and the late-fee run, a vendor payment or a new bill taking an advance lock the rows themselves. Held
+    -- here, none of them can change an opening dues bill, advance or payable between the checks and the undo; one
+    -- that came first is seen by the checks. (The society's lock also numbers the journals, as post_journal.)
+    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;
+    PERFORM 1 FROM import_opening_bills(v_imp.id) bl JOIN bills x ON x.id = bl.id FOR UPDATE OF x;
+    PERFORM 1 FROM opening_advances WHERE society_id = p_society_id AND book_import_id = v_imp.id FOR UPDATE;
+    PERFORM 1 FROM expenses WHERE society_id = p_society_id AND book_import_id = v_imp.id AND status <> 'voided' FOR UPDATE;
+    PERFORM 1 FROM fixed_assets WHERE society_id = p_society_id AND book_import_id = v_imp.id AND status <> 'voided' FOR UPDATE;
     v_blocker := book_import_undo_blocker(v_imp.id);
     IF v_blocker IS NOT NULL THEN
         RAISE EXCEPTION '%', v_blocker;
@@ -1966,7 +2039,6 @@ BEGIN
     -- 1. The journals to reverse, each with its reversal's id, date and number: a JSONB value worked out once (as
     --    approval's lookups are). They are numbered after the society's journals in the originals' order, as one
     --    post_journal call each would number them.
-    PERFORM 1 FROM societies WHERE id = p_society_id FOR UPDATE;  -- journal numbers, as post_journal
     SELECT count(*) INTO v_next FROM journal_entries WHERE society_id = p_society_id;
     SELECT coalesce(jsonb_object_agg(j.id, jsonb_build_object(
                'id', gen_random_uuid(), 'date', j.entry_date, 'number', 'JV-' || lpad((v_next + j.seq)::text, 6, '0'))),
@@ -1980,7 +2052,8 @@ BEGIN
                    AND j.reference_event_id IN (SELECT v.id FROM book_import_vouchers v WHERE v.import_id = v_imp.id))
                OR (j.reference_event_type IN ('import.round_off', 'import.asset_netting') AND j.reference_event_id = v_imp.id)
                OR (j.reference_event_type IN ('import.advance_moved', 'opening_advance.applied')
-                   AND j.reference_event_id IN (SELECT a.id FROM opening_advances a WHERE a.book_import_id = v_imp.id))
+                   AND j.reference_event_id IN (SELECT a.id FROM opening_advances a
+                                                WHERE a.society_id = p_society_id AND a.book_import_id = v_imp.id))
                OR (j.reference_event_type IN ('import.voucher_reversed', 'import.voucher_corrected')
                    AND j.reference_event_id IN (SELECT c.id FROM book_import_corrections c WHERE c.import_id = v_imp.id)))
     ) j;
@@ -2023,17 +2096,17 @@ BEGIN
     -- 3. The app's own items: the opening dues bills cancelled (they posted nothing), the held advances removed (all
     --    unused), the opening payables and register assets voided
     UPDATE bills SET status = 'cancelled', balance_due = 0, updated_at = timezone('utc'::text, now())
-    WHERE cycle_id IN (SELECT c.id FROM billing_cycles c WHERE c.book_import_id = v_imp.id) AND status <> 'cancelled';
+    WHERE society_id = p_society_id AND id IN (SELECT bl.id FROM import_opening_bills(v_imp.id) bl) AND status <> 'cancelled';
     GET DIAGNOSTICS v_bills = ROW_COUNT;
-    DELETE FROM opening_advances WHERE book_import_id = v_imp.id;
+    DELETE FROM opening_advances WHERE society_id = p_society_id AND book_import_id = v_imp.id;
     GET DIAGNOSTICS v_advances = ROW_COUNT;
     PERFORM set_config('sahvaas.expense_workflow', 'on', true);
     UPDATE expenses SET status = 'voided', updated_at = timezone('utc'::text, now())
-    WHERE book_import_id = v_imp.id AND status <> 'voided';
+    WHERE society_id = p_society_id AND book_import_id = v_imp.id AND status <> 'voided';
     GET DIAGNOSTICS v_payables = ROW_COUNT;
     PERFORM set_config('sahvaas.expense_workflow', 'off', true);
     UPDATE fixed_assets SET status = 'voided', updated_at = timezone('utc'::text, now())
-    WHERE book_import_id = v_imp.id AND status <> 'voided';
+    WHERE society_id = p_society_id AND book_import_id = v_imp.id AND status <> 'voided';
     GET DIAGNOSTICS v_assets = ROW_COUNT;
     -- last year's balance sheet column, when the approval filled it (R15): the next import fills it again
     IF v_imp.prior_year_filled THEN
@@ -2075,7 +2148,9 @@ REVOKE ALL ON FUNCTION public.book_import_match(UUID) FROM PUBLIC, anon, authent
 REVOKE ALL ON FUNCTION public.book_import_voucher_key(DATE, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.book_import_totals(JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_add_ledger(UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.import_sync_flat(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_dues_cycle(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_sync_flat(UUID, UUID, NUMERIC, UUID, INT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.import_opening_bills(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.import_set_vendor_payable(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.trg_journal_respect_lock() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.opening_balance_problem(UUID) FROM PUBLIC, anon, authenticated;

@@ -5,7 +5,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, asUser } from './harness.mjs';
-import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear } from './books-import-helpers.mjs';
+import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear, lockProbe } from './books-import-helpers.mjs';
 
 let db;
 let tags = 0;
@@ -446,4 +446,55 @@ test('a correction cannot be proposed or decided after undo', async () => {
   const posted = (await db.query('SELECT count(*)::int AS n FROM journal_entries WHERE reference_event_id = $1', [id])).rows[0].n;
   assert.equal(posted, 0);
   assert.deepEqual(await trialBalance(s, '2999-12-31'), []);
+});
+
+// ---------------------------------------------------------------- final review fixes
+
+/** The sample with flat 102 ending in credit: its advance of 1,000 is held for it at go-live */
+function withAdvance() {
+  const d = copyOf();
+  ledgerRow(d, 'Patil 102').opening = -3000;
+  ledgerRow(d, 'Income & Expenditure Account').opening = -215000;
+  tbRow(d, 'Income & Expenditure Account').amount = -215000;
+  tbRow(d, 'Patil 102').amount = -1000;
+  return d;
+}
+
+test('undo locks the society and what the import made before it checks what depends on it', async () => {
+  // verify_payment locks the society, then the bill it pays: undo must hold both before its checks, or a payment
+  // made in between would be cancelled with the bill
+  const s = await society();
+  await approve(s, withAdvance());
+  const id = await importId(s);
+  const held = await lockProbe(db, 'book_import_undo_blocker', 'UUID', 'TEXT', {
+    society: `SELECT xmax FROM societies WHERE id = '${s.societyId}'`,
+    bills: `SELECT xmax FROM bills WHERE society_id = '${s.societyId}' AND is_opening_balance`,
+    advances: `SELECT xmax FROM opening_advances WHERE book_import_id = '${id}'`,
+    payables: `SELECT xmax FROM expenses WHERE book_import_id = '${id}' AND status <> 'voided'`,
+  }, () => undo(s));
+  assert.deepEqual(held, { advances: true, bills: true, payables: true, society: true });
+  assert.equal((await db.query('SELECT status FROM book_imports WHERE id = $1', [id])).rows[0].status, 'undone');
+});
+
+test("a bill of the app in the import's one-day cycle is not the import's", async () => {
+  // charge_flat (042) bills on a one-day cycle of today: on go-live day that is the import's opening dues cycle
+  const s = await society();
+  await approve(s);
+  const cycle = (await db.query('SELECT id FROM billing_cycles WHERE society_id = $1 AND book_import_id IS NOT NULL', [s.societyId])).rows[0].id;
+  const appBill = await db.transaction(async (tx) => {
+    const id = (await tx.query(`INSERT INTO bills (society_id, cycle_id, unit_id, user_id, bill_number, bill_date, due_date,
+        subtotal_amount, total_amount, amount_paid, balance_due, status)
+      VALUES ($1,$2,$3,$4,'C2610-0001','2026-10-01','2026-10-08',500,500,200,300,'partially_paid') RETURNING id`,
+    [s.societyId, cycle, s.u103, s.r101])).rows[0].id;
+    await tx.query(`INSERT INTO bill_items (bill_id, description, quantity, unit_rate, amount, total_item_amount)
+      VALUES ($1,'Move-in charge',1,500,500,500)`, [id]);
+    return id;
+  });
+  // part paid, it is still no opening dues bill that changed
+  const ready = await show(s);
+  assert.deepEqual([ready.can_undo, ready.undo_blocker], [true, null]);
+  await undo(s);
+  const b = (await db.query('SELECT status, balance_due FROM bills WHERE id = $1', [appBill])).rows[0];
+  assert.deepEqual([b.status, Number(b.balance_due)], ['partially_paid', 300]);
+  assert.deepEqual((await openingBills(s)).map((r) => r[3]), ['cancelled', 'cancelled']);
 });

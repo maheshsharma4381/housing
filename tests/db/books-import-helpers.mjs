@@ -118,6 +118,35 @@ export async function submitImport(db, ca, societyId, data = SAMPLE) {
   return call(db, ca, 'SELECT public.submit_books_import($1)', [societyId]);
 }
 
+/**
+ * What a function sees locked when it runs. PGlite runs one session, so two transactions cannot race in a test;
+ * instead the function `fn(args)` is wrapped so that, each time it runs, it records whether this transaction already
+ * holds every row of `tables` ({what: SQL giving the rows' xmax}): a row this transaction locked carries its id in
+ * xmax. Runs `run`, puts the function back and returns {what: held}.
+ */
+export async function lockProbe(db, fn, args, returns, tables, run) {
+  await db.exec('CREATE TABLE probe_locks (what TEXT, held BOOLEAN)');
+  await db.exec(`ALTER FUNCTION public.${fn}(${args}) RENAME TO ${fn}_probed`);
+  const records = Object.entries(tables).map(([what, sql]) =>
+    `INSERT INTO probe_locks SELECT '${what}', coalesce(bool_and(x.xmax::text = txid_current()::text), true) FROM (${sql}) x;`).join('\n');
+  const params = args.split(',').map((_, i) => `$${i + 1}`).join(', ');
+  const body = returns.startsWith('TABLE') ? `RETURN QUERY SELECT * FROM ${fn}_probed(${params});` : `RETURN ${fn}_probed(${params});`;
+  await db.exec(`CREATE FUNCTION public.${fn}(${args}) RETURNS ${returns} AS $probe$
+    BEGIN
+      ${records}
+      ${body}
+    END $probe$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public`);
+  try {
+    await run();
+  } finally {
+    await db.exec(`DROP FUNCTION public.${fn}(${args})`);
+    await db.exec(`ALTER FUNCTION public.${fn}_probed(${args}) RENAME TO ${fn}`);
+  }
+  const held = (await db.query('SELECT what, bool_and(held) AS held FROM probe_locks GROUP BY what ORDER BY what')).rows;
+  await db.exec('DROP TABLE probe_locks');
+  return Object.fromEntries(held.map((r) => [r.what, r.held]));
+}
+
 /** Upload, submit as `ca` and approve as `approver`; returns books_import(). */
 export async function approveImport(db, ca, approver, societyId, data = SAMPLE) {
   await submitImport(db, ca, societyId, data);
