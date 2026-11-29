@@ -22287,9 +22287,10 @@ BEGIN
         WHERE l.society_id = p_society_id AND r.rev IS NOT NULL
     ) x;
 
-    -- 3. The app's own items: the opening dues bills cancelled (they posted nothing), the held advances removed (all
-    --    unused), the opening payables and register assets voided
-    UPDATE bills SET status = 'cancelled', balance_due = 0, updated_at = timezone('utc'::text, now())
+    -- 3. The app's own items: the opening dues bills cancelled (they posted nothing; what the import's own advances paid
+    --    on them goes with the advances, as 043's cancel_flat_charge clears it), the held advances removed (used only
+    --    by the import), the opening payables and register assets voided
+    UPDATE bills SET status = 'cancelled', amount_paid = 0, balance_due = 0, updated_at = timezone('utc'::text, now())
     WHERE society_id = p_society_id AND id IN (SELECT bl.id FROM import_opening_bills(v_imp.id) bl) AND status <> 'cancelled';
     GET DIAGNOSTICS v_bills = ROW_COUNT;
     DELETE FROM opening_advances WHERE society_id = p_society_id AND book_import_id = v_imp.id;

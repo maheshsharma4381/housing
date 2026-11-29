@@ -469,6 +469,9 @@ async function assertNothingLeft(s) {
   assert.deepEqual(await balances(s, 'flat'), [['Flat 101', 0], ['Flat 102', 0], ['Flat 103', 0]]);
   assert.deepEqual(await balances(s, 'vendor'), [['Om Electricals', 0], ['Shiv Lifts', 0]]);
   assert.ok((await openingBills(s)).every((b) => b[3] === 'cancelled'), 'every opening dues bill is cancelled');
+  // what the import's own advances paid on them went with the advances
+  assert.equal((await db.query(`SELECT count(*)::int AS n FROM bills WHERE society_id = $1 AND is_opening_balance AND amount_paid <> 0`,
+    [s.societyId])).rows[0].n, 0);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM opening_advances WHERE society_id = $1', [s.societyId])).rows[0].n, 0);
   await assertInStep(s);
   await assertRunningBalances(s);
