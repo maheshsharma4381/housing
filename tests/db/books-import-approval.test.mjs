@@ -447,3 +447,36 @@ test('approval locks the society before it checks the import again', async () =>
   assert.deepEqual(held, { society: true });
   assert.equal((await show(s)).status, 'approved');
 });
+
+test("the cut-off is a soft lock once the import is approved (R20)", async () => {
+  const s = await society();
+  await approve(s);
+  const pay = async (t, no, date) => {
+    const id = (await q(t.r101, `INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status, payment_date)
+      VALUES ($1,$2,$3,$4,500,$5,'pending_verification',$6) RETURNING id`, [t.societyId, t.u101, t.r101, no, `UTR${no}`, date]))[0].id;
+    await val(t.treasurer, 'SELECT public.verify_payment($1,true,NULL)', [id]);
+    return (await db.query(`SELECT j.entry_date::text AS date, j.narration, array_agg(DISTINCT l.date::text) AS line_dates
+      FROM journal_entries j JOIN ledger_entries l ON l.journal_entry_id = j.id WHERE j.reference_event_id = $1
+      GROUP BY j.id`, [id])).rows[0];
+  };
+  // an app payment dated five days before the cut-off posts on go-live, its own date in the narration
+  const late = await pay(s, 'PAY-SOFT-1', '2026-09-25');
+  assert.deepEqual([late.date, late.line_dates], ['2026-10-01', ['2026-10-01']]);
+  assert.match(late.narration, /\[dated 25-Sep-2026; before the import's cut-off\]$/);
+  assert.equal((await pay(s, 'PAY-SOFT-2', '2026-10-02')).date, '2026-10-02');
+
+  // a CA adjustment dated inside the imported period is refused; dated after the cut-off it goes through
+  const codeOf = async (name) => (await db.query('SELECT code FROM accounts WHERE society_id = $1 AND name = $2', [s.societyId, name])).rows[0].code;
+  const lines = JSON.stringify([{ code: await codeOf('Security Charges'), amount: 100 }, { code: await codeOf('Lift AMC'), amount: -100 }]);
+  const adjust = async (date) => {
+    const p = await val(s.ca, 'SELECT public.propose_adjustment($1,$2,$3,$4)', [s.societyId, date, 'Reclass part of the AMC', lines]);
+    return val(s.treasurer, 'SELECT public.decide_adjustment($1,true)', [p.id]);
+  };
+  await assert.rejects(adjust('2026-09-25'),
+    { message: 'The books up to 30 Sep 2026 came from the import: date this entry after 30 Sep 2026, or correct the imported voucher' });
+  await adjust('2026-10-01');
+
+  // a society without an approved import keeps its dates
+  const t = await society();
+  assert.equal((await pay(t, 'PAY-SOFT-3', '2026-09-25')).date, '2026-09-25');
+});

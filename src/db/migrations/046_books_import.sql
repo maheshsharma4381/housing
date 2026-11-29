@@ -1419,11 +1419,18 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- ============================================================================
 -- 10. THE SUMMARY OPENING (026) AND YEAR LOCKS KNOW THE IMPORT
 -- ============================================================================
--- from 026_opening_balance.sql; + the import's entries are manual too: refused in a locked year
+-- from 026_opening_balance.sql; + the import's entries are manual too: refused in a locked year; + an approved
+-- import's cut-off D is a soft lock (Ruling R20). The books up to D came from the import, and its own entries
+-- (corrections and undo included) are the only ones dated there: an app entry dated on or before D is posted on
+-- D + 1 with its own date in the narration, as for a locked year, or refused when it is a manual one. One exception:
+-- the depreciation run for the import's own year, which the register posts (the import refuses depreciation lines,
+-- R5), may be dated D when D is that year's 31 March.
 CREATE OR REPLACE FUNCTION public.trg_journal_respect_lock()
 RETURNS TRIGGER AS $$
 DECLARE
     v_lock DATE := books_locked_until(NEW.society_id);
+    v_imp RECORD;
+    v_moved BOOLEAN := false;
 BEGIN
     IF v_lock IS NOT NULL AND NEW.entry_date <= v_lock THEN
         IF NEW.reference_event_type IN ('adjustment.approved', 'opening.balance', 'opening.catchup', 'opening.parties',
@@ -1436,6 +1443,23 @@ BEGIN
         END IF;
         NEW.narration := NEW.narration || ' [dated ' || to_char(NEW.entry_date, 'DD-Mon-YYYY') || '; that year is locked]';
         NEW.entry_date := v_lock + 1;
+        v_moved := true;
+    END IF;
+    IF coalesce(NEW.reference_event_type, '') NOT LIKE 'import.%' THEN
+        SELECT b.status, b.as_of, b.fy_start INTO v_imp FROM book_imports b
+        WHERE b.society_id = NEW.society_id AND b.status <> 'undone';   -- uq_book_import_society
+        IF v_imp.status = 'approved' AND NEW.entry_date <= v_imp.as_of
+           AND NOT (NEW.reference_event_type = 'depreciation.run' AND NEW.entry_date >= v_imp.fy_start) THEN
+            IF NEW.reference_event_type IN ('adjustment.approved', 'opening.balance', 'opening.catchup', 'opening.parties',
+                                            'opening_advance.applied', 'depreciation.run') THEN
+                RAISE EXCEPTION 'The books up to % came from the import: date this entry after %, or correct the imported voucher',
+                    to_char(v_imp.as_of, 'DD Mon YYYY'), to_char(v_imp.as_of, 'DD Mon YYYY');
+            END IF;
+            IF NOT v_moved THEN  -- one the year lock moved already says where it was dated
+                NEW.narration := NEW.narration || ' [dated ' || to_char(NEW.entry_date, 'DD-Mon-YYYY') || '; before the import''s cut-off]';
+            END IF;
+            NEW.entry_date := v_imp.as_of + 1;
+        END IF;
     END IF;
     RETURN NEW;
 END;

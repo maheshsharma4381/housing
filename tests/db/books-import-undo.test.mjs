@@ -370,11 +370,12 @@ test('a used advance, a paid payable, depreciation and a disposal block undo too
   await lockYear(u, '2026-03-31');
   await assertBlocked(u, 'The books are locked for this year');
 
-  // depreciation posted after approval for the year before the import: the register's assets are in it
+  // the year before the import is its openings (the soft lock of R20): its depreciation cannot be posted after approval
   const v = await society();
   await approve(v);
-  assert.ok(Number((await val(v.secretary, `SELECT public.post_depreciation($1,'2026-03-31')`, [v.societyId])).total) > 0);
-  await assertBlocked(v, 'Depreciation has been posted since this import');
+  await assert.rejects(val(v.secretary, `SELECT public.post_depreciation($1,'2026-03-31')`, [v.societyId]),
+    { message: 'The books up to 30 Sep 2026 came from the import: date this entry after 30 Sep 2026, or correct the imported voucher' });
+  assert.deepEqual([(await show(v)).can_undo, (await show(v)).undo_blocker], [true, null]);
 
   // an imported asset disposed of in the app
   const w = await society();
