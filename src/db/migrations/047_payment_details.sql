@@ -968,6 +968,79 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ============================================================================
+-- 9b. NOTIFICATIONS SAY HOW THE FLAT PAID
+--     from 030_notifications.sql. Who hears a payment is waiting: whoever can
+--     verify it (the committee admins, the Accountant, a CA with the accounts
+--     permission), never the one who entered it. Committee cash and bank
+--     statement receipts are verified in the same call as they are inserted,
+--     so the insert is silent and the verification tells the member
+--     "Payment recorded". A payment the member withdrew tells nobody.
+--     (notify_users still delivers only to active society members.)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.payment_verifier_ids(p_society_id UUID)
+RETURNS UUID[] AS $$
+    SELECT coalesce(array_agg(DISTINCT u), '{}'::uuid[]) FROM (
+        SELECT unnest(committee_admin_ids(p_society_id)) AS u
+        UNION
+        SELECT m.user_id FROM society_memberships m
+        WHERE m.society_id = p_society_id AND m.is_active AND m.is_accountant
+        UNION
+        SELECT a.professional_user_id FROM society_professional_access a
+        WHERE a.society_id = p_society_id AND a.status = 'active'
+          AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.permissions ? 'manage_accounts'
+    ) x
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.trg_notify_payment()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_flat TEXT := coalesce((SELECT unit_number FROM units WHERE id = NEW.unit_id), '');
+    v_entered UUID := coalesce(NEW.entered_by, NEW.user_id);
+    v_verifiers UUID[];
+    v_title TEXT;
+BEGIN
+    IF TG_OP = 'INSERT' AND NEW.status = 'pending_verification' THEN
+        -- committee cash and bank statement receipts are verified in the same call
+        IF NEW.entered_as = 'committee' AND NEW.payment_method <> 'cheque' THEN
+            RETURN NULL;
+        END IF;
+        v_verifiers := array_remove(payment_verifier_ids(NEW.society_id), v_entered);
+        IF NEW.payment_method = 'cash' AND NEW.received_by_user_id IS NOT NULL THEN
+            v_verifiers := array_remove(v_verifiers, NEW.received_by_user_id);
+            IF NEW.received_by_user_id IS DISTINCT FROM v_entered THEN
+                PERFORM notify_users(NEW.society_id, ARRAY[NEW.received_by_user_id], 'payment_to_verify',
+                    'Cash from Flat ' || v_flat || ': ' || money_text(NEW.amount),
+                    'Did you receive it? Verify it in Payments.', 'payments', NEW.id);
+            END IF;
+        END IF;
+        v_title := CASE NEW.payment_method WHEN 'cheque' THEN 'Cheque to clear' WHEN 'cash' THEN 'Cash to confirm' ELSE 'Payment to verify' END;
+        PERFORM notify_users(NEW.society_id, v_verifiers, 'payment_to_verify',
+            v_title || ': Flat ' || v_flat || ' · ' || money_text(NEW.amount), NULL, 'payments', NEW.id);
+    ELSIF TG_OP = 'UPDATE' AND NEW.status IS DISTINCT FROM OLD.status AND NEW.status = 'verified' THEN
+        PERFORM notify_users(NEW.society_id, ARRAY[NEW.user_id], 'payment_result',
+            CASE WHEN NEW.payment_method = 'cheque' THEN 'Cheque cleared'
+                 WHEN NEW.entered_as = 'committee' THEN 'Payment recorded'
+                 ELSE 'Payment verified' END,
+            money_text(NEW.amount) || ' for Flat ' || v_flat || coalesce(' · receipt ' || NEW.receipt_number, ''), 'payments', NEW.id);
+    ELSIF TG_OP = 'UPDATE' AND NEW.status IS DISTINCT FROM OLD.status AND NEW.status = 'rejected' THEN
+        IF NEW.verification_notes IS NOT DISTINCT FROM 'Withdrawn by member' THEN
+            RETURN NULL;
+        END IF;
+        IF NEW.payment_method = 'cheque' THEN
+            PERFORM notify_users(NEW.society_id, ARRAY[NEW.user_id], 'payment_result', 'Cheque bounced',
+                regexp_replace(coalesce(NEW.verification_notes, ''), '^Cheque bounced: ', ''), 'payments', NEW.id);
+        ELSE
+            PERFORM notify_users(NEW.society_id, ARRAY[NEW.user_id], 'payment_result', 'Payment rejected',
+                money_text(NEW.amount) || ' for Flat ' || v_flat || coalesce(' · receipt ' || NEW.receipt_number, ''), 'payments', NEW.id);
+        END IF;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+DROP TRIGGER IF EXISTS trg_notify_payment ON payments;
+CREATE TRIGGER trg_notify_payment AFTER INSERT OR UPDATE OF status ON payments FOR EACH ROW EXECUTE FUNCTION public.trg_notify_payment();
+
+-- ============================================================================
 -- 10. PRIVILEGES
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.payment_details_check(TEXT, NUMERIC, DATE, JSONB, UUID) FROM PUBLIC, anon, authenticated;
@@ -994,3 +1067,5 @@ REVOKE ALL ON FUNCTION public.late_fee_waiver_lines(UUID, DATE) FROM PUBLIC, ano
 REVOKE ALL ON FUNCTION public.ledger_post_late_fee_waiver(UUID, JSONB, DATE) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.payment_late_fee_waiver(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.payment_late_fee_waiver(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.payment_verifier_ids(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.trg_notify_payment() FROM PUBLIC, anon, authenticated;

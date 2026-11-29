@@ -167,3 +167,123 @@ test('one dues reminder per bill per day is enforced by the database', async () 
   const idx = (await db.query(`SELECT indexdef FROM pg_indexes WHERE tablename = 'notifications' AND indexname = 'uq_notifications_dues_reminder'`)).rows;
   assert.equal(idx.length, 1);
 });
+
+// ---- 047: the notifications say how the flat paid --------------------------------------------------------------
+const todayIST = async () => (await db.query(`SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS d`)).rows[0].d;
+const forPayment = async (payId) => (await db.query(
+  `SELECT n.user_id, n.kind, n.title, n.body, n.link FROM notifications n WHERE n.ref_id = $1 ORDER BY n.created_at, n.title`, [payId])).rows;
+const recipients = (rows) => rows.map((r) => r.user_id).sort();
+const sortIds = (...u) => [...u].sort();
+const verifyPay = (user, id, approve, notes = null) => q(user, 'SELECT public.verify_payment($1,$2,$3)', [id, approve, notes]);
+const recordPay = async (user, unit, method, amount, details = {}) =>
+  (await q(user, 'SELECT public.record_payment($1,$2,$3,(now() AT TIME ZONE \'Asia/Kolkata\')::date,$4::jsonb) AS r', [unit, method, amount, JSON.stringify(details)]))[0].r;
+
+test('a member UPI or net banking payment: "Payment to verify" to the committee, not the payer', async () => {
+  await db.query(`UPDATE society_memberships SET is_active = true WHERE user_id = $1`, [ids.r2]); // removed by an earlier test
+  const pay = await submitPayment(db, ids.r2, { unitId: ids.u102, amount: 700, details: { reference: '512345678901' } });
+  const rows = await forPayment(pay);
+  assert.deepEqual(recipients(rows), sortIds(ids.secretary, ids.treasurer));
+  for (const r of rows) {
+    assert.equal(r.title, 'Payment to verify: Flat 102 · ₹700.00');
+    assert.equal(r.kind, 'payment_to_verify');
+    assert.equal(r.body, null);
+    assert.equal(r.link, 'payments');
+  }
+  const nb = await submitPayment(db, ids.r2, { unitId: ids.u102, method: 'neft_rtgs', amount: 800, details: { reference: 'HDFCR52026113001' } });
+  assert.ok((await forPayment(nb)).every((r) => r.title === 'Payment to verify: Flat 102 · ₹800.00'));
+});
+
+test('a member cheque: "Cheque to clear"', async () => {
+  const d = await todayIST();
+  const pay = await submitPayment(db, ids.r2, { unitId: ids.u102, method: 'cheque', amount: 900,
+    details: { cheque_number: '555001', cheque_bank: 'HDFC Bank', cheque_date: d } });
+  const rows = await forPayment(pay);
+  assert.deepEqual(recipients(rows), sortIds(ids.secretary, ids.treasurer));
+  assert.ok(rows.every((r) => r.title === 'Cheque to clear: Flat 102 · ₹900.00' && r.body === null && r.kind === 'payment_to_verify'));
+});
+
+test('a committee cheque: "Cheque to clear" to the others who verify, not the one who entered it', async () => {
+  const d = await todayIST();
+  const r = await recordPay(ids.treasurer, ids.u101, 'cheque', 1100, { cheque_number: '555002', cheque_bank: 'SBI', cheque_date: d });
+  const rows = await forPayment(r.payment_id);
+  assert.deepEqual(recipients(rows), [ids.secretary]);
+  assert.equal(rows[0].title, 'Cheque to clear: Flat 101 · ₹1,100.00');
+});
+
+test('a member cash payment: "Cash to confirm" to the committee', async () => {
+  const pay = await submitPayment(db, ids.r1, { unitId: ids.u101, method: 'cash', amount: 400, details: { received_by_name: 'Ramesh the guard' } });
+  const rows = await forPayment(pay);
+  assert.deepEqual(recipients(rows), sortIds(ids.secretary, ids.treasurer));
+  assert.ok(rows.every((r) => r.title === 'Cash to confirm: Flat 101 · ₹400.00' && r.body === null));
+});
+
+test('a member cash payment naming who received it: the named person is asked, the others are told to confirm', async () => {
+  const pay = await submitPayment(db, ids.r1, { unitId: ids.u101, method: 'cash', amount: 450, details: { received_by_user_id: ids.treasurer } });
+  const rows = await forPayment(pay);
+  const byUser = Object.fromEntries(rows.map((r) => [r.user_id, r]));
+  assert.deepEqual(recipients(rows), sortIds(ids.secretary, ids.treasurer));
+  assert.equal(byUser[ids.treasurer].title, 'Cash from Flat 101: ₹450.00');
+  assert.equal(byUser[ids.treasurer].body, 'Did you receive it? Verify it in Payments.');
+  assert.equal(byUser[ids.secretary].title, 'Cash to confirm: Flat 101 · ₹450.00');
+});
+
+test('committee cash: silent at insert, then "Payment recorded" to the member when verified', async () => {
+  const r = await recordPay(ids.treasurer, ids.u101, 'cash', 500);
+  assert.equal(r.status, 'verified');
+  const rows = await forPayment(r.payment_id);
+  assert.deepEqual(rows.map((x) => [x.user_id, x.kind, x.title, x.body]),
+    [[ids.r1, 'payment_result', 'Payment recorded', `₹500.00 for Flat 101 · receipt ${r.receipt_number}`]]);
+});
+
+test('committee cash for a flat with no owner verifies and notifies nobody', async () => {
+  const u = (await db.query(`INSERT INTO units (society_id, building_id, wing_id, unit_number)
+    SELECT society_id, building_id, wing_id, '103' FROM units WHERE id = $1 RETURNING id`, [ids.u101])).rows[0].id;
+  const r = await recordPay(ids.secretary, u, 'cash', 600);
+  assert.equal(r.status, 'verified');
+  assert.equal((await db.query('SELECT user_id FROM payments WHERE id = $1', [r.payment_id])).rows[0].user_id, null);
+  assert.equal((await forPayment(r.payment_id)).length, 0);
+});
+
+test('a cheque cleared tells the member; verified UPI says "Payment verified"', async () => {
+  const d = await todayIST();
+  const r = await recordPay(ids.treasurer, ids.u102, 'cheque', 1200, { cheque_number: '555003', cheque_bank: 'SBI', cheque_date: d });
+  await verifyPay(ids.secretary, r.payment_id, true);
+  const rows = (await forPayment(r.payment_id)).filter((x) => x.kind === 'payment_result');
+  assert.deepEqual(rows.map((x) => [x.user_id, x.title, x.body]),
+    [[ids.r2, 'Cheque cleared', `₹1,200.00 for Flat 102 · receipt ${(await db.query('SELECT receipt_number FROM payments WHERE id=$1', [r.payment_id])).rows[0].receipt_number}`]]);
+  const upi = await submitPayment(db, ids.r2, { unitId: ids.u102, amount: 300, details: { reference: '512345678903' } });
+  await verifyPay(ids.secretary, upi, true);
+  const res = (await forPayment(upi)).filter((x) => x.kind === 'payment_result');
+  assert.deepEqual(res.map((x) => [x.user_id, x.title]), [[ids.r2, 'Payment verified']]);
+  assert.match(res[0].body, /^₹300.00 for Flat 102 · receipt /);
+});
+
+test('a cheque bounced tells the member the reason', async () => {
+  const d = await todayIST();
+  const r = await recordPay(ids.treasurer, ids.u102, 'cheque', 1300, { cheque_number: '555004', cheque_bank: 'SBI', cheque_date: d });
+  await verifyPay(ids.secretary, r.payment_id, false, 'Insufficient funds');
+  const rows = (await forPayment(r.payment_id)).filter((x) => x.kind === 'payment_result');
+  assert.deepEqual(rows.map((x) => [x.user_id, x.title, x.body]), [[ids.r2, 'Cheque bounced', 'Insufficient funds']]);
+});
+
+test('other rejections say "Payment rejected"; a withdrawn payment tells nobody', async () => {
+  const a = await submitPayment(db, ids.r2, { unitId: ids.u102, amount: 310, details: { reference: '512345678904' } });
+  await verifyPay(ids.secretary, a, false, 'Not in the bank');
+  const rows = (await forPayment(a)).filter((x) => x.kind === 'payment_result');
+  assert.deepEqual(rows.map((x) => [x.user_id, x.title]), [[ids.r2, 'Payment rejected']]);
+  assert.match(rows[0].body, /^₹310.00 for Flat 102/);
+
+  const w = await submitPayment(db, ids.r2, { unitId: ids.u102, amount: 320, details: { reference: '512345678905' } });
+  await q(ids.r2, 'SELECT public.withdraw_payment($1)', [w]);
+  assert.equal((await db.query('SELECT verification_notes FROM payments WHERE id=$1', [w])).rows[0].verification_notes, 'Withdrawn by member');
+  assert.equal((await forPayment(w)).filter((x) => x.kind === 'payment_result').length, 0);
+});
+
+test('the Accountant hears about payments to verify', async () => {
+  const cm = await createUser(db, 'cm@notify.test');
+  await q(ids.secretary, `INSERT INTO member_invites (society_id,email,role,invited_by) VALUES ($1,'cm@notify.test','committee_member',$2)`, [ids.societyId, ids.secretary]);
+  await q(cm, 'SELECT public.claim_my_invites()');
+  await q(ids.secretary, 'SELECT public.set_accountant($1,$2,true)', [ids.societyId, cm]);
+  const pay = await submitPayment(db, ids.r2, { unitId: ids.u102, amount: 330, details: { reference: '512345678906' } });
+  assert.deepEqual(recipients(await forPayment(pay)), sortIds(ids.secretary, ids.treasurer, cm));
+});
