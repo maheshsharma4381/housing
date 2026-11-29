@@ -22617,6 +22617,10 @@ BEGIN
     IF v_payment.status <> 'pending_verification' THEN
         RAISE EXCEPTION 'Only a pending payment can be withdrawn';
     END IF;
+    -- A bank line already linked to it (matched by UTR, or recorded from the statement) is the bank's proof
+    IF EXISTS (SELECT 1 FROM bank_transactions WHERE reconciled_payment_id = p_payment_id) THEN
+        RAISE EXCEPTION 'The bank statement already shows this payment; ask the committee';
+    END IF;
     UPDATE payments SET status = 'rejected', verification_notes = 'Withdrawn by member' WHERE id = p_payment_id;
 
     INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)

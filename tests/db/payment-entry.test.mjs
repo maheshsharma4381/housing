@@ -151,6 +151,39 @@ test('a member withdraws their own pending payment, and only that', async () => 
   await assert.rejects(q(ids.owner, 'SELECT public.withdraw_payment($1)', [v.payment_id]), /Only a pending payment/);
 });
 
+test('a member cannot withdraw a payment the bank statement already shows', async () => {
+  await db.query(`UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = 'pro'), status = 'active',
+      trial_ends_on = current_date - 1, current_period_start = current_date - 1, current_period_end = current_date + 300
+    WHERE society_id = $1`, [ids.societyId]);
+  const ca = await createUser(db, 'ca.bank@entry.test');
+  const inv = await val(ids.secretary, `INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at)
+    VALUES ($1,'ca.bank@entry.test','ca',$2,$3, now() + interval '7 days') RETURNING id`,
+  [ids.societyId, JSON.stringify(['view_reports', 'manage_accounts']), ids.secretary]);
+  await q(ca, `SELECT public.respond_to_invite('professional',$1,true)`, [inv]);
+  const bank = await val(ids.secretary, `INSERT INTO bank_accounts (society_id, bank_name, account_number, ifsc_code, branch_name, is_primary)
+    VALUES ($1,'HDFC Bank','50100099990000','HDFC0000123','Baner',true) RETURNING id`, [ids.societyId]);
+
+  // the member's own UPI payment, matched by its UTR when the statement is imported
+  const own = await submit(ids.owner, { amount: 1234, details: { reference: utr12(600) } });
+  await val(ca, `SELECT public.import_bank_statement($1,'nov.csv','hdfc',$2)`, [bank, JSON.stringify([
+    { date: today, description: `UPI/${utr12(600)}/Flat 101`, credit: 1234, debit: 0 },
+    { date: today, description: 'NEFT-SHARMA NOV', credit: 4321, debit: 0 },
+  ])]);
+  const line = async (text) => (await db.query(`SELECT * FROM bank_transactions WHERE bank_account_id = $1 AND description LIKE $2`,
+    [bank, `%${text}%`])).rows[0];
+  assert.equal((await line(utr12(600))).reconciled_payment_id, own.payment_id);
+  // a credit the CA points at flat 101: pending, in the owner's name
+  const rec = await val(ca, 'SELECT public.record_bank_receipt($1,$2)', [(await line('NEFT-SHARMA')).id, ids.u101]);
+  const recorded = await payment(rec.payment_id);
+  assert.deepEqual([recorded.status, recorded.user_id], ['pending_verification', ids.owner]);
+
+  for (const id of [own.payment_id, rec.payment_id]) {
+    await assert.rejects(q(ids.owner, 'SELECT public.withdraw_payment($1)', [id]),
+      { message: 'The bank statement already shows this payment; ask the committee' });
+    assert.equal((await payment(id)).status, 'pending_verification');
+  }
+});
+
 test('a pending payment made before 047 still verifies and reads as a member entry', async () => {
   // as the old UPI form wrote it: no 047 columns
   const id = (await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
