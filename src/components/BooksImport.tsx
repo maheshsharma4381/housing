@@ -7,7 +7,7 @@ import { formatINR } from '../lib/inr';
 import { EMPTY_CHART, type Chart } from '../lib/chart';
 import { readXlsx, writeXlsx } from '../lib/xlsx';
 import {
-  CHUNK_SIZE, HEADS, buildImportTemplate, chunks, matchFilter, parseImportWorkbook,
+  CHUNK_SIZE, HEADS, buildImportTemplate, chunks, ledgersForHead, matchFilter, parseImportWorkbook,
   type ImportProblem, type LedgerRow, type LineRow, type TemplateData,
 } from '../lib/books-import';
 import { Banner } from './Banner';
@@ -129,7 +129,10 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
       await load();
       onChanged?.();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'The file could not be uploaded');
+      // the server may hold a partial draft: show its real state and drop the old rows
+      setParsed(null);
+      await load();
+      toast.error(`The upload stopped: ${e instanceof Error ? e.message : 'the file could not be uploaded'}. Upload the file again.`);
     } finally {
       setProgress(null);
       if (fileRef.current) fileRef.current.value = '';
@@ -178,7 +181,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
   const problems = fileProblems.length > 0 ? fileProblems : data.problems;
   const problemCount = fileProblems.length > 0 ? fileProblems.length : data.problem_count;
   const match = data.match;
-  const submitBlock = !match ? (data.problem_count > 0 ? 'Fix the problems first' : 'Upload the file first') : match.can_submit ? null : match.blocker;
+  const submitBlock = fileProblems.length > 0 ? 'Fix the problems first' : !match ? (data.problem_count > 0 ? 'Fix the problems first' : 'Upload the file first') : match.can_submit ? null : match.blocker;
 
   return (
     <div className="space-y-5 text-xs">
@@ -230,7 +233,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         </Card>
       )}
 
-      {data.ledgers.length > 0 && (
+      {fileProblems.length === 0 && data.ledgers.length > 0 && (
         <Card>
           <CardHeader title="3. Ledgers" description="Each ledger in the file is matched to a Sahvaas ledger or created. Pick an existing ledger to change the choice." />
           <CardBody className="overflow-x-auto">
@@ -250,7 +253,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
                           <select aria-label="Use an existing ledger" value={l.code ?? ''} disabled={!editable || busy || uploading}
                             onChange={e => mapLedger(l, e.target.value)} className={`${fieldClass} h-8 text-xs`}>
                             <option value="">{l.action === 'create' ? 'Will be created' : 'Use an existing ledger'}</option>
-                            {chart.ledgers.map(c => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
+                            {ledgersForHead(l.head, chart.groups, chart.ledgers, l.code).map(c => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
                           </select>
                         ) : <span className="text-fg-muted">{l.sahvaas_name ?? ''}</span>}
                       </td>
@@ -264,7 +267,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         </Card>
       )}
 
-      {match && (
+      {fileProblems.length === 0 && match && (
         <Card>
           <CardHeader title="4. Trial balance match" description={`Old software: Dr ${formatINR(match.their_debit)} / Cr ${formatINR(match.their_credit)}. Sahvaas: Dr ${formatINR(match.our_debit)} / Cr ${formatINR(match.our_credit)}. Total difference ${formatINR(match.total_difference)}.`} />
           <CardBody className="space-y-3">

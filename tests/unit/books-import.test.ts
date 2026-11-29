@@ -7,6 +7,7 @@ import {
   parseAmount,
   parseDate,
   HEADS,
+  ledgersForHead,
   matchFilter,
   parseImportWorkbook,
   TEMPLATE_VERSION,
@@ -196,4 +197,21 @@ test('matchFilter keeps only rows that need attention', () => {
   ];
   assert.equal(matchFilter(rows, 'all').length, 3);
   assert.deepEqual(matchFilter(rows, 'problems').map(r => r.key), ['L:2', 'N:x']);
+});
+
+test('ledgersForHead keeps active ledgers under the head group, and the mapped one', () => {
+  const groups = [
+    { id: 'g1', parent_id: null, system_key: 'bank_accounts' },
+    { id: 'g2', parent_id: 'g1', system_key: null },
+    { id: 'g3', parent_id: null, system_key: 'income' },
+  ];
+  const l = [
+    { code: 'A', group_id: 'g1', is_active: true },
+    { code: 'B', group_id: 'g2', is_active: true },
+    { code: 'C', group_id: 'g2', is_active: false },
+    { code: 'D', group_id: 'g3', is_active: true },
+  ];
+  assert.deepEqual(ledgersForHead('bank', groups, l).map(x => x.code), ['A', 'B']);
+  assert.deepEqual(ledgersForHead('bank', groups, l, 'C').map(x => x.code), ['A', 'B', 'C']);
+  assert.deepEqual(ledgersForHead('fixed_asset', groups, l), []);
 });

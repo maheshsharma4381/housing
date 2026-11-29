@@ -355,3 +355,27 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
 export function matchFilter<T extends { status: string }>(rows: T[], mode: 'all' | 'problems'): T[] {
   return mode === 'all' ? rows : rows.filter(r => r.status !== 'match');
 }
+
+const HEAD_GROUP: Record<string, string> = {
+  income: 'income', expense: 'expenses', bank: 'bank_accounts', cash: 'cash_in_hand', fund: 'capital_funds',
+  duties_taxes: 'duties_taxes', other_liability: 'current_liabilities', investment: 'investments',
+  loans_advances: 'loans_advances', other_asset: 'current_assets',
+};
+
+/** Ledgers a Ledgers row of this head may be pointed at: active, under the head's system group (the server's rule); `keep` stays so a mapped code still shows */
+export function ledgersForHead<L extends { code: string; group_id: string; is_active: boolean }>(
+  head: string,
+  groups: { id: string; parent_id: string | null; system_key: string | null }[],
+  ledgers: L[],
+  keep?: string | null,
+): L[] {
+  const want = HEAD_GROUP[head];
+  const byId = new Map(groups.map(g => [g.id, g]));
+  const systemKey = (id: string): string | null => {
+    for (let g = byId.get(id), i = 0; g && i < 50; g = g.parent_id ? byId.get(g.parent_id) : undefined, i++) {
+      if (g.system_key) return g.system_key;
+    }
+    return null;
+  };
+  return ledgers.filter(l => l.code === keep || (l.is_active && !!want && systemKey(l.group_id) === want));
+}
