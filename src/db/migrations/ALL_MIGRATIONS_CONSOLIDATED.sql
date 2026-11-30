@@ -24120,13 +24120,16 @@ $$ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public;
 -- S5: the flat's own entries this credit could be: pending, or verified (S9: the committee verified a mistyped UTR from
 -- its bank app), the same amount, dated within 3 days of the line, not linked to any line. Cash never comes through the
 -- bank (047, I3), so a cash entry is never one of them. Linking a verified entry is safe: verify_matched_payments
--- touches only pending ones.
+-- touches only pending ones. S13: an entry booked under another bank is not this bank's credit.
 CREATE OR REPLACE FUNCTION public.flat_open_payments(p_unit_id UUID, p_line bank_transactions)
 RETURNS UUID[] AS $$
     SELECT coalesce(array_agg(p.id ORDER BY p.payment_date, p.created_at), '{}')
     FROM payments p
     WHERE p.society_id = p_line.society_id AND p.unit_id = p_unit_id AND p.status IN ('pending_verification', 'verified')
       AND p.payment_method <> 'cash'
+      -- S13: as the UTR match, only an entry in the books under the line's own bank (or pending, with no bank yet)
+      AND (p.bank_ledger_id = (SELECT ledger_id FROM bank_accounts WHERE id = p_line.bank_account_id)
+           OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
       AND abs(p.amount - p_line.amount) < 0.01
       AND abs(p.payment_date - p_line.transaction_date) <= 3
       AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id)

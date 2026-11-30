@@ -349,3 +349,41 @@ test('S12: once the code names a flat, a name in the narration does not suggest 
   const l = await lineByAmount(2801);
   assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, null, null]);
 });
+
+// ---------------------------------------------------------------- fix round 2 (S13): the line's own bank only
+test('S13: a verified entry booked under another bank is not the credit in this bank', async () => {
+  // bank B has its own ledger in the books
+  const group = (await db.query(`SELECT id FROM account_groups WHERE society_id=$1 AND system_key='bank_accounts'`, [ids.societyId])).rows[0].id;
+  await q(ids.secretary, 'SELECT public.set_accountant($1,$2,true)', [ids.societyId, ids.treasurer]);
+  const codeB = await val(ids.treasurer, 'SELECT public.create_ledger($1,$2,$3)', [ids.societyId, group, 'ICICI Current']);
+  ids.ledgerB = (await db.query('SELECT id FROM accounts WHERE society_id=$1 AND code=$2', [ids.societyId, codeB])).rows[0].id;
+  await val(ids.secretary, `INSERT INTO bank_accounts (society_id, bank_name, account_number, ifsc_code, branch_name, is_primary, ledger_id)
+    VALUES ($1,'ICICI Bank','000405001234','ICIC0000004','Aundh',false,$2) RETURNING id`, [ids.societyId, ids.ledgerB]);
+  const ledgerA = (await db.query('SELECT ledger_id FROM bank_accounts WHERE id = $1', [ids.bank])).rows[0].ledger_id;
+  assert.notEqual(ids.ledgerB, ledgerA);
+  const mine = await submitPayment(db, ids.o110, { unitId: ids['T-110'], amount: 2901, date: today, details: { reference: utr12(2901) } });
+  await q(ids.secretary, 'SELECT public.set_payment_bank($1,$2)', [mine, ids.ledgerB]);
+  await q(ids.secretary, `SELECT public.verify_payment($1, true, 'Seen in the ICICI app')`, [mine]);
+  assert.equal((await payment(mine)).bank_ledger_id, ids.ledgerB);
+  const before = (await paymentsOf(ids['T-110'])).length;
+
+  await statement(ids.secretary, [{ description: `UPI/623456789012/${code['T-110']} Flat T-110`, credit: 2901 }]);
+  const l = await lineByAmount(2901);
+  assert.notEqual(l.reconciled_payment_id, mine);
+  assert.equal(l.match_method, 'flat_code');
+  const made = await payment(l.reconciled_payment_id);
+  assert.deepEqual([made.unit_id, made.entered_as, made.status], [ids['T-110'], 'committee', 'pending_verification']);
+  assert.equal((await paymentsOf(ids['T-110'])).length, before + 1);
+});
+
+test('S13: the same entry booked under this bank still links', async () => {
+  const ledgerA = (await db.query('SELECT ledger_id FROM bank_accounts WHERE id = $1', [ids.bank])).rows[0].ledger_id;
+  const mine = await submitPayment(db, ids.o110, { unitId: ids['T-110'], amount: 2902, date: today, details: { reference: utr12(2902) } });
+  await q(ids.secretary, 'SELECT public.set_payment_bank($1,$2)', [mine, ledgerA]);
+  await q(ids.secretary, `SELECT public.verify_payment($1, true, 'Seen in the HDFC app')`, [mine]);
+  const before = (await paymentsOf(ids['T-110'])).length;
+  await statement(ids.secretary, [{ description: `UPI/723456789012/${code['T-110']} Flat T-110`, credit: 2902 }]);
+  const l = await lineByAmount(2902);
+  assert.deepEqual([l.match_method, l.reconciled_payment_id], ['flat_code', mine]);
+  assert.equal((await paymentsOf(ids['T-110'])).length, before);
+});
