@@ -15,6 +15,16 @@ const asAnon = (sql, params = []) => db.transaction(async (tx) => {
 });
 const iso = (d) => new Date(d).toISOString().slice(0, 10);
 const addDays = (d, n) => iso(new Date(new Date(d).getTime() + n * 86400000));
+// Postgres date + interval 'N months': the day is kept, or clamped to the last day of a shorter month
+// (30 Dec + 14 months = 29 Feb in a leap year). JS setMonth would overflow into March instead.
+const addMonths = (d, n) => {
+  const [y, m, day] = d.split('-').map(Number);
+  const total = m - 1 + n;
+  const year = y + Math.floor(total / 12);
+  const month = total % 12;
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return iso(Date.UTC(year, month, Math.min(day, last)));
+};
 const today = iso(Date.now());
 const sub = async (sid) => (await db.query(
   `SELECT p.tier_code, s.status, s.billing_term, s.current_period_start::text ps, s.current_period_end::text pe, s.trial_ends_on::text te,
@@ -110,7 +120,7 @@ test('NEFT payments are marked by the platform admin; free months extend the per
   const r = await val(ids.B.admin, `SELECT public.choose_plan($1,'basic','annual')`, [ids.B.id]);
   assert.equal(Number(r.total), 1699.2);
   const start = r.period_start;
-  assert.equal(r.period_end, iso(new Date(new Date(start).setMonth(new Date(start).getMonth() + 14)) - 86400000));
+  assert.equal(r.period_end, addDays(addMonths(start, 14), -1));
   await assert.rejects(q(ids.B.admin, `SELECT public.platform_mark_invoice_paid($1,'UTR1')`, [r.invoice_id]), /Platform admin only/);
   await assert.rejects(q(ids.owner, `SELECT public.platform_mark_invoice_paid($1,'')`, [r.invoice_id]), /UTR/);
   assert.equal((await val(ids.owner, `SELECT public.platform_mark_invoice_paid($1,'HDFC0001')`, [r.invoice_id])).status, 'paid');
