@@ -71,6 +71,10 @@ END $$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_units_pay_code ON units (society_id, pay_code);
 
+-- M7: only a code of the right form can be stored, even by a direct insert (the codes made above already fit)
+ALTER TABLE units DROP CONSTRAINT IF EXISTS units_pay_code_format;
+ALTER TABLE units ADD CONSTRAINT units_pay_code_format CHECK (pay_code ~ '^SV[2-9A-HJ-NP-Z]{4}$');
+
 REVOKE ALL ON FUNCTION public.new_pay_code(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.trg_unit_pay_code() FROM PUBLIC, anon, authenticated;
 
@@ -155,9 +159,13 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 --         payment for that flat, linked to the line ('flat_code'); "Verify all
 --         matched" verifies it with the bank line's date
 --      b. else exactly one flat whose active owner or tenant has every word of
---         3 or more letters of their name in the narration -> suggested ('flat');
---         confirming it records the payment for that flat (record_bank_receipt)
+--         3 or more letters of their name in the narration (at least two such
+--         words, S16) -> suggested ('flat'); confirming it records the payment
+--         for that flat (record_bank_receipt)
 --    Two codes, or a name shared by two flats, never match or suggest.
+--    S16: exactly one same-amount entry of another flat outranks a name.
+--    S17: a code makes no payment when the flat's money of this amount is
+--    already taken by another line or booked under another bank.
 --    S5/S9: the flat's own pending or verified entry of the same amount (within
 --    3 days, not linked) comes first: the code links it, the name suggests it,
 --    confirming a flat suggestion links it (S10); nothing new is made.
@@ -186,7 +194,8 @@ RETURNS UUID[] AS $$
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 -- The flats with an active owner or tenant whose name has every word of 3 or more letters present as a whole word
--- in the text. A name with no such word (e.g. "Om") never matches.
+-- in the text. S16: the name needs at least two such words, so a one-word name ("Sunita") or a name with no such word
+-- ("Om") never matches.
 CREATE OR REPLACE FUNCTION public.flats_by_name(p_society_id UUID, p_text TEXT)
 RETURNS UUID[] AS $$
     SELECT coalesce(array_agg(DISTINCT m.unit_id), '{}')
@@ -194,7 +203,7 @@ RETURNS UUID[] AS $$
     JOIN units u ON u.id = m.unit_id AND u.society_id = p_society_id
     JOIN profiles pr ON pr.id = m.user_id
     WHERE m.society_id = p_society_id AND m.is_active AND m.role IN ('resident_owner', 'resident_tenant')
-      AND EXISTS (SELECT 1 FROM regexp_split_to_table(upper(coalesce(pr.full_name, '')), '[^A-Z]+') w WHERE length(w) >= 3)
+      AND (SELECT count(*) FROM regexp_split_to_table(upper(coalesce(pr.full_name, '')), '[^A-Z]+') w WHERE length(w) >= 3) >= 2
       AND NOT EXISTS (
           SELECT 1 FROM regexp_split_to_table(upper(coalesce(pr.full_name, '')), '[^A-Z]+') w
           WHERE length(w) >= 3 AND upper(coalesce(p_text, '')) !~ ('(^|[^A-Z])' || w || '([^A-Z]|$)'))
@@ -241,14 +250,15 @@ $$ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public;
 
 -- S5: the flat's own entries this credit could be: pending, or verified (S9: the committee verified a mistyped UTR from
 -- its bank app), the same amount, dated within 3 days of the line, not linked to any line. Cash never comes through the
--- bank (047, I3), so a cash entry is never one of them. Linking a verified entry is safe: verify_matched_payments
--- touches only pending ones. S13: an entry booked under another bank is not this bank's credit.
+-- bank (047, I3), so a cash entry is never one of them; nor is a cheque (M4), which its own deposit line matches by
+-- number. Linking a verified entry is safe: verify_matched_payments touches only pending ones. S13: an entry booked
+-- under another bank is not this bank's credit.
 CREATE OR REPLACE FUNCTION public.flat_open_payments(p_unit_id UUID, p_line bank_transactions)
 RETURNS UUID[] AS $$
     SELECT coalesce(array_agg(p.id ORDER BY p.payment_date, p.created_at), '{}')
     FROM payments p
     WHERE p.society_id = p_line.society_id AND p.unit_id = p_unit_id AND p.status IN ('pending_verification', 'verified')
-      AND p.payment_method <> 'cash'
+      AND p.payment_method NOT IN ('cash', 'cheque')
       -- S13: as the UTR match, only an entry in the books under the line's own bank (or pending, with no bank yet)
       AND (p.bank_ledger_id = (SELECT ledger_id FROM bank_accounts WHERE id = p_line.bank_account_id)
            OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
@@ -260,7 +270,8 @@ $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 -- from 047_payment_details.sql; + after the UTR and cheque matches, a credit with exactly one flat's pay code links
 -- that flat's own pending entry of the same amount (S5), else becomes a pending payment for the flat ('flat_code');
 -- else a sender name fitting exactly one flat suggests that entry, else the flat ('flat'). A line whose code named a flat
--- never gets a name suggestion (S12).
+-- never gets a name suggestion (S12). S16: one same-amount entry of another flat outranks the name. S17: no new payment
+-- when the flat's money of this amount is already on another line or under another bank.
 CREATE OR REPLACE FUNCTION public.match_bank_lines(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -274,6 +285,7 @@ DECLARE
     v_units UUID[];
     v_pending UUID[];
     v_code_flat BOOLEAN;
+    v_near UUID;
 BEGIN
     FOR r IN SELECT * FROM bank_transactions WHERE society_id = p_society_id AND match_kind IS NULL ORDER BY transaction_date LOOP
         v_text := bank_line_text(r);
@@ -322,10 +334,21 @@ BEGIN
                 v_pending := flat_open_payments(v_units[1], r);
                 IF cardinality(v_pending) = 1 THEN
                     v_id := v_pending[1];
-                ELSIF cardinality(v_pending) = 0 THEN
+                ELSIF cardinality(v_pending) = 0 AND NOT EXISTS (
+                    -- S17: the flat's money of this amount may already be in the books: an entry of the same amount
+                    -- within 3 days that another line already took (the same credit in a second export of the
+                    -- statement), or that is booked under another bank. Then nothing is made; the committee decides.
+                    -- (Cash never comes through the bank, so a cash entry never stops it.)
+                    SELECT 1 FROM payments p
+                    WHERE p.society_id = p_society_id AND p.unit_id = v_units[1]
+                      AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
+                      AND abs(p.amount - r.amount) < 0.01
+                      AND abs(p.payment_date - r.transaction_date) <= 3
+                      AND (EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id AND b.id <> r.id)
+                           OR (p.bank_ledger_id IS NOT NULL AND p.bank_ledger_id IS DISTINCT FROM v_ledger))) THEN
                     v_id := statement_payment(r, v_units[1]);
                 ELSE
-                    v_id := NULL; -- two or more entries could be this credit: leave it to the committee
+                    v_id := NULL; -- two or more entries could be this credit, or S17: leave it to the committee
                 END IF;
                 IF v_id IS NOT NULL THEN
                     UPDATE bank_transactions SET match_kind = 'payment', match_method = 'flat_code', reconciled_payment_id = v_id,
@@ -335,10 +358,23 @@ BEGIN
                     CONTINUE;
                 END IF;
             END IF;
+            -- The same-amount candidates (used below, and by S16 before the name)
+            SELECT count(*), min(p.id::text)::uuid INTO v_n, v_near FROM payments p
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
+              AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
+              AND abs(p.amount - r.amount) < 0.01
+              AND CASE WHEN p.payment_method = 'cheque' THEN r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
+                       ELSE abs(p.payment_date - r.transaction_date) <= 3 END
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id);
             -- 048: else the sender's name fits exactly one flat -> suggest the flat's own pending entry of the same
             -- amount if it has exactly one (S5), else the flat if it has none
             -- (S12: not when the code named a flat; such a line goes to the same-amount suggestion)
             v_units := CASE WHEN v_code_flat THEN '{}'::uuid[] ELSE flats_by_name(p_society_id, v_text) END;
+            -- S16: exactly one same-amount entry, of another flat, outranks the name: that suggestion stands
+            IF cardinality(v_units) = 1 AND v_n = 1
+               AND (SELECT p.unit_id FROM payments p WHERE p.id = v_near) IS DISTINCT FROM v_units[1] THEN
+                v_units := '{}'::uuid[];
+            END IF;
             IF cardinality(v_units) = 1 THEN
                 v_pending := flat_open_payments(v_units[1], r);
                 IF cardinality(v_pending) = 1 THEN
@@ -352,15 +388,9 @@ BEGIN
                 END IF;
             END IF;
             -- Otherwise: one payment of the same amount within 3 days (a cheque: up to 15 days after its date) -> suggestion
-            SELECT count(*), min(p.id::text)::uuid INTO v_n, v_id FROM payments p
-            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
-              AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
-              AND abs(p.amount - r.amount) < 0.01
-              AND CASE WHEN p.payment_method = 'cheque' THEN r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
-                       ELSE abs(p.payment_date - r.transaction_date) <= 3 END
-              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id);
+            -- (the query is run above, before the name)
             IF v_n = 1 THEN
-                UPDATE bank_transactions SET suggested_kind = 'payment', suggested_id = v_id WHERE id = r.id;
+                UPDATE bank_transactions SET suggested_kind = 'payment', suggested_id = v_near WHERE id = r.id;
                 v_suggested := v_suggested + 1;
             END IF;
         ELSE
@@ -422,6 +452,15 @@ BEGIN
             RETURN link_bank_line(p_line_id, 'payment', v_pending[1], 'Suggested match confirmed');
         ELSIF cardinality(v_pending) > 1 THEN
             RAISE EXCEPTION 'This flat has more than one payment of this amount; link the right one by hand';
+        END IF;
+        -- M8: the reference record_bank_receipt would give the payment (its own rule) is already on an active payment
+        -- (a member typed this UTR for another amount): say so instead of a raw unique-index error
+        IF EXISTS (
+            SELECT 1 FROM payments p
+            WHERE p.society_id = v_line.society_id AND p.status IN ('pending_verification', 'verified')
+              AND p.transaction_reference_utr = coalesce(substring(bank_line_text(v_line) FROM '([0-9]{12})'),
+                                                         v_line.reference_number, 'BANK-' || left(v_line.id::text, 8))) THEN
+            RAISE EXCEPTION 'This bank reference is already on another payment; link it by hand';
         END IF;
         RETURN record_bank_receipt(p_line_id, v_line.suggested_id);
     END IF;
@@ -504,8 +543,9 @@ BEGIN
 
     -- The bank statement already gave this flat the payment (a credit matched by its pay code, made by the committee):
     -- a member entry of the same amount within 3 days of it would count it twice. (The same reference is left to the
-    -- unique index below, which says "already been submitted".)
-    IF EXISTS (
+    -- unique index below, which says "already been submitted".) M3: only a UPI or net-banking entry can be that
+    -- credit; cash and a cheque are other money.
+    IF p_method IN ('upi', 'neft_rtgs') AND EXISTS (
         SELECT 1 FROM payments p
         WHERE p.unit_id = p_unit_id AND p.society_id = v_society
           AND p.amount = round(p_amount, 2)

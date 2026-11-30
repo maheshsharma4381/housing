@@ -99,3 +99,18 @@ test('new_pay_code is not callable by a signed-in user, yet the secretary can st
   const r = (await db.query(`SELECT pay_code FROM units WHERE society_id=$1 AND unit_number='105'`, [ids.societyId])).rows[0];
   assert.match(r.pay_code, FORMAT);
 });
+
+test('a pay code out of the format is refused (M7)', async () => {
+  for (const bad of ['', 'SV0O1I', 'sv7k3q', 'XX7K3Q']) {
+    await assert.rejects(
+      db.query(`INSERT INTO units (society_id, building_id, wing_id, unit_number, pay_code)
+        SELECT society_id, building_id, wing_id, $2, $3 FROM units WHERE society_id = $1 LIMIT 1`, [ids.societyId, `BAD-${bad || 'empty'}`, bad]),
+      /units_pay_code_format/, `insert ${JSON.stringify(bad)}`);
+  }
+  await assert.rejects(db.query(`UPDATE units SET pay_code = '' WHERE society_id = $1 AND unit_number = '101'`, [ids.societyId]));
+  // 048 run again keeps the rule
+  await applyMigration(db, '048_statement_flat_code.sql');
+  await assert.rejects(db.query(`INSERT INTO units (society_id, building_id, wing_id, unit_number, pay_code)
+    SELECT society_id, building_id, wing_id, 'BAD-2', '' FROM units WHERE society_id = $1 LIMIT 1`, [ids.societyId]),
+    /units_pay_code_format/);
+});

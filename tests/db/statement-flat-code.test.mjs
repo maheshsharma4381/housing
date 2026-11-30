@@ -369,11 +369,11 @@ test('S13: a verified entry booked under another bank is not the credit in this 
 
   await statement(ids.secretary, [{ description: `UPI/623456789012/${code['T-110']} Flat T-110`, credit: 2901 }]);
   const l = await lineByAmount(2901);
-  assert.notEqual(l.reconciled_payment_id, mine);
-  assert.equal(l.match_method, 'flat_code');
-  const made = await payment(l.reconciled_payment_id);
-  assert.deepEqual([made.unit_id, made.entered_as, made.status], [ids['T-110'], 'committee', 'pending_verification']);
-  assert.equal((await paymentsOf(ids['T-110'])).length, before + 1);
+  // S17 (changed from fix round 2, which made a second payment here): the flat's money of this amount is already in the
+  // books under bank B, so the code makes no new payment; the line stays open for the committee
+  assert.deepEqual([l.match_kind, l.match_method, l.reconciled_payment_id], [null, null, null]);
+  assert.notEqual(l.suggested_id, mine);
+  assert.equal((await paymentsOf(ids['T-110'])).length, before);
 });
 
 test('S13: the same entry booked under this bank still links', async () => {
@@ -416,4 +416,97 @@ test('a member UTR entry after a UTR-bearing flat-code match is refused as a dup
   await assert.rejects(
     submitPayment(db, ids.o101, { unitId: ids['T-101'], amount: 3004, date: today, details: { reference: utr12(3004) } }),
     /already been submitted/);
+});
+
+// ---------------------------------------------------------------- final fix wave (S16, S17, M3, M4, M8)
+const lineByText = async (description) => (await db.query(
+  'SELECT * FROM bank_transactions WHERE bank_account_id = $1 AND description = $2', [ids.bank, description])).rows[0];
+
+test('S16: a one-word name is never suggested', async () => {
+  ids.t108 = await member('meera@paycode.test', 'resident_tenant', ids['T-108'], 'Meera');
+  await statement(ids.secretary, [{ description: 'NEFT MEERA', credit: 3101 }]);
+  const l = await lineByAmount(3101);
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, null, null]);
+});
+
+test('S16: one same-amount entry of another flat outranks a name match', async () => {
+  // Sunita Rao (T-102) has no entry of this amount; Neha (T-104) has exactly one
+  const neha = await submitPayment(db, ids.o104, { unitId: ids['T-104'], amount: 3102, date: today, details: { reference: utr12(3102) } });
+  await statement(ids.secretary, [{ description: 'NEFT SUNITA RAO', credit: 3102 }]);
+  const l = await lineByAmount(3102);
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, 'payment', neha]);
+});
+
+test('S17: the same credit imported twice in two formats makes only one payment', async () => {
+  const c = code['T-105'];
+  const before = (await paymentsOf(ids['T-105'])).length;
+  await statement(ids.secretary, [{ description: `NEFT ${c} MAINT DEC`, credit: 3201 }]);
+  // the other export of the same statement spaces the narration differently, so the line is new to the import
+  await statement(ids.secretary, [{ description: `NEFT  ${c}  MAINT DEC`, credit: 3201 }]);
+  const first = await lineByText(`NEFT ${c} MAINT DEC`);
+  const second = await lineByText(`NEFT  ${c}  MAINT DEC`);
+  assert.ok(first && second, 'both lines imported');
+  assert.equal(first.match_method, 'flat_code');
+  assert.deepEqual([second.match_kind, second.match_method, second.reconciled_payment_id], [null, null, null]);
+  const made = (await paymentsOf(ids['T-105'])).filter((p) => Number(p.amount) === 3201);
+  assert.deepEqual(made.map((p) => p.id), [first.reconciled_payment_id]);
+  assert.equal((await paymentsOf(ids['T-105'])).length, before + 1);
+});
+
+test('M3: cash of the same amount after a statement payment is accepted', async () => {
+  await statement(ids.secretary, [{ description: `NEFT ${code['T-107']} CASHCHK`, credit: 3301 }]);
+  assert.equal((await lineByAmount(3301)).match_method, 'flat_code');
+  const cash = await submitPayment(db, ids.o107, { unitId: ids['T-107'], method: 'cash', amount: 3301, date: today,
+    details: { received_by_name: 'Ramesh the guard' } });
+  assert.ok(cash);
+  // a UPI entry of the same amount is still refused
+  await assert.rejects(
+    submitPayment(db, ids.o107, { unitId: ids['T-107'], amount: 3301, date: today, details: { reference: utr12(3301) } }),
+    (e) => e.message === REFUSED);
+});
+
+test('M4: a pending cheque of the same amount is not linked by a code credit', async () => {
+  const chq = await submitPayment(db, ids.o107, { unitId: ids['T-107'], method: 'cheque', amount: 3401, date: today,
+    details: { cheque_number: '004513', cheque_bank: 'HDFC Bank', cheque_date: today } });
+  await statement(ids.secretary, [{ description: `NEFT ${code['T-107']} MAINT`, credit: 3401 }]);
+  const l = await lineByAmount(3401);
+  assert.notEqual(l.reconciled_payment_id, chq);
+  assert.equal(await val(ids.secretary, 'SELECT count(*)::int FROM bank_transactions WHERE reconciled_payment_id = $1', [chq]), 0);
+});
+
+test('M8: confirming a name suggestion whose bank reference is on another payment gives a plain message', async () => {
+  // Ravi entered this UTR for 350; the bank shows it for 3501 with his name and no code
+  await submitPayment(db, ids.o103, { unitId: ids['T-103'], amount: 350, date: today, details: { reference: utr12(3501) } });
+  await statement(ids.secretary, [{ description: `UPI/${utr12(3501)}/RAVI KUMAR`, credit: 3501 }]);
+  const l = await lineByAmount(3501);
+  assert.deepEqual([l.suggested_kind, l.suggested_id], ['flat', ids['T-103']]);
+  const before = (await paymentsOf(ids['T-103'])).length;
+  await assert.rejects(val(ids.secretary, 'SELECT public.confirm_bank_suggestion($1)', [l.id]),
+    (e) => e.message === 'This bank reference is already on another payment; link it by hand');
+  assert.equal((await lineByAmount(3501)).match_kind, null);
+  assert.equal((await paymentsOf(ids['T-103'])).length, before);
+});
+
+test('S11: a rejected and unlinked statement payment is not made again by the next import', async () => {
+  await statement(ids.secretary, [{ description: `NEFT ${code['T-109']} REJ`, credit: 3601 }]);
+  const l = await lineByAmount(3601);
+  assert.equal(l.match_method, 'flat_code');
+  await q(ids.secretary, `SELECT public.verify_payment($1, false, 'Not this flat')`, [l.reconciled_payment_id]);
+  assert.equal((await val(ids.secretary, 'SELECT public.unlink_bank_line($1)', [l.id])).status, 'open');
+  const before = (await paymentsOf(ids['T-109'])).length;
+  // the next import looks at the open line again: its payment number is taken, so it falls through
+  await statement(ids.secretary, [{ description: 'BANK INTEREST', credit: 3602 }]);
+  const after = await lineByAmount(3601);
+  assert.deepEqual([after.match_kind, after.reconciled_payment_id], [null, null]);
+  assert.equal((await paymentsOf(ids['T-109'])).length, before);
+});
+
+test('a member entry linked by the statement does not refuse the member\'s next entry', async () => {
+  // Kiran typed a wrong UTR; the code credit links his entry (S5); his next entry of the same amount is his own business
+  const mine = await submitPayment(db, ids.o110, { unitId: ids['T-110'], amount: 3701, date: today, details: { reference: utr12(3701) } });
+  await statement(ids.secretary, [{ description: `UPI/823456789012/${code['T-110']} Flat T-110`, credit: 3701 }]);
+  const l = await lineByAmount(3701);
+  assert.deepEqual([l.match_method, l.reconciled_payment_id], ['flat_code', mine]);
+  const next = await submitPayment(db, ids.o110, { unitId: ids['T-110'], amount: 3701, date: today, details: { reference: utr12(37011) } });
+  assert.ok(next);
 });
