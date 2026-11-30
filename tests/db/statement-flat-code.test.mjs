@@ -281,3 +281,71 @@ test('a code line linked to the member\'s own entry can be unlinked', async () =
   const after = await lineByAmount(2401);
   assert.deepEqual([after.match_kind, after.match_method, after.reconciled_payment_id], [null, null, null]);
 });
+
+// ---------------------------------------------------------------- fix round 1 (S9 to S12)
+test('S9: a code credit links the flat\'s verified entry of the same amount; nothing is counted twice', async () => {
+  ids.o110 = await member('kiran@paycode.test', 'resident_owner', ids['T-110'], 'Kiran Bose');
+  // the member typed a wrong UTR and the committee verified it from its bank app
+  const mine = await submitPayment(db, ids.o110, { unitId: ids['T-110'], amount: 2501, date: addDays(today, -1), details: { reference: utr12(2501) } });
+  await q(ids.secretary, `SELECT public.verify_payment($1, true, 'Seen in the bank app')`, [mine]);
+  await val(ids.secretary, 'SELECT public.verify_matched_payments($1)', [ids.societyId]); // clear what was waiting
+  await statement(ids.secretary, [{ description: `UPI/523456789012/${code['T-110']} Flat T-110`, credit: 2501 }]);
+  const l = await lineByAmount(2501);
+  assert.deepEqual([l.match_kind, l.match_method, l.reconciled_payment_id], ['payment', 'flat_code', mine]);
+  assert.deepEqual((await paymentsOf(ids['T-110'])).map((p) => p.id), [mine]);
+  // (the S5 line unlinked earlier is matched again by this import; nothing of T-110 is verified twice)
+  const r = await val(ids.secretary, 'SELECT public.verify_matched_payments($1)', [ids.societyId]);
+  const units = (await db.query('SELECT DISTINCT unit_id FROM payments WHERE id = ANY($1::uuid[])', [r.payment_ids])).rows.map((x) => x.unit_id);
+  assert.ok(!units.includes(ids['T-110']));
+  assert.deepEqual((await paymentsOf(ids['T-110'])).map((p) => [p.id, p.status]), [[mine, 'verified']]);
+});
+
+test('S10: confirming a flat suggestion links the entry the member made since', async () => {
+  await statement(ids.secretary, [{ description: 'NEFT RAVI KUMAR JAN', credit: 2601 }]);
+  const l = await lineByAmount(2601);
+  assert.deepEqual([l.suggested_kind, l.suggested_id], ['flat', ids['T-103']]);
+  const before = (await paymentsOf(ids['T-103'])).length;
+  const mine = await submitPayment(db, ids.o103, { unitId: ids['T-103'], amount: 2601, date: today, details: { reference: utr12(2601) } });
+  await val(ids.secretary, 'SELECT public.confirm_bank_suggestion($1)', [l.id]);
+  const after = await lineByAmount(2601);
+  assert.deepEqual([after.match_kind, after.reconciled_payment_id], ['payment', mine]);
+  assert.equal((await paymentsOf(ids['T-103'])).length, before + 1, 'only the member\'s entry');
+});
+
+test('S10: confirming a flat suggestion is refused when the flat has two such entries', async () => {
+  await statement(ids.secretary, [{ description: 'NEFT RAVI KUMAR FEB', credit: 2602 }]);
+  const l = await lineByAmount(2602);
+  assert.equal(l.suggested_kind, 'flat');
+  await submitPayment(db, ids.o103, { unitId: ids['T-103'], amount: 2602, date: today, details: { reference: utr12(26021) } });
+  await submitPayment(db, ids.o103, { unitId: ids['T-103'], amount: 2602, date: today, details: { reference: utr12(26022) } });
+  const before = (await paymentsOf(ids['T-103'])).length;
+  await assert.rejects(val(ids.secretary, 'SELECT public.confirm_bank_suggestion($1)', [l.id]),
+    (e) => e.message === 'This flat has more than one payment of this amount; link the right one by hand');
+  assert.equal((await lineByAmount(2602)).match_kind, null);
+  assert.equal((await paymentsOf(ids['T-103'])).length, before);
+});
+
+test('S11: a code match to the wrong flat is rejected, unlinked and recorded for the right flat', async () => {
+  await statement(ids.secretary, [{ description: `NEFT ${code['T-108']} WRONG FLAT`, credit: 2701 }]);
+  const l = await lineByAmount(2701);
+  assert.equal(l.match_method, 'flat_code');
+  const wrong = l.reconciled_payment_id;
+  assert.equal((await payment(wrong)).unit_id, ids['T-108']);
+  await assert.rejects(val(ids.secretary, 'SELECT public.unlink_bank_line($1)', [l.id]), /recorded from the statement/);
+  await q(ids.secretary, `SELECT public.verify_payment($1, false, 'Wrong flat code')`, [wrong]);
+  assert.equal((await val(ids.secretary, 'SELECT public.unlink_bank_line($1)', [l.id])).status, 'open');
+  const r = await val(ids.secretary, 'SELECT public.record_bank_receipt($1,$2)', [l.id, ids['T-107']]);
+  assert.equal(r.status, 'verified');
+  const after = await lineByAmount(2701);
+  assert.deepEqual([after.match_method, after.reconciled_payment_id], ['recorded', r.payment_id]);
+  assert.equal((await payment(r.payment_id)).unit_id, ids['T-107']);
+  assert.equal((await payment(wrong)).status, 'rejected');
+});
+
+test('S12: once the code names a flat, a name in the narration does not suggest another flat', async () => {
+  // the UTR is held by Sunita's entry of another amount, so the code step makes nothing
+  await submitPayment(db, ids.o102, { unitId: ids['T-102'], amount: 300, date: today, details: { reference: utr12(2801) } });
+  await statement(ids.secretary, [{ description: `UPI/${utr12(2801)}/${code['T-102']} VIKRAM DESAI`, credit: 2801 }]);
+  const l = await lineByAmount(2801);
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, null, null]);
+});

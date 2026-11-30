@@ -24036,9 +24036,12 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 --         3 or more letters of their name in the narration -> suggested ('flat');
 --         confirming it records the payment for that flat (record_bank_receipt)
 --    Two codes, or a name shared by two flats, never match or suggest.
---    S5: the flat's own pending entry of the same amount (within 3 days, not
---    linked) comes first: the code links it, the name suggests it; nothing new.
---    S6: a line whose payment the statement made cannot be unlinked.
+--    S5/S9: the flat's own pending or verified entry of the same amount (within
+--    3 days, not linked) comes first: the code links it, the name suggests it,
+--    confirming a flat suggestion links it (S10); nothing new is made.
+--    S6/S11: a line whose payment the statement made cannot be unlinked until
+--    that payment is rejected.
+--    S12: a line whose code named a flat never gets a name suggestion.
 -- ============================================================================
 
 -- 017 allows 'payment', 'vendor_payment'; + 'flat'
@@ -24106,20 +24109,23 @@ BEGIN
                 p_line.transaction_date, 'pending_verification', p_line.bank_account_id, auth.uid(), 'committee')
         RETURNING id INTO v_id;
     EXCEPTION WHEN unique_violation THEN
-        -- the reference or number is already taken (e.g. the line was unlinked and matched again)
+        -- the number is already taken: the line's earlier statement payment was rejected and the line unlinked (S11),
+        -- so it is matched again; the line falls through instead of aborting the import
         RETURN NULL;
     END;
     RETURN v_id;
 END;
 $$ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public;
 
--- S5: the flat's own entries this credit could be: pending, the same amount, dated within 3 days of the line, not
--- linked to any line. Cash never comes through the bank (047, I3), so a cash entry is never one of them.
+-- S5: the flat's own entries this credit could be: pending, or verified (S9: the committee verified a mistyped UTR from
+-- its bank app), the same amount, dated within 3 days of the line, not linked to any line. Cash never comes through the
+-- bank (047, I3), so a cash entry is never one of them. Linking a verified entry is safe: verify_matched_payments
+-- touches only pending ones.
 CREATE OR REPLACE FUNCTION public.flat_open_payments(p_unit_id UUID, p_line bank_transactions)
 RETURNS UUID[] AS $$
     SELECT coalesce(array_agg(p.id ORDER BY p.payment_date, p.created_at), '{}')
     FROM payments p
-    WHERE p.society_id = p_line.society_id AND p.unit_id = p_unit_id AND p.status = 'pending_verification'
+    WHERE p.society_id = p_line.society_id AND p.unit_id = p_unit_id AND p.status IN ('pending_verification', 'verified')
       AND p.payment_method <> 'cash'
       AND abs(p.amount - p_line.amount) < 0.01
       AND abs(p.payment_date - p_line.transaction_date) <= 3
@@ -24128,7 +24134,8 @@ $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 -- from 047_payment_details.sql; + after the UTR and cheque matches, a credit with exactly one flat's pay code links
 -- that flat's own pending entry of the same amount (S5), else becomes a pending payment for the flat ('flat_code');
--- else a sender name fitting exactly one flat suggests that entry, else the flat ('flat')
+-- else a sender name fitting exactly one flat suggests that entry, else the flat ('flat'). A line whose code named a flat
+-- never gets a name suggestion (S12).
 CREATE OR REPLACE FUNCTION public.match_bank_lines(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -24141,6 +24148,7 @@ DECLARE
     v_ledger UUID;
     v_units UUID[];
     v_pending UUID[];
+    v_code_flat BOOLEAN;
 BEGIN
     FOR r IN SELECT * FROM bank_transactions WHERE society_id = p_society_id AND match_kind IS NULL ORDER BY transaction_date LOOP
         v_text := bank_line_text(r);
@@ -24184,7 +24192,8 @@ BEGIN
             -- 048: exactly one flat's pay code in the narration -> the flat's own pending entry of the same amount if it
             -- has exactly one (S5: never the same money twice), else a new pending payment for the flat; linked here
             v_units := flats_by_code(p_society_id, v_text);
-            IF cardinality(v_units) = 1 THEN
+            v_code_flat := cardinality(v_units) = 1;
+            IF v_code_flat THEN
                 v_pending := flat_open_payments(v_units[1], r);
                 IF cardinality(v_pending) = 1 THEN
                     v_id := v_pending[1];
@@ -24203,7 +24212,8 @@ BEGIN
             END IF;
             -- 048: else the sender's name fits exactly one flat -> suggest the flat's own pending entry of the same
             -- amount if it has exactly one (S5), else the flat if it has none
-            v_units := flats_by_name(p_society_id, v_text);
+            -- (S12: not when the code named a flat; such a line goes to the same-amount suggestion)
+            v_units := CASE WHEN v_code_flat THEN '{}'::uuid[] ELSE flats_by_name(p_society_id, v_text) END;
             IF cardinality(v_units) = 1 THEN
                 v_pending := flat_open_payments(v_units[1], r);
                 IF cardinality(v_pending) = 1 THEN
@@ -24269,17 +24279,25 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
--- from 017_bank_reconciliation.sql; + a suggested flat ('flat') records the credit as that flat's payment
+-- from 017_bank_reconciliation.sql; + a suggested flat ('flat') records the credit as that flat's payment, unless the
+-- flat now has an entry this credit could be (S10): one -> linked to it; two or more -> the committee picks by hand
 CREATE OR REPLACE FUNCTION public.confirm_bank_suggestion(p_line_id UUID)
 RETURNS JSONB AS $$
 DECLARE
     v_line bank_transactions;
+    v_pending UUID[];
 BEGIN
     v_line := bank_line_for_update(p_line_id);
     IF v_line.suggested_id IS NULL THEN
         RAISE EXCEPTION 'No suggestion on this line';
     END IF;
     IF v_line.suggested_kind = 'flat' THEN
+        v_pending := flat_open_payments(v_line.suggested_id, v_line);
+        IF cardinality(v_pending) = 1 THEN
+            RETURN link_bank_line(p_line_id, 'payment', v_pending[1], 'Suggested match confirmed');
+        ELSIF cardinality(v_pending) > 1 THEN
+            RAISE EXCEPTION 'This flat has more than one payment of this amount; link the right one by hand';
+        END IF;
         RETURN record_bank_receipt(p_line_id, v_line.suggested_id);
     END IF;
     RETURN link_bank_line(p_line_id, v_line.suggested_kind, v_line.suggested_id, 'Suggested match confirmed');
@@ -24288,7 +24306,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- from 017_bank_reconciliation.sql; + a 'flat_code' line whose payment was made from the statement (statement_payment:
 -- entered as the committee, a BNK- number) is refused like a 'recorded' one (S6); one linked to a member's own entry
--- may still be unlinked
+-- may still be unlinked; so may a statement-made one once its payment is rejected (S11: a code for the wrong flat)
 CREATE OR REPLACE FUNCTION public.unlink_bank_line(p_line_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -24298,7 +24316,7 @@ BEGIN
     IF v_line.match_method = 'recorded'
        OR (v_line.match_method = 'flat_code' AND EXISTS (
            SELECT 1 FROM payments p WHERE p.id = v_line.reconciled_payment_id
-             AND p.entered_as = 'committee' AND p.payment_number LIKE 'BNK-%')) THEN
+             AND p.entered_as = 'committee' AND p.payment_number LIKE 'BNK-%' AND p.status <> 'rejected')) THEN
         RAISE EXCEPTION 'This payment was recorded from the statement; void or reject it in Payments instead';
     END IF;
     UPDATE bank_transactions SET match_kind = NULL, match_method = NULL, is_reconciled = false, reconciled_payment_id = NULL,
