@@ -421,7 +421,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
               {shown.map(l => {
                 const suggestion = l.suggested_id
                   ? l.suggested_kind === 'flat'
-                    ? (() => { const u = units.find(x => x.id === l.suggested_id); return u ? { label: `Flat ${u.unit_number}` } : undefined; })()
+                    ? (() => { const u = units.find(x => x.id === l.suggested_id); return u ? { label: `Flat ${u.unit_number} (name match)` } : undefined; })()
                     : candidateById.get(l.suggested_id)
                   : undefined;
                 const label = matchedLabel(l);
