@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBankStatement, parseStatementAmount, parseStatementDate } from '../../src/lib/bank-statement.ts';
+import { canUnlinkLine, parseBankStatement, parseStatementAmount, parseStatementDate, suggestionButtonText } from '../../src/lib/bank-statement.ts';
 
 test('amounts: Indian grouping, Dr / Cr suffixes, brackets and blanks', () => {
   assert.equal(parseStatementAmount('1,00,000.50'), 100000.5);
@@ -64,4 +64,23 @@ test('single Amount column with Dr / Cr, and tab-separated files', () => {
 
 test('a file without recognisable headings is refused with a hint', () => {
   assert.throws(() => parseBankStatement('a,b,c\n1,2,3\n'), /Download the statement as CSV/);
+});
+
+test('Unlink is offered only where unlink_bank_line allows it (M2)', () => {
+  const pay = (payment_number: string, status: string) => ({ payment_number, status });
+  // recorded from the statement: never
+  assert.equal(canUnlinkLine({ match_method: 'recorded', payment: pay('BNK-20261130-abc123', 'verified') }), false);
+  // a payment the code match made: not until it is rejected (S11)
+  assert.equal(canUnlinkLine({ match_method: 'flat_code', payment: pay('BNK-20261130-abc123', 'pending_verification') }), false);
+  assert.equal(canUnlinkLine({ match_method: 'flat_code', payment: pay('BNK-20261130-abc123', 'verified') }), false);
+  assert.equal(canUnlinkLine({ match_method: 'flat_code', payment: pay('BNK-20261130-abc123', 'rejected') }), true);
+  // a code match that linked the member's own entry, and every other match
+  assert.equal(canUnlinkLine({ match_method: 'flat_code', payment: pay('PAY-1A2B3C4D', 'pending_verification') }), true);
+  assert.equal(canUnlinkLine({ match_method: 'utr', payment: pay('PAY-1A2B3C4D', 'verified') }), true);
+  assert.equal(canUnlinkLine({ match_method: 'reference', payment: null }), true);
+});
+
+test('a flat suggestion says one click records and verifies (S16)', () => {
+  assert.equal(suggestionButtonText('flat', 'Flat T-101 (name match)'), 'Record & verify for Flat T-101 (name match)');
+  assert.equal(suggestionButtonText('payment', 'Flat T-101 · PAY-1 · UTR 9'), 'Same as Flat T-101 · PAY-1 · UTR 9');
 });

@@ -154,3 +154,18 @@ export function parseBankStatement(text: string): ParsedStatement {
   if (rows.length === 0) warnings.push('No transactions were found below the headings.');
   return { format: guessFormat(header), rows, skipped, warnings };
 }
+
+/**
+ * Whether a matched line may be unlinked (as unlink_bank_line, 048): never one recorded from the statement, and not
+ * one whose payment the flat-code match made (a BNK- number) until that payment is rejected.
+ */
+export function canUnlinkLine(line: { match_method: string | null; payment: { payment_number: string; status: string } | null }): boolean {
+  if (line.match_method === 'recorded') return false;
+  if (line.match_method === 'flat_code' && line.payment?.payment_number.startsWith('BNK-') && line.payment.status !== 'rejected') return false;
+  return true;
+}
+
+/** The suggestion button: confirming a flat (name match) records and verifies a payment in one click. */
+export function suggestionButtonText(kind: 'payment' | 'vendor_payment' | 'flat' | null, label: string): string {
+  return kind === 'flat' ? `Record & verify for ${label}` : `Same as ${label}`;
+}

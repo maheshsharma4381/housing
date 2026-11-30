@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
-import { parseBankStatement, ParsedStatement } from '../lib/bank-statement';
+import { canUnlinkLine, parseBankStatement, ParsedStatement, suggestionButtonText } from '../lib/bank-statement';
 import { notify } from '../lib/notify';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../lib/banks';
 import { comesThroughBank, type PaymentMethod } from '../lib/payment-details';
@@ -446,7 +446,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                           {l.match_kind === 'ignored' ? <EyeOff className="w-3.5 h-3.5 inline mr-1" /> : <CheckCircle2 className="w-3.5 h-3.5 inline mr-1" />}
                           {label}{l.match_method && l.match_method !== 'manual' && l.match_kind !== 'ignored' && ` · ${l.match_method === 'recorded' ? 'recorded from statement' : `auto (${l.match_method === 'utr' ? 'UTR' : l.match_method === 'cheque' ? 'cheque no.' : l.match_method === 'flat_code' ? 'flat code' : 'reference'})`}`}
                         </span>
-                        {canManage && l.match_method !== 'recorded' && (
+                        {canManage && canUnlinkLine(l) && (
                           <button onClick={async () => { if (await rpc(l.id, 'unlink_bank_line', { p_line_id: l.id })) done('Line reopened.'); }} disabled={busy !== null}
                             className="flex items-center gap-1 text-fg-subtle hover:text-danger cursor-pointer"><Unlink className="w-3.5 h-3.5" /> Unlink</button>
                         )}
@@ -458,7 +458,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                         {suggestion && (
                           <button onClick={async () => { if (await rpc(l.id, 'confirm_bank_suggestion', { p_line_id: l.id })) done(`Matched with ${suggestion.label}.`); }} disabled={busy !== null}
                             className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
-                            {busy === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} {l.suggested_kind === 'flat' ? 'Suggested:' : 'Same as'} {suggestion.label}
+                            {busy === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} {suggestionButtonText(l.suggested_kind, suggestion.label)}
                           </button>
                         )}
                         {options.length > 0 && (
