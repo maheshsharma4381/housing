@@ -387,3 +387,33 @@ test('S13: the same entry booked under this bank still links', async () => {
   assert.deepEqual([l.match_method, l.reconciled_payment_id], ['flat_code', mine]);
   assert.equal((await paymentsOf(ids['T-110'])).length, before);
 });
+
+// ---------------------------------------------------------------- Task 3: no second record of a statement payment
+const REFUSED = 'The bank statement already shows this payment for your flat';
+test('a member entry after a flat-code match with no UTR is refused', async () => {
+  await statement(ids.secretary, [{ description: `NEFT ${code['T-101']} MAINT`, credit: 3001 }]);
+  const l = await lineByAmount(3001);
+  assert.equal(l.match_method, 'flat_code');
+  const made = await payment(l.reconciled_payment_id);
+  assert.match(made.transaction_reference_utr, /^BANK-/);
+  const before = (await paymentsOf(ids['T-101'])).length;
+  await assert.rejects(
+    submitPayment(db, ids.o101, { unitId: ids['T-101'], amount: 3001, date: addDays(today, -2), details: { reference: utr12(3001) } }),
+    (e) => e.message === REFUSED);
+  assert.equal((await paymentsOf(ids['T-101'])).length, before);
+});
+
+test('a different amount or a date 4+ days away is accepted', async () => {
+  const a = await submitPayment(db, ids.o101, { unitId: ids['T-101'], amount: 3099, date: today, details: { reference: utr12(3099) } });
+  const b = await submitPayment(db, ids.o101, { unitId: ids['T-101'], amount: 3001, date: addDays(today, -4), details: { reference: utr12(30011) } });
+  assert.ok(a && b);
+});
+
+test('a member UTR entry after a UTR-bearing flat-code match is refused as a duplicate reference', async () => {
+  await statement(ids.secretary, [{ description: `UPI/${utr12(3004)}/${code['T-101']} Flat T-101`, credit: 3004 }]);
+  const l = await lineByAmount(3004);
+  assert.equal(l.match_method, 'flat_code');
+  await assert.rejects(
+    submitPayment(db, ids.o101, { unitId: ids['T-101'], amount: 3004, date: today, details: { reference: utr12(3004) } }),
+    /already been submitted/);
+});

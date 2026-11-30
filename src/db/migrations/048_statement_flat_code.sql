@@ -451,6 +451,102 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
+-- ============================================================================
+-- 3. A MEMBER ENTRY CANNOT RECORD AGAIN A PAYMENT THE STATEMENT ALREADY GAVE THE FLAT
+-- ============================================================================
+-- from 047_payment_details.sql; + the guard before the insert
+CREATE OR REPLACE FUNCTION public.submit_payment(
+    p_unit_id UUID,
+    p_method TEXT,
+    p_amount NUMERIC,
+    p_payment_date DATE,
+    p_details JSONB,
+    p_bill_id UUID DEFAULT NULL
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_society UUID;
+    v_ref TEXT;
+    v_number TEXT;
+    v_id UUID;
+    v_details JSONB := coalesce(p_details, '{}'::jsonb);
+    v_by UUID;
+    v_by_name TEXT;
+    v_constraint TEXT;
+BEGIN
+    SELECT m.society_id INTO v_society
+    FROM society_memberships m JOIN units u ON u.id = m.unit_id AND u.society_id = m.society_id
+    WHERE m.unit_id = p_unit_id AND m.user_id = auth.uid() AND m.is_active
+    LIMIT 1;
+    IF v_society IS NULL THEN
+        RAISE EXCEPTION 'You can only record payments for your own flat';
+    END IF;
+    IF p_bill_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM bills b WHERE b.id = p_bill_id AND b.unit_id = p_unit_id AND b.society_id = v_society) THEN
+        RAISE EXCEPTION 'That bill is not for this flat';
+    END IF;
+
+    v_ref := payment_details_check(p_method, p_amount, p_payment_date, v_details, v_society);
+    IF p_method = 'cash' THEN
+        v_by := nullif(trim(coalesce(v_details ->> 'received_by_user_id', '')), '')::uuid;
+        IF v_by IS NOT NULL THEN
+            -- the receipt reads this stored name (a resident cannot read the committee's profiles)
+            SELECT coalesce(nullif(trim(pr.full_name), ''), 'Committee member') INTO v_by_name FROM profiles pr WHERE pr.id = v_by;
+        ELSE
+            v_by_name := trim(v_details ->> 'received_by_name');
+        END IF;
+    END IF;
+
+    LOOP
+        v_number := 'PAY-' || upper(left(md5(gen_random_uuid()::text), 8));
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM payments WHERE society_id = v_society AND payment_number = v_number);
+    END LOOP;
+
+    -- The bank statement already gave this flat the payment (a credit matched by its pay code, made by the committee):
+    -- a member entry of the same amount within 3 days of it would count it twice. (The same reference is left to the
+    -- unique index below, which says "already been submitted".)
+    IF EXISTS (
+        SELECT 1 FROM payments p
+        WHERE p.unit_id = p_unit_id AND p.society_id = v_society
+          AND p.amount = round(p_amount, 2)
+          AND p.status IN ('pending_verification', 'verified')
+          AND p.entered_as = 'committee'
+          AND p.transaction_reference_utr IS DISTINCT FROM v_ref
+          AND EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id)
+          AND abs(p.payment_date - p_payment_date) <= 3) THEN
+        RAISE EXCEPTION 'The bank statement already shows this payment for your flat';
+    END IF;
+
+    BEGIN
+        INSERT INTO payments (society_id, unit_id, user_id, bill_id, payment_number, amount, payment_method,
+                              transaction_reference_utr, payment_date, status,
+                              cheque_number, cheque_bank, cheque_date, received_by_user_id, received_by_name,
+                              entered_by, entered_as)
+        VALUES (v_society, p_unit_id, auth.uid(), p_bill_id, v_number, round(p_amount, 2), p_method,
+                v_ref, p_payment_date, 'pending_verification',
+                CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_number') END,
+                CASE WHEN p_method = 'cheque' THEN trim(v_details ->> 'cheque_bank') END,
+                CASE WHEN p_method = 'cheque' THEN (v_details ->> 'cheque_date')::date END,
+                v_by,
+                v_by_name,
+                auth.uid(), 'member')
+        RETURNING id INTO v_id;
+    EXCEPTION WHEN unique_violation THEN
+        GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+        IF v_constraint = 'uq_payment_utr_active' THEN
+            RAISE EXCEPTION 'This reference has already been submitted';
+        END IF;
+        RAISE;
+    END;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_society, auth.uid(), 'payment.submitted', 'payment', v_id::text,
+            jsonb_build_object('method', p_method, 'amount', round(p_amount, 2), 'payment_date', p_payment_date, 'reference', v_ref));
+
+    RETURN jsonb_build_object('payment_id', v_id, 'payment_number', v_number, 'reference', v_ref);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
 REVOKE ALL ON FUNCTION public.flat_open_payments(UUID, bank_transactions) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.unlink_bank_line(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.unlink_bank_line(UUID) TO authenticated;
@@ -460,3 +556,5 @@ REVOKE ALL ON FUNCTION public.statement_payment(bank_transactions, UUID) FROM PU
 REVOKE ALL ON FUNCTION public.match_bank_lines(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.confirm_bank_suggestion(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.confirm_bank_suggestion(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.submit_payment(UUID, TEXT, NUMERIC, DATE, JSONB, UUID) TO authenticated;
