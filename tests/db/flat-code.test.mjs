@@ -92,3 +92,10 @@ test('the bill document carries the flat pay code', async () => {
     assert.equal(doc.flat.pay_code, b.pay_code);
   }
 });
+
+test('new_pay_code is not callable by a signed-in user, yet the secretary can still add flats', async () => {
+  await assert.rejects(q(ids.secretary, 'SELECT public.new_pay_code($1)', [ids.societyId]), /permission denied/);
+  await q(ids.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [ids.societyId, JSON.stringify([{ unit_number: '105' }])]);
+  const r = (await db.query(`SELECT pay_code FROM units WHERE society_id=$1 AND unit_number='105'`, [ids.societyId])).rows[0];
+  assert.match(r.pay_code, FORMAT);
+});

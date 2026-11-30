@@ -48,7 +48,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SET search_path = public;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_unit_pay_code ON units;
 CREATE TRIGGER trg_unit_pay_code
@@ -66,6 +66,9 @@ BEGIN
 END $$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_units_pay_code ON units (society_id, pay_code);
+
+REVOKE ALL ON FUNCTION public.new_pay_code(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.trg_unit_pay_code() FROM PUBLIC, anon, authenticated;
 
 -- from 038_loose_ends.sql; + the flat's pay code (048)
 CREATE OR REPLACE FUNCTION public.bill_document(p_bill_id UUID)
