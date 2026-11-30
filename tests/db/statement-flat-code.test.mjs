@@ -239,8 +239,45 @@ test('the helpers are not callable by signed-in users', async () => {
     `SELECT public.flats_by_code('${ids.societyId}', 'X')`,
     `SELECT public.flats_by_name('${ids.societyId}', 'X')`,
     `SELECT public.statement_payment(b, '${ids['T-101']}') FROM bank_transactions b LIMIT 1`,
+    `SELECT public.flat_open_payments('${ids['T-101']}', b) FROM bank_transactions b LIMIT 1`,
     `SELECT public.match_bank_lines('${ids.societyId}')`,
   ]) {
     await assert.rejects(q(ids.secretary, sql), /permission denied/, sql);
   }
+});
+
+// ---------------------------------------------------------------- S5: the member's own entry first
+test('a code credit links the member\'s pending entry of the same amount instead of making a second payment', async () => {
+  // the member typed a wrong UTR, so the UTR match misses it
+  const mine = await submitPayment(db, ids.o105, { unitId: ids['T-105'], amount: 2401, date: addDays(today, -2), details: { reference: utr12(2401) } });
+  const before = (await paymentsOf(ids['T-105'])).length;
+  const r = await statement(ids.secretary, [{ description: `UPI/423456789012/${code['T-105']} Flat T-105`, credit: 2401 }]);
+  assert.equal(r.matched, 1);
+  const l = await lineByAmount(2401);
+  assert.deepEqual([l.match_kind, l.match_method, l.reconciled_payment_id], ['payment', 'flat_code', mine]);
+  assert.equal((await paymentsOf(ids['T-105'])).length, before, 'no new payment');
+});
+
+test('a name credit suggests the member\'s pending entry of the same amount instead of the flat', async () => {
+  const mine = await submitPayment(db, ids.o101, { unitId: ids['T-101'], amount: 2402, date: today, details: { reference: utr12(2402) } });
+  // (the counts also take in older open lines, which every import looks at again)
+  await statement(ids.secretary, [{ description: 'NEFT ANIL MEHTA', credit: 2402 }]);
+  const l = await lineByAmount(2402);
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, 'payment', mine]);
+});
+
+// ---------------------------------------------------------------- S6: unlinking
+test('a line whose payment was made from the statement cannot be unlinked', async () => {
+  const l = await lineByAmount(1501);
+  await assert.rejects(q(ids.secretary, 'SELECT public.unlink_bank_line($1)', [l.id]),
+    (e) => e.message === 'This payment was recorded from the statement; void or reject it in Payments instead');
+  assert.equal((await lineByAmount(1501)).match_method, 'flat_code');
+});
+
+test('a code line linked to the member\'s own entry can be unlinked', async () => {
+  const l = await lineByAmount(2401);
+  const r = await val(ids.secretary, 'SELECT public.unlink_bank_line($1)', [l.id]);
+  assert.equal(r.status, 'open');
+  const after = await lineByAmount(2401);
+  assert.deepEqual([after.match_kind, after.match_method, after.reconciled_payment_id], [null, null, null]);
 });
