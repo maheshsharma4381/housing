@@ -1,0 +1,246 @@
+// 048: the bank statement import matches a credit to its flat by the flat's pay code in the narration (a pending
+// payment the committee verifies with "Verify all matched"), and suggests a flat by the sender's name. The UTR,
+// cheque and vendor / TDS matches keep their order and win first.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment, utr12 } from './payment-helpers.mjs';
+
+let db;
+const ids = {};
+const code = {}; // flat number -> pay code
+let today; // the society's today (India), as YYYY-MM-DD
+let files = 0;
+
+const addDays = (iso, days) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+const q = async (user, sql, params = []) => (await asUser(db, user, (tx) => tx.query(sql, params))).rows;
+const val = async (user, sql, params = []) => Object.values((await q(user, sql, params))[0])[0];
+const payment = async (id) => (await db.query('SELECT * FROM payments WHERE id = $1', [id])).rows[0];
+const paymentsOf = async (unit) => (await db.query('SELECT * FROM payments WHERE unit_id = $1 ORDER BY created_at', [unit])).rows;
+const lineByAmount = async (amount) => (await db.query(
+  'SELECT * FROM bank_transactions WHERE bank_account_id = $1 AND amount = $2', [ids.bank, amount])).rows[0];
+const statement = (user, lines) => {
+  files += 1;
+  return val(user, `SELECT public.import_bank_statement($1,$2,'hdfc',$3)`,
+    [ids.bank, `stmt-${files}.csv`, JSON.stringify(lines.map((l) => ({ debit: 0, credit: 0, date: today, ...l })))]);
+};
+const member = async (email, role, unit, name) => {
+  const id = await createUser(db, email, { fullName: name });
+  await db.query('INSERT INTO society_memberships (society_id, user_id, role, unit_id) VALUES ($1,$2,$3,$4)',
+    [ids.societyId, id, role, unit]);
+  return id;
+};
+
+const FLATS = ['T-101', 'T-102', 'T-103', 'T-104', 'T-105', 'T-106', 'T-107', 'T-108', 'T-109', 'T-110'];
+
+before(async () => {
+  db = await createDb();
+  today = (await db.query(`SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS d`)).rows[0].d;
+  ids.secretary = await createUser(db, 'sec@paycode.test', { fullName: 'Society Secretary' });
+  ids.societyId = await asUser(db, ids.secretary, async (tx) => {
+    const id = (await tx.query(`SELECT public.create_society('Code Towers','Road','Pune','Maharashtra','411001','sec@paycode.test','9876500001') AS id`)).rows[0].id;
+    await tx.query('SELECT public.bulk_upsert_units($1,$2)', [id, JSON.stringify(
+      FLATS.map((n) => ({ unit_number: n, unit_type: '2BHK', carpet_area_sqft: 650 })))]);
+    await tx.query('UPDATE society_settings SET require_two_step_expense_approval = false WHERE society_id = $1', [id]);
+    return id;
+  });
+  for (const n of FLATS) {
+    const r = (await db.query('SELECT id, pay_code FROM units WHERE society_id=$1 AND unit_number=$2', [ids.societyId, n])).rows[0];
+    ids[n] = r.id;
+    code[n] = r.pay_code;
+  }
+  ids.o101 = await member('anil@paycode.test', 'resident_owner', ids['T-101'], 'Anil Mehta');
+  ids.o102 = await member('sunita@paycode.test', 'resident_owner', ids['T-102'], 'Sunita Rao');
+  ids.o103 = await member('ravi@paycode.test', 'resident_owner', ids['T-103'], 'Ravi Kumar');
+  ids.o104 = await member('neha@paycode.test', 'resident_owner', ids['T-104'], 'Neha Joshi');
+  ids.o105 = await member('priya1@paycode.test', 'resident_owner', ids['T-105'], 'Priya Shah');
+  ids.t106 = await member('priya2@paycode.test', 'resident_tenant', ids['T-106'], 'Priya Shah');
+  ids.o107 = await member('vikram@paycode.test', 'resident_owner', ids['T-107'], 'Vikram Desai');
+  ids.o108 = await member('om@paycode.test', 'resident_owner', ids['T-108'], 'Om');
+  ids.treasurer = await member('tre@paycode.test', 'treasurer', null, 'Treasurer Person');
+  // T-109 and T-110: nobody joined yet
+
+  await db.query(`UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = 'pro'), status = 'active',
+     trial_ends_on = current_date - 1, current_period_start = current_date - 1, current_period_end = current_date + 300
+   WHERE society_id = $1`, [ids.societyId]);
+  ids.bank = await val(ids.secretary, `INSERT INTO bank_accounts (society_id, bank_name, account_number, ifsc_code, branch_name, is_primary)
+    VALUES ($1,'HDFC Bank','50100077770000','HDFC0000123','Baner',true) RETURNING id`, [ids.societyId]);
+});
+
+// ---------------------------------------------------------------- the flat code
+test('a credit whose narration carries a flat code is matched to that flat as a pending payment', async () => {
+  const r = await statement(ids.secretary, [{ description: `UPI/123456789012/${code['T-101']} Flat T-101/RAVI`, credit: 1501 }]);
+  assert.equal(r.matched, 1);
+  const l = await lineByAmount(1501);
+  assert.deepEqual([l.match_kind, l.match_method, l.is_reconciled, l.suggested_kind], ['payment', 'flat_code', true, null]);
+  const p = await payment(l.reconciled_payment_id);
+  assert.deepEqual(
+    [p.unit_id, p.status, p.transaction_reference_utr, p.entered_as, p.entered_by, p.user_id, p.payment_method, Number(p.amount), p.bank_account_id],
+    [ids['T-101'], 'pending_verification', '123456789012', 'committee', ids.secretary, ids.o101, 'upi', 1501, ids.bank]);
+  assert.equal(p.payment_date.toISOString().slice(0, 10), today);
+  assert.match(p.payment_number, new RegExp(`^BNK-${today.replaceAll('-', '')}-[0-9a-f]{6}$`));
+  ids.codePayment = p.id;
+});
+
+test('the code is found with spaces, dashes or other text glued to it', async () => {
+  const c = code['T-102'];
+  const r = await statement(ids.secretary, [
+    { description: `NEFT CR ${c.slice(0, 2)} ${c.slice(2)} SUNITA`, credit: 1601 },
+    { description: `IMPS/${c.slice(0, 2)}-${c.slice(2)}/MAINT`, credit: 1602 },
+    { description: `UPI${c}FLATT102`, credit: 1603 },
+  ]);
+  assert.equal(r.matched, 3);
+  for (const amount of [1601, 1602, 1603]) {
+    const l = await lineByAmount(amount);
+    assert.deepEqual([l.match_kind, l.match_method], ['payment', 'flat_code'], `credit ${amount}`);
+    const p = await payment(l.reconciled_payment_id);
+    assert.equal(p.unit_id, ids['T-102']);
+    // no 12-digit UTR in the narration: the reference is BANK- and the line id
+    assert.equal(p.transaction_reference_utr, `BANK-${l.id.slice(0, 8)}`);
+  }
+});
+
+test('a flat nobody has joined yet gets the payment with no payer', async () => {
+  await statement(ids.secretary, [{ description: `UPI/223456789012/${code['T-109']}`, credit: 1701 }]);
+  const l = await lineByAmount(1701);
+  assert.equal(l.match_method, 'flat_code');
+  const p = await payment(l.reconciled_payment_id);
+  assert.deepEqual([p.unit_id, p.user_id], [ids['T-109'], null]);
+});
+
+test('verify all matched verifies a flat-code payment', async () => {
+  const r = await val(ids.secretary, 'SELECT public.verify_matched_payments($1)', [ids.societyId]);
+  assert.ok(r.payment_ids.includes(ids.codePayment));
+  const p = await payment(ids.codePayment);
+  assert.equal(p.status, 'verified');
+  assert.match(p.receipt_number, /^RCPT-/);
+  assert.equal(p.verified_by, ids.secretary);
+});
+
+test('a credit already matched by the member UTR makes no second payment', async () => {
+  const mine = await submitPayment(db, ids.o104, { unitId: ids['T-104'], amount: 1801, date: today, details: { reference: utr12(1801) } });
+  const r = await statement(ids.secretary, [{ description: `UPI/${utr12(1801)}/${code['T-104']} Flat T-104`, credit: 1801 }]);
+  assert.equal(r.matched, 1);
+  const l = await lineByAmount(1801);
+  assert.deepEqual([l.match_method, l.reconciled_payment_id], ['utr', mine]);
+  assert.deepEqual((await paymentsOf(ids['T-104'])).map((p) => p.id), [mine]);
+});
+
+test('two codes in one narration do not auto-match', async () => {
+  const before = (await paymentsOf(ids['T-105'])).length + (await paymentsOf(ids['T-107'])).length;
+  const r = await statement(ids.secretary, [{ description: `NEFT ${code['T-105']} ${code['T-107']} MAINT`, credit: 1901 }]);
+  assert.equal(r.matched, 0);
+  const l = await lineByAmount(1901);
+  assert.deepEqual([l.match_kind, l.match_method, l.reconciled_payment_id, l.suggested_kind], [null, null, null, null]);
+  assert.equal((await paymentsOf(ids['T-105'])).length + (await paymentsOf(ids['T-107'])).length, before);
+});
+
+test('a UTR already used by another active payment does not abort the import', async () => {
+  // the member typed this UTR for 500; the bank shows it for 900 with the flat code
+  await submitPayment(db, ids.o104, { unitId: ids['T-104'], amount: 500, date: today, details: { reference: utr12(2001) } });
+  const before = (await paymentsOf(ids['T-104'])).length;
+  const r = await statement(ids.secretary, [
+    { description: `UPI/${utr12(2001)}/${code['T-104']} Flat T-104`, credit: 900 },
+    { description: `UPI/323456789012/${code['T-107']} Flat T-107`, credit: 2002 },
+  ]);
+  assert.equal(r.rows, 2);
+  const l = await lineByAmount(900);
+  assert.deepEqual([l.match_kind, l.match_method, l.reconciled_payment_id], [null, null, null]);
+  assert.equal((await paymentsOf(ids['T-104'])).length, before);
+  // the rest of the statement is still matched
+  assert.equal((await lineByAmount(2002)).match_method, 'flat_code');
+});
+
+// ---------------------------------------------------------------- the sender's name
+test('no code: a sender name matching one flat becomes a suggestion', async () => {
+  const r = await statement(ids.secretary, [{ description: 'NEFT RAVI KUMAR S', credit: 2101 }]);
+  assert.deepEqual([r.matched, r.suggested], [0, 1]);
+  const l = await lineByAmount(2101);
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, 'flat', ids['T-103']]);
+  // a part of a word is not the word; a name with no word of 3 letters never matches
+  await statement(ids.secretary, [
+    { description: 'NEFT RAVIK KUMARI', credit: 2102 },
+    { description: 'NEFT OM', credit: 2103 },
+  ]);
+  for (const amount of [2102, 2103]) {
+    assert.equal((await lineByAmount(amount)).suggested_kind, null, `credit ${amount}`);
+  }
+});
+
+test('a name shared by two flats is not suggested', async () => {
+  // Priya Shah owns T-105 and rents T-106
+  await statement(ids.secretary, [{ description: 'IMPS PRIYA SHAH', credit: 2201 }]);
+  const l = await lineByAmount(2201);
+  assert.deepEqual([l.match_kind, l.suggested_kind, l.suggested_id], [null, null, null]);
+});
+
+test('a tenant\'s name suggests the flat', async () => {
+  await db.query('UPDATE society_memberships SET is_active = false WHERE user_id = $1', [ids.o105]);
+  await statement(ids.secretary, [{ description: 'IMPS PRIYA SHAH RENT', credit: 2202 }]);
+  const l = await lineByAmount(2202);
+  assert.deepEqual([l.suggested_kind, l.suggested_id], ['flat', ids['T-106']]);
+  await db.query('UPDATE society_memberships SET is_active = true WHERE user_id = $1', [ids.o105]);
+});
+
+test('confirming a flat suggestion records and verifies the payment', async () => {
+  const l = await lineByAmount(2101);
+  const r = await val(ids.secretary, 'SELECT public.confirm_bank_suggestion($1)', [l.id]);
+  assert.equal(r.status, 'verified');
+  const p = await payment(r.payment_id);
+  assert.deepEqual([p.unit_id, p.status, p.user_id, Number(p.amount)], [ids['T-103'], 'verified', ids.o103, 2101]);
+  const after = await lineByAmount(2101);
+  assert.deepEqual([after.match_kind, after.match_method, after.reconciled_payment_id, after.suggested_kind],
+    ['payment', 'recorded', p.id, null]);
+});
+
+// ---------------------------------------------------------------- the order is unchanged
+test('match_bank_lines still matches UTRs, cheques and vendor debits as before', async () => {
+  // A member's UTR wins over another flat's code in the same narration
+  const upi = await submitPayment(db, ids.o107, { unitId: ids['T-107'], amount: 2301, date: today, details: { reference: utr12(2301) } });
+  // A pending cheque, number and amount in the narration, wins over a code
+  const chq = await submitPayment(db, ids.o107, { unitId: ids['T-107'], method: 'cheque', amount: 2302, date: addDays(today, -2),
+    details: { cheque_number: '004512', cheque_bank: 'HDFC Bank', cheque_date: addDays(today, -2) } });
+  // Same amount, no UTR, no code, no name: still suggested
+  const near = await submitPayment(db, ids.o107, { unitId: ids['T-107'], amount: 2303, date: today, details: { reference: utr12(2303) } });
+  // A vendor payment by its reference
+  const vendor = (await db.query(`INSERT INTO vendors (society_id, name, phone, pan) VALUES ($1,'Ramesh Plumbing','9000000000','ABCPP1234K') RETURNING id`,
+    [ids.societyId])).rows[0].id;
+  const expense = await val(ids.treasurer, `INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, invoice_number, invoice_date)
+    VALUES ($1,$2,'plumbing','Pipe repair',2304,'RP-9',$3) RETURNING id`, [ids.societyId, vendor, addDays(today, -5)]);
+  await val(ids.secretary, 'SELECT public.decide_expense($1, true)', [expense]);
+  await val(ids.secretary, `SELECT public.record_vendor_payment($1,2304,NULL,'neft','UTRVEND12345',$2::date)`, [expense, today]);
+  const vp = (await db.query('SELECT id FROM vendor_payments WHERE expense_id = $1', [expense])).rows[0].id;
+  const t108 = (await paymentsOf(ids['T-108'])).length;
+
+  const r = await statement(ids.secretary, [
+    { description: `UPI/${utr12(2301)}/${code['T-108']} Flat T-108`, credit: 2301 },
+    { description: `CHQ DEP 004512 ${code['T-108']}`, credit: 2302 },
+    { description: 'CLEARING CREDIT BRANCH', credit: 2303 },
+    { description: 'NEFT/UTRVEND12345/Ramesh Plumbing', reference: 'UTRVEND12345', debit: 2304 },
+  ]);
+  assert.deepEqual([r.matched, r.suggested], [3, 1]);
+  const a = await lineByAmount(2301);
+  assert.deepEqual([a.match_kind, a.match_method, a.reconciled_payment_id], ['payment', 'utr', upi]);
+  const b = await lineByAmount(2302);
+  assert.deepEqual([b.match_kind, b.match_method, b.reconciled_payment_id], ['payment', 'cheque', chq]);
+  const c = await lineByAmount(2303);
+  assert.deepEqual([c.match_kind, c.suggested_kind, c.suggested_id], [null, 'payment', near]);
+  const d = await lineByAmount(2304);
+  assert.deepEqual([d.match_kind, d.match_method, d.reconciled_vendor_payment_id], ['vendor_payment', 'reference', vp]);
+  assert.equal((await paymentsOf(ids['T-108'])).length, t108, 'no code-match payment for the other flat');
+});
+
+test('the helpers are not callable by signed-in users', async () => {
+  for (const sql of [
+    `SELECT public.flats_by_code('${ids.societyId}', 'X')`,
+    `SELECT public.flats_by_name('${ids.societyId}', 'X')`,
+    `SELECT public.statement_payment(b, '${ids['T-101']}') FROM bank_transactions b LIMIT 1`,
+    `SELECT public.match_bank_lines('${ids.societyId}')`,
+  ]) {
+    await assert.rejects(q(ids.secretary, sql), /permission denied/, sql);
+  }
+});

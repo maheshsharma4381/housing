@@ -5,6 +5,10 @@
 --   find the flat that paid.
 --   1. units.pay_code: SV + 4 safe characters, unique in the society, never
 --      changes (a flat transfer or owner change keeps it); the bill shows it
+--   2. The statement match: a credit whose narration carries exactly one flat's
+--      code becomes a pending payment for that flat ('flat_code'); else a sender
+--      name that fits exactly one flat is suggested ('flat'). The UTR and cheque
+--      matches still come first.
 -- ============================================================================
 
 -- ============================================================================
@@ -142,3 +146,237 @@ BEGIN
     );
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- 2. THE STATEMENT MATCH: by the flat's pay code, then by the sender's name
+--    After the UTR and cheque matches, before the same-amount suggestion:
+--      a. exactly one flat's code in the narration (letters and digits only, so
+--         "SV 7K3Q", "SV-7K3Q" and "UPISV7K3QFLAT" all count) -> a pending UPI
+--         payment for that flat, linked to the line ('flat_code'); "Verify all
+--         matched" verifies it with the bank line's date
+--      b. else exactly one flat whose active owner or tenant has every word of
+--         3 or more letters of their name in the narration -> suggested ('flat');
+--         confirming it records the payment for that flat (record_bank_receipt)
+--    Two codes, or a name shared by two flats, never match or suggest.
+-- ============================================================================
+
+-- 017 allows 'payment', 'vendor_payment'; + 'flat'
+ALTER TABLE bank_transactions DROP CONSTRAINT IF EXISTS bank_transactions_suggested_kind_check;
+ALTER TABLE bank_transactions ADD CONSTRAINT bank_transactions_suggested_kind_check
+    CHECK (suggested_kind IN ('payment', 'vendor_payment', 'flat'));
+
+-- 047 allows 'utr', 'reference', 'amount_date', 'manual', 'recorded', 'cheque'; + 'flat_code'
+ALTER TABLE bank_transactions DROP CONSTRAINT IF EXISTS bank_transactions_match_method_check;
+ALTER TABLE bank_transactions ADD CONSTRAINT bank_transactions_match_method_check
+    CHECK (match_method IN ('utr', 'reference', 'amount_date', 'manual', 'recorded', 'cheque', 'flat_code'));
+
+-- The flats whose pay code appears in the text, once upper-cased and cut to letters and digits
+CREATE OR REPLACE FUNCTION public.flats_by_code(p_society_id UUID, p_text TEXT)
+RETURNS UUID[] AS $$
+    SELECT coalesce(array_agg(u.id ORDER BY u.id), '{}')
+    FROM units u
+    WHERE u.society_id = p_society_id AND u.pay_code IS NOT NULL
+      AND position(u.pay_code IN regexp_replace(upper(coalesce(p_text, '')), '[^A-Z0-9]', '', 'g')) > 0
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- The flats with an active owner or tenant whose name has every word of 3 or more letters present as a whole word
+-- in the text. A name with no such word (e.g. "Om") never matches.
+CREATE OR REPLACE FUNCTION public.flats_by_name(p_society_id UUID, p_text TEXT)
+RETURNS UUID[] AS $$
+    SELECT coalesce(array_agg(DISTINCT m.unit_id), '{}')
+    FROM society_memberships m
+    JOIN units u ON u.id = m.unit_id AND u.society_id = p_society_id
+    JOIN profiles pr ON pr.id = m.user_id
+    WHERE m.society_id = p_society_id AND m.is_active AND m.role IN ('resident_owner', 'resident_tenant')
+      AND EXISTS (SELECT 1 FROM regexp_split_to_table(upper(coalesce(pr.full_name, '')), '[^A-Z]+') w WHERE length(w) >= 3)
+      AND NOT EXISTS (
+          SELECT 1 FROM regexp_split_to_table(upper(coalesce(pr.full_name, '')), '[^A-Z]+') w
+          WHERE length(w) >= 3 AND upper(coalesce(p_text, '')) !~ ('(^|[^A-Z])' || w || '([^A-Z]|$)'))
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+-- A pending payment for the flat from a statement credit, entered as the committee by the importer. NULL when the
+-- line's 12-digit UTR is already held by an active payment (a member typed it for another amount): the line then
+-- falls through to the suggestions instead of aborting the import.
+CREATE OR REPLACE FUNCTION public.statement_payment(p_line bank_transactions, p_unit_id UUID)
+RETURNS UUID AS $$
+DECLARE
+    v_owner UUID;
+    v_utr TEXT;
+    v_id UUID;
+BEGIN
+    -- a run of exactly 12 digits (not part of a longer number, such as an account number)
+    v_utr := substring(bank_line_text(p_line) FROM '(?:^|[^0-9])([0-9]{12})(?:[^0-9]|$)');
+    IF v_utr IS NOT NULL AND EXISTS (
+        SELECT 1 FROM payments WHERE society_id = p_line.society_id AND transaction_reference_utr = v_utr
+          AND status IN ('pending_verification', 'verified')) THEN
+        RETURN NULL;
+    END IF;
+    -- as record_bank_receipt: nobody joined yet means no payer yet; the owner who joins takes the payment
+    SELECT m.user_id INTO v_owner FROM society_memberships m
+    WHERE m.society_id = p_line.society_id AND m.unit_id = p_unit_id AND m.role = 'resident_owner' AND m.is_active
+    ORDER BY m.created_at LIMIT 1;
+
+    BEGIN
+        INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, payment_method, transaction_reference_utr,
+                              payment_date, status, bank_account_id, entered_by, entered_as)
+        VALUES (p_line.society_id, p_unit_id, v_owner,
+                'BNK-' || to_char(p_line.transaction_date, 'YYYYMMDD') || '-' || left(md5('flat_code:' || p_line.id::text), 6),
+                p_line.amount, 'upi', coalesce(v_utr, 'BANK-' || left(p_line.id::text, 8)),
+                p_line.transaction_date, 'pending_verification', p_line.bank_account_id, auth.uid(), 'committee')
+        RETURNING id INTO v_id;
+    EXCEPTION WHEN unique_violation THEN
+        -- the reference or number is already taken (e.g. the line was unlinked and matched again)
+        RETURN NULL;
+    END;
+    RETURN v_id;
+END;
+$$ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public;
+
+-- from 047_payment_details.sql; + after the UTR and cheque matches, a credit with exactly one flat's pay code becomes a
+-- pending payment for that flat ('flat_code'); else a sender name fitting exactly one flat is suggested ('flat')
+CREATE OR REPLACE FUNCTION public.match_bank_lines(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    r bank_transactions%ROWTYPE;
+    v_text TEXT;
+    v_id UUID;
+    v_n INT;
+    v_matched INT := 0;
+    v_suggested INT := 0;
+    v_ledger UUID;
+    v_units UUID[];
+BEGIN
+    FOR r IN SELECT * FROM bank_transactions WHERE society_id = p_society_id AND match_kind IS NULL ORDER BY transaction_date LOOP
+        v_text := bank_line_text(r);
+        SELECT ledger_id INTO v_ledger FROM bank_accounts WHERE id = r.bank_account_id;
+        v_id := NULL;
+
+        IF r.type = 'credit' THEN
+            -- Resident payment whose UTR appears in the narration
+            SELECT p.id INTO v_id FROM payments p
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
+              AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
+              AND abs(p.amount - r.amount) < 0.01 AND length(p.transaction_reference_utr) >= 6
+              AND position(upper(p.transaction_reference_utr) IN v_text) > 0
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id)
+            ORDER BY p.payment_date LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'payment', match_method = 'utr', reconciled_payment_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            -- 047: a pending cheque whose number appears in the narration (not inside a longer number), same amount,
+            -- credited from its payment date up to 15 days later
+            SELECT p.id INTO v_id FROM payments p
+            WHERE p.society_id = p_society_id AND p.status = 'pending_verification' AND p.payment_method = 'cheque'
+              AND (p.bank_ledger_id = v_ledger OR p.bank_ledger_id IS NULL)
+              AND p.cheque_number IS NOT NULL
+              AND abs(p.amount - r.amount) < 0.01
+              AND r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
+              AND v_text ~ ('(^|[^0-9])' || p.cheque_number || '([^0-9]|$)')
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id)
+            ORDER BY p.payment_date, p.created_at LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'payment', match_method = 'cheque', reconciled_payment_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            -- 048: exactly one flat's pay code in the narration -> a pending payment for that flat, linked here
+            v_units := flats_by_code(p_society_id, v_text);
+            IF cardinality(v_units) = 1 THEN
+                v_id := statement_payment(r, v_units[1]);
+                IF v_id IS NOT NULL THEN
+                    UPDATE bank_transactions SET match_kind = 'payment', match_method = 'flat_code', reconciled_payment_id = v_id,
+                           is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                    WHERE id = r.id;
+                    v_matched := v_matched + 1;
+                    CONTINUE;
+                END IF;
+            END IF;
+            -- 048: else the sender's name fits exactly one flat -> suggest that flat
+            v_units := flats_by_name(p_society_id, v_text);
+            IF cardinality(v_units) = 1 THEN
+                UPDATE bank_transactions SET suggested_kind = 'flat', suggested_id = v_units[1] WHERE id = r.id;
+                v_suggested := v_suggested + 1;
+                CONTINUE;
+            END IF;
+            -- Otherwise: one payment of the same amount within 3 days (a cheque: up to 15 days after its date) -> suggestion
+            SELECT count(*), min(p.id::text)::uuid INTO v_n, v_id FROM payments p
+            WHERE p.society_id = p_society_id AND p.status IN ('pending_verification', 'verified') AND p.payment_method <> 'cash'
+              AND (p.bank_ledger_id = v_ledger OR (p.status = 'pending_verification' AND p.bank_ledger_id IS NULL))
+              AND abs(p.amount - r.amount) < 0.01
+              AND CASE WHEN p.payment_method = 'cheque' THEN r.transaction_date BETWEEN p.payment_date AND p.payment_date + 15
+                       ELSE abs(p.payment_date - r.transaction_date) <= 3 END
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_payment_id = p.id);
+            IF v_n = 1 THEN
+                UPDATE bank_transactions SET suggested_kind = 'payment', suggested_id = v_id WHERE id = r.id;
+                v_suggested := v_suggested + 1;
+            END IF;
+        ELSE
+            -- Vendor payment whose UTR / cheque reference appears in the narration
+            SELECT vp.id INTO v_id FROM vendor_payments vp
+            WHERE vp.society_id = p_society_id AND vp.status = 'recorded' AND vp.bank_ledger_id = v_ledger AND abs(vp.amount - r.amount) < 0.01
+              AND length(coalesce(vp.reference, '')) >= 6 AND position(upper(vp.reference) IN v_text) > 0
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_vendor_payment_id = vp.id)
+            ORDER BY vp.paid_on LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'vendor_payment', match_method = 'reference', reconciled_vendor_payment_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            -- TDS deposit: same amount, near the date, narration names the challan or TDS
+            SELECT c.id INTO v_id FROM tds_challans c
+            WHERE c.society_id = p_society_id AND c.bank_ledger_id = v_ledger AND abs(c.amount - r.amount) < 0.01 AND abs(c.paid_on - r.transaction_date) <= 7
+              AND (position(upper(c.challan_number) IN v_text) > 0 OR v_text ~ '(TDS|ITNS|CBDT|INCOME TAX|OLTAS)')
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_challan_id = c.id)
+            ORDER BY c.paid_on LIMIT 1;
+            IF v_id IS NOT NULL THEN
+                UPDATE bank_transactions SET match_kind = 'tds_challan', match_method = 'reference', reconciled_challan_id = v_id,
+                       is_reconciled = true, matched_at = timezone('utc'::text, now()), suggested_kind = NULL, suggested_id = NULL
+                WHERE id = r.id;
+                v_matched := v_matched + 1;
+                CONTINUE;
+            END IF;
+            SELECT count(*), min(vp.id::text)::uuid INTO v_n, v_id FROM vendor_payments vp
+            WHERE vp.society_id = p_society_id AND vp.status = 'recorded' AND vp.bank_ledger_id = v_ledger AND abs(vp.amount - r.amount) < 0.01
+              AND abs(vp.paid_on - r.transaction_date) <= 5
+              AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.reconciled_vendor_payment_id = vp.id);
+            IF v_n = 1 THEN
+                UPDATE bank_transactions SET suggested_kind = 'vendor_payment', suggested_id = v_id WHERE id = r.id;
+                v_suggested := v_suggested + 1;
+            END IF;
+        END IF;
+    END LOOP;
+    RETURN jsonb_build_object('matched', v_matched, 'suggested', v_suggested);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 017_bank_reconciliation.sql; + a suggested flat ('flat') records the credit as that flat's payment
+CREATE OR REPLACE FUNCTION public.confirm_bank_suggestion(p_line_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_line bank_transactions;
+BEGIN
+    v_line := bank_line_for_update(p_line_id);
+    IF v_line.suggested_id IS NULL THEN
+        RAISE EXCEPTION 'No suggestion on this line';
+    END IF;
+    IF v_line.suggested_kind = 'flat' THEN
+        RETURN record_bank_receipt(p_line_id, v_line.suggested_id);
+    END IF;
+    RETURN link_bank_line(p_line_id, v_line.suggested_kind, v_line.suggested_id, 'Suggested match confirmed');
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.flats_by_code(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.flats_by_name(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.statement_payment(bank_transactions, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.match_bank_lines(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.confirm_bank_suggestion(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.confirm_bank_suggestion(UUID) TO authenticated;
