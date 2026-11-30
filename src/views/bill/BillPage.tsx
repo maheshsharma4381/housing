@@ -8,6 +8,7 @@ import { useRouter } from '../../router/RouterContext';
 import { billView } from '../../lib/bill-view';
 import { Printer } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
+import { upiNote } from '../../lib/upi-note';
 import { DocumentPage, DocumentState, Paper, Letterhead, DocFacts } from '../../components/ui/DocumentPaper';
 
 interface BillDocument {
@@ -15,7 +16,7 @@ interface BillDocument {
     name: string; registration_number: string | null; address: string; upi_id: string | null; payee_name: string | null;
     bank: { bank_name: string; account_number: string; ifsc: string; branch: string } | null;
   };
-  flat: { number: string; wing: string | null; area: number | null };
+  flat: { pay_code?: string | null; number: string; wing: string | null; area: number | null };
   member_name: string | null;
   bill: {
     id: string; number: string; bill_date: string; due_date: string; period: string | null; period_start: string | null; period_end: string | null;
@@ -52,7 +53,7 @@ export const BillPage: React.FC<{ billId: string }> = ({ billId }) => {
   // a cancelled or paid bill asks for nothing: no total payable and no QR
   const payable = view.asksForPayment ? Number(doc.payable) : 0;
   const upi = s.upi_id && payable > 0
-    ? `upi://pay?${new URLSearchParams({ pa: s.upi_id, pn: s.payee_name ?? s.name, am: payable.toFixed(2), cu: 'INR', tn: `${b.number} Flat ${doc.flat.number}` }).toString()}`
+    ? `upi://pay?${new URLSearchParams({ pa: s.upi_id, pn: s.payee_name ?? s.name, am: payable.toFixed(2), cu: 'INR', tn: upiNote({ payCode: doc.flat.pay_code, flatNumber: doc.flat.number, billNumber: b.number }) }).toString()}`
     : null;
 
   return (

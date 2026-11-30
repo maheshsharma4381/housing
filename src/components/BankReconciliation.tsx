@@ -23,7 +23,7 @@ interface Line {
   match_kind: 'payment' | 'vendor_payment' | 'tds_challan' | 'ignored' | null;
   match_method: string | null;
   match_note: string | null;
-  suggested_kind: 'payment' | 'vendor_payment' | null;
+  suggested_kind: 'payment' | 'vendor_payment' | 'flat' | null;
   suggested_id: string | null;
   payment: { payment_number: string; status: string; transaction_reference_utr: string; unit: { unit_number: string } | null } | null;
   vendor_payment: { payment_number: string; expense: { title: string } | null } | null;
@@ -419,7 +419,11 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
           ) : (
             <div className="space-y-2">
               {shown.map(l => {
-                const suggestion = l.suggested_id ? candidateById.get(l.suggested_id) : undefined;
+                const suggestion = l.suggested_id
+                  ? l.suggested_kind === 'flat'
+                    ? (() => { const u = units.find(x => x.id === l.suggested_id); return u ? { label: `Flat ${u.unit_number}` } : undefined; })()
+                    : candidateById.get(l.suggested_id)
+                  : undefined;
                 const label = matchedLabel(l);
                 const options = candidates.filter(c => Math.abs(c.amount - Number(l.amount)) < 0.01 && (l.type === 'credit' ? c.kind === 'payment' : c.kind !== 'payment'));
                 const acting = action?.lineId === l.id ? action : null;
@@ -440,7 +444,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className={l.match_kind === 'ignored' ? 'text-fg-muted' : 'text-success'}>
                           {l.match_kind === 'ignored' ? <EyeOff className="w-3.5 h-3.5 inline mr-1" /> : <CheckCircle2 className="w-3.5 h-3.5 inline mr-1" />}
-                          {label}{l.match_method && l.match_method !== 'manual' && l.match_kind !== 'ignored' && ` · ${l.match_method === 'recorded' ? 'recorded from statement' : `auto (${l.match_method === 'utr' ? 'UTR' : l.match_method === 'cheque' ? 'cheque no.' : 'reference'})`}`}
+                          {label}{l.match_method && l.match_method !== 'manual' && l.match_kind !== 'ignored' && ` · ${l.match_method === 'recorded' ? 'recorded from statement' : `auto (${l.match_method === 'utr' ? 'UTR' : l.match_method === 'cheque' ? 'cheque no.' : l.match_method === 'flat_code' ? 'flat code' : 'reference'})`}`}
                         </span>
                         {canManage && l.match_method !== 'recorded' && (
                           <button onClick={async () => { if (await rpc(l.id, 'unlink_bank_line', { p_line_id: l.id })) done('Line reopened.'); }} disabled={busy !== null}
@@ -454,7 +458,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                         {suggestion && (
                           <button onClick={async () => { if (await rpc(l.id, 'confirm_bank_suggestion', { p_line_id: l.id })) done(`Matched with ${suggestion.label}.`); }} disabled={busy !== null}
                             className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
-                            {busy === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} Same as {suggestion.label}
+                            {busy === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} {l.suggested_kind === 'flat' ? 'Suggested:' : 'Same as'} {suggestion.label}
                           </button>
                         )}
                         {options.length > 0 && (

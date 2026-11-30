@@ -49,6 +49,7 @@ import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { PollsList } from '../../components/PollsList';
 import { StaffRegister } from '../../components/StaffRegister';
 import { MyRequests } from '../../components/MyRequests';
+import { upiNote } from '../../lib/upi-note';
 
 const RESIDENT_TABS = ['overview', 'bills', 'account', 'notices', 'polls', 'staff', 'requests', 'complaints', 'documents'] as const;
 type ResidentTab = typeof RESIDENT_TABS[number];
@@ -228,10 +229,10 @@ export const ResidentDashboardPage: React.FC = () => {
   const upiReady = Boolean(societySettings?.upi_id);
   const payAmount = Number(payForm.amount) || 0;
   const noteBill = outstandingBills.find(b => b.id === payBillId) ?? payingBill;
-  const upiNote = noteBill ? `Bill ${noteBill.bill_number}` : `Maintenance ${myUnit?.unit_number ?? ''}`.trim();
+  const upiNoteText = upiNote({ payCode: myUnit?.pay_code, flatNumber: myUnit?.unit_number, billNumber: noteBill?.bill_number });
   // the overview buttons open the UPI app with the amount due; the dialog link follows the amount typed
-  const upiLink = upiReady && societySettings ? buildUpiLink(societySettings, outstandingTotal, upiNote) : null;
-  const dialogUpiLink = upiReady && societySettings && payAmount > 0 ? buildUpiLink(societySettings, payAmount, upiNote) : null;
+  const upiLink = upiReady && societySettings ? buildUpiLink(societySettings, outstandingTotal, upiNoteText) : null;
+  const dialogUpiLink = upiReady && societySettings && payAmount > 0 ? buildUpiLink(societySettings, payAmount, upiNoteText) : null;
 
   const openPayDialog = () => {
     setPayError(null);

@@ -185,6 +185,11 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
                     {u.occupancy_status?.replace('_', ' ')}
                   </span>
                 </div>
+                {u.pay_code && (
+                  <div className="text-fg-muted">
+                    Pay code <strong className="text-fg font-mono">{u.pay_code}</strong>
+                  </div>
+                )}
                 <div className="text-fg-muted">
                   Type: <strong className="text-fg">{u.unit_type}</strong> • Area: {u.carpet_area_sqft} sqft
                 </div>
