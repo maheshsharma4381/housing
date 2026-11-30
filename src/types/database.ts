@@ -146,6 +146,7 @@ export interface Unit {
   wing_id: string;
   floor_id?: string;
   unit_number: string;
+  pay_code: string;
   unit_type: '1BHK' | '2BHK' | '3BHK' | '4BHK' | 'Penthouse' | 'Shop' | 'Office';
   carpet_area_sqft: number;
   super_builtup_sqft?: number;
