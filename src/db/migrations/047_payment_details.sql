@@ -487,6 +487,16 @@ BEGIN
         INTO v_waivers, v_waived
         FROM late_fee_waiver_lines(p_payment_id, p_paid_on) w;
 
+        -- A bill held since its fee was charged, that this payment (not one of the held) covers on time with no
+        -- waiver: its rupees were paid on time too, so they come off what the fee is on (late_fee_charged_on, which
+        -- may go below zero). A held payment rejected later then adds the fee only on what was really left unpaid.
+        UPDATE bills b
+        SET late_fee_charged_on = coalesce(b.late_fee_charged_on, 0) - c.covered,
+            updated_at = timezone('utc'::text, now())
+        FROM payment_cover_lines(v_payment.unit_id, ARRAY[p_payment_id], p_paid_on) c
+        WHERE b.id = c.bill_id AND b.late_fee_held <> '{}'::jsonb AND NOT (b.late_fee_held ? p_payment_id::text)
+          AND NOT (v_waivers @> jsonb_build_array(jsonb_build_object('bill_id', b.id)));
+
         FOR v_w IN SELECT * FROM jsonb_to_recordset(v_waivers) AS x(bill_id UUID, bill_number TEXT, amount NUMERIC) LOOP
             -- The fee left is what is not covered by this payment, every other pending payment counted as unpaid; so
             -- a part cover held when the fee was charged has nothing more to add if it is rejected (section 9)
@@ -1000,9 +1010,11 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- A bill charged while pending payments covered part of it: each held payment now rejected (bounced, withdrawn) adds
--- the fee on its rupees; one verified is settled (its rupees were on time). Posted as bill.late_fee_added (Dr 1200 /
--- Cr 4100, the flat as party), one journal per bill and payment: bill.late_fee is posted once per bill, so its trigger
--- does not post this. A bill already paid opens again for the fee. Returns (bills, rupees) added.
+-- its rupees to what the fee is on, and the bill is charged the fee on that less the fee already on it (an on-time
+-- payment verified since with no waiver took its rupees off, payment_verify); one verified is settled (its rupees
+-- were on time). Posted as bill.late_fee_added (Dr 1200 / Cr 4100, the flat as party), one journal per bill and
+-- payment: bill.late_fee is posted once per bill, so its trigger does not post this. A bill already paid opens again
+-- for the fee. Returns (bills, rupees) added.
 CREATE OR REPLACE FUNCTION public.late_fee_top_ups(p_society_id UUID)
 RETURNS TABLE (bills_charged INT, total NUMERIC) AS $$
 DECLARE
@@ -1012,6 +1024,7 @@ DECLARE
     v_base NUMERIC;
     v_step NUMERIC;
     v_add NUMERIC;
+    v_charged NUMERIC;
     v_posted BOOLEAN;
 BEGIN
     bills_charged := 0;
@@ -1024,6 +1037,7 @@ BEGIN
     LOOP
         v_held := v_bill.late_fee_held;
         v_base := coalesce(v_bill.late_fee_charged_on, 0);
+        v_charged := v_bill.interest_or_late_fee;
         v_add := 0;
         v_posted := EXISTS (SELECT 1 FROM journal_entries j WHERE j.society_id = p_society_id
                             AND j.reference_event_type = 'bill.late_fee' AND j.reference_event_id = v_bill.id);
@@ -1035,9 +1049,11 @@ BEGIN
             CONTINUE WHEN v_h.status = 'pending_verification';
             v_held := v_held - v_h.key;
             CONTINUE WHEN v_h.status = 'verified';
-            v_step := late_fee_amount(p_society_id, v_base + v_h.rupees) - late_fee_amount(p_society_id, v_base);
+            -- the fee on all that was not paid on time, less the fee already on the bill
             v_base := v_base + v_h.rupees;
+            v_step := late_fee_amount(p_society_id, greatest(v_base, 0)) - v_charged;
             CONTINUE WHEN v_step <= 0;
+            v_charged := v_charged + v_step;
             v_add := v_add + v_step;
             IF v_posted THEN
                 PERFORM post_journal(p_society_id, current_date, 'bill.late_fee_added', md5(v_bill.id::text || v_h.key)::uuid,
@@ -1125,9 +1141,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- The bank statement paths (spec anti-goal 2, P21): a UPI or net banking payment the bank credited more than a day
 -- after a bill's due date was late for that bill, whatever date the member typed. A past-due bill whose late fee was
 -- skipped (the typed date covered it) is charged the fee now, before the payment is allocated, posted as the nightly
--- run posts it. The bank line is the evidence, so no pending entry's typed date covers it here; an on-time pending
--- payment gets its share back as the waiver when it is verified. A cheque is exempt: its date is the handover. One
--- day's grace covers net banking that settles the next day. Returns the fee charged.
+-- run posts it. The bank line is the evidence, so no UPI or net banking entry's typed date covers it here; an on-time
+-- pending payment gets its share back as the waiver when it is verified. A cheque is exempt: its date is the handover,
+-- so the flat's pending cheques dated on time do cover the bill (held, as the nightly run holds them). One day's grace
+-- covers net banking that settles the next day. Returns the fee charged.
 CREATE OR REPLACE FUNCTION public.late_fee_by_bank_date(p_payment_id UUID, p_paid_on DATE)
 RETURNS NUMERIC AS $$
 DECLARE
@@ -1149,7 +1166,10 @@ BEGIN
           AND p_paid_on > due_date + 1
         ORDER BY due_date, bill_date, bill_number
     LOOP
-        v_total := v_total + late_fee_charge(v_b.id, '{}'::uuid[]);
+        v_total := v_total + late_fee_charge(v_b.id, ARRAY(
+                       SELECT p.id FROM payments p
+                       WHERE p.society_id = v_payment.society_id AND p.unit_id = v_payment.unit_id
+                         AND p.status = 'pending_verification' AND p.payment_method = 'cheque'));
     END LOOP;
     RETURN v_total;
 END;

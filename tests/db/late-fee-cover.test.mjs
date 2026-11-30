@@ -341,6 +341,28 @@ test('a bounced part cheque is charged too, and a waiver since then counts the c
   assert.equal(await ledger(s.soc, '1200'), 1100);
 });
 
+test('an on-time payment verified after the charge with no waiver lowers what a bounced held cheque adds (N1)', async () => {
+  // The cheque's 2,000 is held; the fee is 68.50 on the 685 left. A 600 UPI dated before the due date is verified
+  // later: its waiver is 0 (68.50 less 10% of the 2,085 it leaves), so the hold stays. When the cheque bounces, what
+  // was not paid on time is 2,085: the fee becomes 208.50, not 10% of 2,685.
+  const s = await society();
+  await bill(s, D);
+  const chq = await submitPayment(db, s.owner, { unitId: s.unit, method: 'cheque', amount: 2000, date: addDays(D, -1),
+    details: { cheque_number: '300303', cheque_bank: 'HDFC Bank', cheque_date: addDays(D, -1) } });
+  await lateFees(s.soc, addDays(D, 1));
+  assert.equal(money((await bills(s.unit))[0].interest_or_late_fee), 68.5);
+  const upi = await pay(s, 600, addDays(D, -1));
+  assert.equal(money((await val(s.sec, 'SELECT public.verify_payment($1, true)', [upi])).late_fee_waived), 0);
+  await q(s.sec, 'SELECT public.verify_payment($1, false, $2)', [chq, 'Insufficient funds']);
+  await lateFees(s.soc, addDays(D, 2));
+  await lateFees(s.soc, addDays(D, 3)); // a second night adds nothing
+  const [b] = await bills(s.unit);
+  assert.deepEqual([money(b.interest_or_late_fee), money(b.balance_due)], [208.5, 2293.5], '10% of the 2,085 not paid on time');
+  assert.equal(await ledger(s.soc, '4100'), -208.5);
+  assert.equal(await ledger(s.soc, '1200'), 2293.5);
+  assert.deepEqual(await lateFeeJournals(s.soc), [['bill.late_fee', -68.5], ['bill.late_fee_added', -140]]);
+});
+
 test('cancelling a bill whose fee was topped up reverses the whole fee (I1)', async () => {
   const s = await society();
   await bill(s, D);
@@ -428,6 +450,33 @@ test('a credit recorded for the flat from the statement is charged the fee its p
   const [b] = await bills(s.unit);
   assert.deepEqual([money(b.interest_or_late_fee), money(b.balance_due)], [268.5, 268.5]);
   assert.equal(await ledger(s.soc, '4100'), -268.5);
+});
+
+test('an on-time pending cheque is cover when the bank date charges the fee (N2)', async () => {
+  // A 1,000 cheque handed over before the due date and a 1,685 UPI typed as on time: no fee that night. The
+  // statement shows the UPI on D+3 (late), then the cheque on D+5. Cheques go by their handover date (P21), so the
+  // fee is on the UPI's 1,685 only.
+  const s = await withBank(await society());
+  await bill(s, D);
+  const chq = await submitPayment(db, s.owner, { unitId: s.unit, method: 'cheque', amount: 1000, date: addDays(D, -1),
+    details: { cheque_number: '300304', cheque_bank: 'HDFC Bank', cheque_date: addDays(D, -1) } });
+  const upi = await upiRef(s, '411100000004', 1685, D);
+  await lateFees(s.soc, addDays(D, 1));
+  assert.equal(money((await bills(s.unit))[0].interest_or_late_fee), 0);
+  await statement(s, [{ date: addDays(D, 3), description: 'UPI/411100000004/Flat 101', credit: 1685 },
+                      { date: addDays(D, 5), description: 'CHQ DEP 300304', credit: 1000 }]);
+  const r = await val(s.sec, 'SELECT public.verify_matched_payments($1)', [s.soc]);
+  assert.deepEqual([r.verified, money(r.late_fee_waived)], [2, 0]);
+  assert.deepEqual([(await payment(upi)).status, (await payment(chq)).status], ['verified', 'verified']);
+  let [b] = await bills(s.unit);
+  assert.deepEqual([money(b.interest_or_late_fee), money(b.amount_paid), money(b.balance_due)], [168.5, 2685, 168.5],
+    '10% of the UPI\'s 1,685');
+  await lateFees(s.soc, addDays(D, 6)); // the verified cheque's hold is settled; nothing is added
+  [b] = await bills(s.unit);
+  assert.deepEqual([money(b.interest_or_late_fee), money(b.balance_due)], [168.5, 168.5]);
+  assert.equal(await ledger(s.soc, '4100'), -168.5);
+  assert.equal(await ledger(s.soc, '1200'), 168.5);
+  assert.deepEqual(await lateFeeJournals(s.soc), [['bill.late_fee', -168.5]]);
 });
 
 // ---------------------------------------------------------------- M1: cancelling a flat charge after a waiver
