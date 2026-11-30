@@ -212,7 +212,8 @@ test('match_bank_lines still matches UTRs, cheques and vendor debits as before',
   const expense = await val(ids.treasurer, `INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, invoice_number, invoice_date)
     VALUES ($1,$2,'plumbing','Pipe repair',2304,'RP-9',$3) RETURNING id`, [ids.societyId, vendor, addDays(today, -5)]);
   await val(ids.secretary, 'SELECT public.decide_expense($1, true)', [expense]);
-  await val(ids.secretary, `SELECT public.record_vendor_payment($1,2304,NULL,'neft','UTRVEND12345',$2::date)`, [expense, today]);
+  // A day back: record_vendor_payment (022) checks the server's UTC date, which is a day behind India from 00:00 to 05:30 IST
+  await val(ids.secretary, `SELECT public.record_vendor_payment($1,2304,NULL,'neft','UTRVEND12345',$2::date)`, [expense, addDays(today, -1)]);
   const vp = (await db.query('SELECT id FROM vendor_payments WHERE expense_id = $1', [expense])).rows[0].id;
   const t108 = (await paymentsOf(ids['T-108'])).length;
 
