@@ -8,7 +8,8 @@ import { inviteText, whatsappLink } from '../../../lib/messages';
 import { describeNotify, notify } from '../../../lib/notify';
 import { JoinLinkCard } from '../../../components/JoinLinkCard';
 import { normalizeMobile, formatMobile, contactLine } from '../../../lib/mobile';
-import { Users, UserPlus, Mail, AlertCircle, CheckCircle2, Loader2, XCircle, MessageCircle } from 'lucide-react';
+import { ownFlatInvite, type OwnFlatRole } from '../../../lib/own-flat';
+import { Users, UserPlus, Mail, AlertCircle, CheckCircle2, Loader2, XCircle, MessageCircle, Home } from 'lucide-react';
 import { PHONE_LOGIN_ON } from '../../../lib/phone-login';
 import { confirmDialog, toast } from '../../../components/ui/feedback';
 import { fieldClass } from '../../../components/ui/Field';
@@ -82,6 +83,11 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
   const [role, setRole] = useState<SocietyRole>('resident_owner');
   const [unitId, setUnitId] = useState('');
   const [sending, setSending] = useState(false);
+  // "Add own flat" for a committee member: the membership row it is open on, and the choice
+  const [ownFlatFor, setOwnFlatFor] = useState<string | null>(null);
+  const [ownFlatUnit, setOwnFlatUnit] = useState('');
+  const [ownFlatRole, setOwnFlatRole] = useState<OwnFlatRole>('resident_owner');
+  const [ownFlatBusy, setOwnFlatBusy] = useState(false);
 
   const unitLabel = (id: string | null | undefined) => units.find(u => u.id === id)?.unit_number ?? '—';
   const isResidentRole = role === 'resident_owner' || role === 'resident_tenant';
@@ -170,6 +176,38 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     setMobile('');
     setFullName('');
     setUnitId('');
+    load();
+  };
+
+  const openOwnFlat = (m: MemberRow) => {
+    setOwnFlatFor(ownFlatFor === m.id ? null : m.id);
+    setOwnFlatUnit('');
+    setOwnFlatRole('resident_owner');
+  };
+
+  // An invite for the committee member's own flat; they accept it in their login and get "My flat"
+  const sendOwnFlatInvite = async (m: MemberRow) => {
+    if (!supabase || !currentUserId) return;
+    setError(null);
+    const held = members.filter(x => x.user_id === m.user_id && x.unit_id).map(x => x.unit_id as string);
+    const r = ownFlatInvite({ email: m.profiles?.email, phone: m.profiles?.phone }, {
+      societyId, unitId: ownFlatUnit, role: ownFlatRole, invitedBy: currentUserId, heldUnitIds: held, phoneLoginOn: PHONE_LOGIN_ON,
+    });
+    if ('error' in r) return setError(r.error);
+    setOwnFlatBusy(true);
+    const { data: created, error: insertError } = await supabase.from('member_invites').insert(r.row).select('id').single();
+    if (insertError) {
+      setOwnFlatBusy(false);
+      return setError(insertError.code === '23505' ? 'They already have a pending invite for that flat.' : insertError.message);
+    }
+    if (r.row.email) await notify('member_invite', created.id);
+    setOwnFlatBusy(false);
+    const name = m.profiles?.full_name ?? 'The member';
+    const flat = unitLabel(ownFlatUnit);
+    setOwnFlatFor(null);
+    setNotice(m.user_id === currentUserId
+      ? `Invite saved for your flat ${flat}. Reload the page and accept it at the top to get "My flat".`
+      : `Invite saved for ${name}'s flat ${flat}. When they accept it in their login, "My flat" appears in their menu.`);
     load();
   };
 
@@ -352,7 +390,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
         ) : (
           <div className="rounded-xl bg-surface border border-border divide-y divide-border">
             {members.map(m => (
-              <div key={m.id} className="p-3 flex items-center justify-between gap-3">
+              <div key={m.id} className="p-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-semibold text-fg truncate">{m.profiles?.full_name ?? 'Unknown'}</div>
                   <div className="text-fg-muted truncate">{contactLine(m.profiles)}</div>
@@ -386,6 +425,12 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                     <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-warning-soft text-warning">Accountant</span>
                   ))}
                   <span className="text-fg-muted w-14 text-right">{m.unit_id ? unitLabel(m.unit_id) : '—'}</span>
+                  {canManage && COMMITTEE_ROLES.includes(m.role) && units.length > 0 && (
+                    <button type="button" onClick={() => openOwnFlat(m)} aria-expanded={ownFlatFor === m.id}
+                      className="flex items-center gap-1 text-brand hover:underline cursor-pointer" title="Invite them as the owner or tenant of their own flat">
+                      <Home className="w-3.5 h-3.5" /> Add own flat
+                    </button>
+                  )}
                   {/* committee members leave through "Take off committee", which keeps a Secretary or Chairman */}
                   {m.user_id !== currentUserId && !COMMITTEE_ROLES.includes(m.role) && (
                     <button onClick={() => deactivateMember(m)} className="text-fg-subtle hover:text-danger cursor-pointer" title="Remove member">
@@ -393,6 +438,35 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                     </button>
                   )}
                 </div>
+              </div>
+              {ownFlatFor === m.id && (
+                <div className="flex flex-wrap items-end gap-2 p-3 rounded-lg bg-surface-muted">
+                  <p className="w-full text-fg-muted">
+                    {m.profiles?.full_name ?? 'This member'} also lives in the society? Send them an invite for their flat. When they accept it, &quot;My flat&quot; shows their bills, payments and receipts.
+                  </p>
+                  <label className="space-y-1">
+                    <span className="block text-fg-muted font-medium">Flat</span>
+                    <select aria-label="Their flat" value={ownFlatUnit} onChange={e => setOwnFlatUnit(e.target.value)} className={cn(fieldClass, 'h-9 w-auto text-sm')}>
+                      <option value="">Select flat</option>
+                      {[...units]
+                        .sort((a, b) => a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }))
+                        .map(u => <option key={u.id} value={u.id}>{u.unit_number}</option>)}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-fg-muted font-medium">As</span>
+                    <select aria-label="Owner or tenant" value={ownFlatRole} onChange={e => setOwnFlatRole(e.target.value as OwnFlatRole)} className={cn(fieldClass, 'h-9 w-auto text-sm')}>
+                      <option value="resident_owner">Owner</option>
+                      <option value="resident_tenant">Tenant</option>
+                    </select>
+                  </label>
+                  <button type="button" onClick={() => sendOwnFlatInvite(m)} disabled={ownFlatBusy}
+                    className="h-9 flex items-center gap-1 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                    {ownFlatBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Send invite
+                  </button>
+                  <button type="button" onClick={() => setOwnFlatFor(null)} className="h-9 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
+                </div>
+              )}
               </div>
             ))}
           </div>
