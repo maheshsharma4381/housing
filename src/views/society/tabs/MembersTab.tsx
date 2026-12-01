@@ -265,8 +265,9 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
   const deactivateMember = async (m: MemberRow) => {
     if (!supabase) return;
     if (!(await confirmDialog({ title: `Remove ${m.profiles?.full_name ?? 'this member'} from the society?`, body: 'They lose access to this society in Sahvaas.', confirmText: 'Remove member', tone: 'danger' }))) return;
-    const { error: updErr } = await supabase.from('society_memberships').update({ is_active: false }).eq('id', m.id);
-    if (updErr) setError(updErr.message);
+    // 049: memberships change only through functions (a committee admin can no longer write the table)
+    const { error: rpcErr } = await supabase.rpc('remove_member', { p_membership_id: m.id });
+    if (rpcErr) setError(rpcErr.message);
     load();
   };
 
@@ -317,7 +318,9 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
           <label className="space-y-1">
             <span className="block text-fg-muted font-medium">Role *</span>
             <select value={role} onChange={e => setRole(e.target.value as SocietyRole)} className={inputClass}>
-              {ROLE_OPTIONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              {/* 049: only the Secretary, Chairman or society admin invites into a committee role */}
+              {ROLE_OPTIONS.filter(r => canChangeRoles || r.value === 'resident_owner' || r.value === 'resident_tenant')
+                .map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
             </select>
           </label>
           <label className="space-y-1">

@@ -84,7 +84,8 @@ test('a removed accountant who rejoins is not the accountant again; a demoted on
     [ids.societyId]), /Only the society's CA or accountant/);
 
   await setAcc(ids.secretary, ids.cm, true);
-  await q(ids.secretary, `UPDATE society_memberships SET role='resident_owner' WHERE society_id=$1 AND user_id=$2`, [ids.societyId, ids.cm]);
+  // 049: nobody writes memberships through the API any more; the trigger is exercised directly
+  await db.query(`UPDATE society_memberships SET role='resident_owner' WHERE society_id=$1 AND user_id=$2`, [ids.societyId, ids.cm]);
   assert.equal((await db.query(`SELECT is_accountant FROM society_memberships WHERE society_id=$1 AND user_id=$2`,
     [ids.societyId, ids.cm])).rows[0].is_accountant, false);
 });
