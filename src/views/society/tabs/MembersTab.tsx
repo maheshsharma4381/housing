@@ -223,7 +223,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     const { error: rpcErr } = await supabase.rpc('set_accountant', { p_society_id: societyId, p_user_id: m.user_id, p_on: on });
     if (rpcErr) return setError(rpcErr.message);
     setError(null);
-    setNotice(on ? `${m.profiles?.full_name ?? 'The member'} is now the society's Accountant.` : `${m.profiles?.full_name ?? 'The member'} is no longer the Accountant.`);
+    setNotice(on ? `${m.profiles?.full_name ?? 'The member'} now keeps the books in Sahvaas.` : `${m.profiles?.full_name ?? 'The member'} no longer keeps the books.`);
     await load();
     onAccountantChanged?.(m.user_id);
   };
@@ -382,7 +382,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
         <h3 className="font-semibold text-fg-muted text-xs">Active Members</h3>
         {canChooseAccountant && (
           <p className="text-fg-subtle">
-            No CA on Sahvaas? Make a committee member the Accountant. The Accountant gets the CA&apos;s screens: ledgers, bill types, opening balance, assets, bank match and year close. Another committee member approves what they submit.
+            An outside CA or accountant is invited from CA &amp; auditor and never joins the society. If a committee member keeps the books themselves, tick Keeps the books: they get the books screens (ledgers, bill types, opening balance, assets, bank match and year close). Another committee member approves what they submit.
           </p>
         )}
         {members.length === 0 && !loading ? (
@@ -418,11 +418,11 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                     <span className="px-2 py-0.5 rounded-lg text-xs font-medium bg-brand-soft text-brand-ink">{roleLabel(m.role)}</span>
                   )}
                   {COMMITTEE_ROLES.includes(m.role) && (canChooseAccountant ? (
-                    <label className="flex items-center gap-1 text-fg cursor-pointer" title="Accountant (keeps the books in Sahvaas)">
-                      <input type="checkbox" checked={m.is_accountant} onChange={e => setAccountant(m, e.target.checked)} /> Accountant
+                    <label className="flex items-center gap-1 text-fg cursor-pointer" title="Keeps the books in Sahvaas (ledgers, opening balance, bank match, year close)">
+                      <input type="checkbox" checked={m.is_accountant} onChange={e => setAccountant(m, e.target.checked)} /> Keeps the books
                     </label>
                   ) : m.is_accountant && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-warning-soft text-warning">Accountant</span>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-warning-soft text-warning">Keeps the books</span>
                   ))}
                   <span className="text-fg-muted w-14 text-right">{m.unit_id ? unitLabel(m.unit_id) : '—'}</span>
                   {canManage && COMMITTEE_ROLES.includes(m.role) && units.length > 0 && (
