@@ -97,7 +97,11 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
 
   const open = invoices.find(i => i.status === 'issued');
   const trialLeft = daysUntil(plan?.trial_ends_on);
-  const currentPaid = plan && !plan.in_trial ? plan.paid_plan_code : null;
+  // A plan paid for during the trial is the current plan already (its period starts after the trial). Choosing again
+  // in the trial would bill the same period twice, or drop the paid plan with no credit: plan changes wait until the
+  // paid period has started, when upgrades are prorated and downgrades scheduled.
+  const paidInTrial = Boolean(plan?.in_trial && plan.plan_code !== 'trial');
+  const currentPaid = !plan ? null : plan.in_trial ? (paidInTrial ? plan.plan_code : null) : plan.paid_plan_code;
 
   return (
     <div className="space-y-5 text-sm">
@@ -117,7 +121,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
           )}
           {plan.in_trial && plan.plan_code !== 'trial' && (
             <><div className="text-xl font-semibold text-fg">{plan.plan_name}{plan.period_start ? ` from ${d(plan.period_start)}` : ''}</div>
-              <div className="text-brand-ink">Your trial (all features) continues until {d(plan.trial_ends_on)}.</div></>
+              <div className="text-brand-ink">Your trial (all features) continues until {d(plan.trial_ends_on)}. You can change plan once the paid period starts.</div></>
           )}
           {!plan.in_trial && (
             <><div className="text-xl font-semibold text-fg">{plan.plan_name}</div>
@@ -197,7 +201,8 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
                 </div>
               )}
               {canManage && (
-                <button onClick={() => choose(p.tier_code)} disabled={busy !== null || (current && p.tier_code !== 'free')}
+                <button onClick={() => choose(p.tier_code)} disabled={busy !== null || paidInTrial || (current && p.tier_code !== 'free')}
+                  title={paidInTrial && !current ? `You can change plan once your paid period starts on ${d(plan?.period_start)}` : undefined}
                   className={`py-2 rounded-lg font-semibold cursor-pointer disabled:opacity-50 ${p.tier_code === 'free' ? 'bg-surface-muted text-fg' : 'bg-brand hover:bg-brand-hover text-on-brand'}`}>
                   {busy === p.tier_code ? <Loader2 className="w-3.5 h-3.5 animate-spin mx-auto" /> : current ? 'Current plan' : p.tier_code === 'free' ? 'Switch to Free' : `Choose ${p.name}`}
                 </button>

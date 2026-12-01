@@ -109,7 +109,17 @@ export const ResidentDashboardPage: React.FC = () => {
     logout,
     activeSociety,
     societyMemberships,
+    selectSociety,
   } = useAuth();
+
+  // Societies where this person has a flat (a member of two societies, or a CA who also owns a flat). If the active
+  // society is not one of them, open the first that is; with more than one, the flat line offers a switch.
+  const flatSocieties = [...new Map(societyMemberships.filter(m => m.unit_id && m.is_active).map(m => [m.society_id, m.society])).values()];
+  const activeHasFlat = Boolean(activeSociety) && flatSocieties.some(s => s.id === activeSociety!.id);
+  const firstFlatSociety = flatSocieties[0]?.id;
+  useEffect(() => {
+    if (!activeHasFlat && firstFlatSociety) selectSociety(firstFlatSociety);
+  }, [activeHasFlat, firstFlatSociety, selectSociety]);
 
   // The resident view is about flats: use memberships that carry a unit (a secretary who
   // also owns a flat has two memberships; one owner may have several flats)
@@ -328,7 +338,17 @@ export const ResidentDashboardPage: React.FC = () => {
     else if (link === 'notices' || link === 'complaints' || link === 'polls' || link === 'requests') setActiveTab(link);
   };
   // the flat line under the society name (a picker when the person has several flats)
-  const flatLine = flatMemberships.length > 1 ? (
+  const societySwitch = flatSocieties.length > 1 ? (
+    <select
+      value={activeSociety?.id ?? ''}
+      onChange={e => { setSelectedUnitId(null); selectSociety(e.target.value); }}
+      className="-ml-1 bg-transparent text-xs text-fg-muted outline-none cursor-pointer max-w-[12rem]"
+      aria-label="Select society"
+    >
+      {flatSocieties.map(soc => <option key={soc.id} value={soc.id}>{soc.name}</option>)}
+    </select>
+  ) : null;
+  const flatPicker = flatMemberships.length > 1 ? (
     <select
       value={unitId ?? ''}
       onChange={e => setSelectedUnitId(e.target.value)}
@@ -346,6 +366,7 @@ export const ResidentDashboardPage: React.FC = () => {
       {myUnit ? `Flat ${myUnit.unit_number} · ${roleLabel}` : 'No flat linked yet: ask your secretary'}
     </div>
   );
+  const flatLine = societySwitch ? <div className="flex flex-wrap items-center gap-x-2">{societySwitch}{flatPicker}</div> : flatPicker;
 
   return (
     <div className="min-h-screen bg-canvas text-fg text-sm flex flex-col md:flex-row pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-0">

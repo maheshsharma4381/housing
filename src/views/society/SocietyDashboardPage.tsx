@@ -144,6 +144,8 @@ export const SocietyDashboardPage: React.FC = () => {
     professionalGrants,
     logout,
     refreshUserData,
+    isPlatformOwner,
+    selectSociety,
   } = useAuth();
   // more than one society or CA workspace: the phone bar keeps the switcher
   const manyWorkspaces = new Set(societyMemberships.map(m => m.society_id)).size + professionalGrants.length > 1;
@@ -286,6 +288,17 @@ export const SocietyDashboardPage: React.FC = () => {
   const approvalsBadge = approvalsCount + pendingApprovalCount;
   const badgeFor = (id: Tab) => id === 'approvals' ? approvalsBadge : id === 'expenses' ? pendingApprovalCount : id === 'payments' ? pendingPayments : 0;
   const activeLabel = NAV_ITEMS.find(i => i.id === activeTab)?.label ?? 'Home';
+
+  // The committee portal is for a society where this person is on the committee. A member of two societies (or a CA
+  // with a flat) could land here on one where they are only a resident: move to their committee society.
+  const committeeSocietyId = societyMemberships.find(m => m.is_active && COMMITTEE_ROLES.includes(m.role))?.society_id;
+  const wrongSociety = Boolean(activeSociety) && !committeeMembership && !isPlatformOwner;
+  useEffect(() => {
+    if (wrongSociety && committeeSocietyId) selectSociety(committeeSocietyId);
+  }, [wrongSociety, committeeSocietyId, selectSociety]);
+  if (wrongSociety) {
+    return <div className="min-h-screen bg-canvas" />;
+  }
 
   return (
     <div className="min-h-screen bg-canvas text-fg flex flex-col md:flex-row pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 text-sm">
