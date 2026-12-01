@@ -11,6 +11,7 @@ import { TenancyForm } from './TenancyForm';
 import { ShiftingForm } from './ShiftingForm';
 import { TransferForm } from './TransferForm';
 import { Tenancies, type TenancyRow } from './Tenancies';
+import { OldTenants } from './OldTenants';
 import type { ChecklistItem } from '../lib/requests';
 
 interface NocType { id: string; name: string; checklist: ChecklistItem[]; tenant_can_ask: boolean; is_active: boolean }
@@ -136,6 +137,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
       {ownedUnits.length > 0 && (
         <div className="space-y-2">
           <h3 className="font-semibold text-fg text-sm">Tenants</h3>
+          <OldTenants unitIds={ownedUnits} labels={labels} />
           <Tenancies societyId={societyId} unitIds={ownedUnits} labels={labels} canEnd showPast={false} refreshKey={refresh}
             onRenew={t => { setTenantFor({ unit: t.unit_id, renews: t }); setDone(null); setRefresh(x => x + 1); }} />
         </div>

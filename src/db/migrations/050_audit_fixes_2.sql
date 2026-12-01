@@ -12,6 +12,9 @@
 --   3. Money: the statement deposit of a cheque already marked Cleared links to that cheque instead of a second payment.
 --   4. Schedules: Member Dues and Payables are as at the chosen date; the Trial Balance shows this year's income and
 --      expense with earlier years' surplus on one brought-forward line.
+--   5. Members and flats: Take off committee keeps the member's flat; a sale frees the sold flat from a committee row;
+--      a buyer never takes the seller's paid bills and receipts; a tenant reads only their own agreement, and the owner
+--      can remove a tenant no agreement covers; re-importing flats updates the same flats, only in the columns given.
 -- Re-runnable.
 -- ============================================================================
 
@@ -630,3 +633,405 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 
 REVOKE ALL ON FUNCTION public.trial_balance(UUID, DATE) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.trial_balance(UUID, DATE) TO authenticated;
+
+-- ============================================================================
+-- 5. MEMBERS AND FLATS
+-- ============================================================================
+-- from 045_committee_roles.sql; + "Take off committee" keeps the member's flat when it sits on their committee row
+-- (it used to switch the row off, and with it the flat and often all their access)
+CREATE OR REPLACE FUNCTION public.change_committee_role(p_society_id UUID, p_user_id UUID, p_role TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    committee CONSTANT TEXT[] := ARRAY['society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member'];
+    v_cm society_memberships%ROWTYPE;
+    v_previous TEXT;
+    v_society TEXT;
+BEGIN
+    IF NOT (is_platform_admin() OR has_society_role(p_society_id, ARRAY['society_admin', 'secretary', 'chairman'])) THEN
+        RAISE EXCEPTION 'Only the Secretary or Chairman can change committee roles';
+    END IF;
+    IF p_role IS NOT NULL AND NOT (p_role = ANY(committee)) THEN
+        RAISE EXCEPTION 'Choose Secretary, Chairman, Treasurer or Committee member';
+    END IF;
+
+    SELECT * INTO v_cm FROM society_memberships
+    WHERE society_id = p_society_id AND user_id = p_user_id AND is_active AND role = ANY(committee)
+    ORDER BY created_at LIMIT 1
+    FOR UPDATE;
+    v_previous := v_cm.role;
+
+    IF p_role IS NULL THEN
+        IF v_cm.id IS NULL THEN
+            RAISE EXCEPTION 'They are not on the committee';
+        END IF;
+        -- 050: a committee row that also holds their flat keeps the flat: it becomes the flat's owner row
+        IF v_cm.unit_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM society_memberships
+            WHERE society_id = p_society_id AND user_id = p_user_id AND unit_id = v_cm.unit_id AND is_active AND id <> v_cm.id) THEN
+            UPDATE society_memberships SET role = 'resident_owner', is_accountant = false, updated_at = timezone('utc'::text, now())
+            WHERE id = v_cm.id;
+        ELSE
+            UPDATE society_memberships SET is_active = false, updated_at = timezone('utc'::text, now()) WHERE id = v_cm.id;
+        END IF;
+    ELSIF v_cm.id IS NOT NULL THEN
+        IF v_cm.role = p_role THEN
+            RETURN jsonb_build_object('user_id', p_user_id, 'role', p_role, 'previous_role', v_previous);
+        END IF;
+        UPDATE society_memberships SET role = p_role, updated_at = timezone('utc'::text, now()) WHERE id = v_cm.id;
+    ELSE
+        IF NOT EXISTS (SELECT 1 FROM society_memberships WHERE society_id = p_society_id AND user_id = p_user_id AND is_active) THEN
+            RAISE EXCEPTION 'Only members of this society can join the committee: invite them first';
+        END IF;
+        INSERT INTO society_memberships (society_id, user_id, role, unit_id, is_active)
+        VALUES (p_society_id, p_user_id, p_role, NULL, true);
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM society_memberships
+                   WHERE society_id = p_society_id AND is_active AND role IN ('society_admin', 'secretary', 'chairman')) THEN
+        RAISE EXCEPTION 'The society needs a Secretary or Chairman: choose the new one before this change';
+    END IF;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, old_value, new_value)
+    VALUES (p_society_id, auth.uid(), 'member.role_changed', 'society_membership', coalesce(v_cm.id::text, p_user_id::text),
+            jsonb_build_object('user_id', p_user_id, 'role', v_previous),
+            jsonb_build_object('user_id', p_user_id, 'role', p_role));
+
+    IF p_user_id IS DISTINCT FROM auth.uid() THEN
+        SELECT name INTO v_society FROM societies WHERE id = p_society_id;
+        PERFORM notify_users(p_society_id, ARRAY[p_user_id], 'committee_role',
+            CASE WHEN p_role IS NULL THEN 'You are no longer on the committee of ' || v_society
+                 ELSE 'You are now ' || role_title(p_role) || ' of ' || v_society END,
+            CASE WHEN p_role IS NULL THEN 'Your flat and payments stay as they are.'
+                 ELSE 'Open Sahvaas to see what your role can do.' END,
+            'home');
+    END IF;
+
+    RETURN jsonb_build_object('user_id', p_user_id, 'role', p_role, 'previous_role', v_previous);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+GRANT EXECUTE ON FUNCTION public.change_committee_role(UUID, UUID, TEXT) TO authenticated;
+
+-- When a flat is sold (an owner change), a committee row that carries the sold flat lets go of the flat; the committee
+-- role stays. The owner change switched off only resident_owner rows, so the seller stayed the flat's owner (a
+-- committee row on a flat counts as its owner, is_flat_owner; it may have no owner_user_id on the period).
+CREATE OR REPLACE FUNCTION public.trg_ownership_end_frees_committee_flat()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE society_memberships SET unit_id = NULL, updated_at = timezone('utc'::text, now())
+    WHERE society_id = NEW.society_id AND unit_id = NEW.unit_id AND is_active
+      AND role IN ('society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member');
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_ownership_end_frees_committee_flat() FROM PUBLIC, anon, authenticated;
+-- on the buyer's period an owner change records (as trg_owner_change_ends_tenancies, 041): the flat may have had no
+-- open period for the seller to close
+DROP TRIGGER IF EXISTS trg_ownership_end_frees_committee_flat ON unit_ownerships;
+CREATE TRIGGER trg_ownership_end_frees_committee_flat AFTER INSERT ON unit_ownerships
+    FOR EACH ROW WHEN (NEW.created_by IS NOT NULL AND NEW.to_date IS NULL)
+    EXECUTE FUNCTION public.trg_ownership_end_frees_committee_flat();
+
+-- from 038_loose_ends.sql; + after a sale the buyer takes the bills and receipts of their own period (and the flat's
+-- unpaid bills), never the seller's paid bills and receipts
+CREATE OR REPLACE FUNCTION public.attach_flat_owner(p_society_id UUID, p_unit_id UUID, p_uid UUID, p_invite_id UUID DEFAULT NULL)
+RETURNS VOID AS $$
+DECLARE
+    v_waiting_since TIMESTAMPTZ;
+    v_claimed INT;
+    v_due NUMERIC;
+    v_change_invite UUID;
+    v_change_email TEXT;
+    v_change_mobile TEXT;
+    v_email TEXT;
+    v_phone TEXT;
+    v_from DATE;
+BEGIN
+    -- A mobile login starts as "Member": take the name the committee typed for the flat (032)
+    UPDATE profiles p SET full_name = c.owner_name, updated_at = timezone('utc'::text, now())
+    FROM unit_owner_contacts c
+    WHERE p.id = p_uid AND p.full_name = 'Member' AND c.unit_id = p_unit_id AND nullif(trim(c.owner_name), '') IS NOT NULL;
+    UPDATE units SET current_owner_id = p_uid, updated_at = timezone('utc'::text, now()) WHERE id = p_unit_id;
+    -- the invite, and the buyer the committee named, of an owner change still waiting on this flat (038)
+    SELECT invite_id, lower(owner_email), normalize_mobile(owner_mobile) INTO v_change_invite, v_change_email, v_change_mobile
+    FROM unit_ownerships
+    WHERE unit_id = p_unit_id AND to_date IS NULL AND owner_user_id IS NULL;
+    -- An owner change waiting on this flat is completed by whoever joins as its owner
+    UPDATE unit_ownerships o
+    SET owner_user_id = p_uid,
+        owner_email = coalesce((SELECT email FROM profiles WHERE id = p_uid), o.owner_email),
+        invite_id = coalesce(p_invite_id, o.invite_id)
+    WHERE o.unit_id = p_unit_id AND o.to_date IS NULL AND o.owner_user_id IS NULL
+    RETURNING o.created_at INTO v_waiting_since;
+    IF FOUND THEN
+        -- The dues stay with the flat: its unpaid bills are now the new owner's to pay
+        UPDATE bills SET user_id = p_uid, updated_at = timezone('utc'::text, now())
+        WHERE unit_id = p_unit_id AND balance_due > 0 AND status IN ('issued', 'partially_paid', 'overdue');
+        -- Receipts recorded for the flat while the change waited are the new owner's too
+        UPDATE payments SET user_id = p_uid
+        WHERE unit_id = p_unit_id AND created_at >= v_waiting_since AND user_id IS DISTINCT FROM p_uid;
+    ELSIF NOT EXISTS (SELECT 1 FROM unit_ownerships WHERE unit_id = p_unit_id AND to_date IS NULL) THEN
+        INSERT INTO unit_ownerships (society_id, unit_id, owner_user_id, owner_name, owner_email, owner_mobile, from_date)
+        SELECT p_society_id, p_unit_id, p_uid, coalesce(nullif(p.full_name, 'Member'), c.owner_name, p.email, 'Owner'), p.email, c.owner_mobile, current_date
+        FROM units u LEFT JOIN profiles p ON p.id = p_uid LEFT JOIN unit_owner_contacts c ON c.unit_id = u.id
+        WHERE u.id = p_unit_id;
+    END IF;
+    -- 050: after an owner change (a period the committee recorded, as current_ownership_since), the buyer's share
+    -- starts on their period's first day: the seller's paid bills and receipts stay the seller's, even when the seller
+    -- never joined (unpaid ones stay with the flat). A first owner takes everything.
+    SELECT from_date INTO v_from FROM unit_ownerships WHERE unit_id = p_unit_id AND to_date IS NULL AND created_by IS NOT NULL;
+    -- Bills belong to the flat (033): the owner who joins takes the ones nobody holds yet, with one notification
+    WITH claimed AS (
+        UPDATE bills SET user_id = p_uid, updated_at = timezone('utc'::text, now())
+        WHERE unit_id = p_unit_id AND user_id IS NULL
+          AND (v_from IS NULL OR bill_date >= v_from OR (balance_due > 0 AND status IN ('issued', 'partially_paid', 'overdue')))
+        RETURNING balance_due, status
+    )
+    SELECT count(*) FILTER (WHERE balance_due > 0 AND status IN ('issued', 'partially_paid', 'overdue')),
+           coalesce(sum(balance_due) FILTER (WHERE status IN ('issued', 'partially_paid', 'overdue')), 0)
+    INTO v_claimed, v_due FROM claimed;
+    -- money received for the flat before anyone joined is theirs too
+    UPDATE payments SET user_id = p_uid WHERE unit_id = p_unit_id AND user_id IS NULL AND (v_from IS NULL OR payment_date >= v_from);
+    -- Invites that named this person as the flat's owner are settled by their joining (038).
+    -- An invite to someone else for the same flat (a joint owner) stays for the committee.
+    SELECT CASE WHEN email_confirmed_at IS NOT NULL THEN nullif(lower(email), '') END,
+           CASE WHEN phone_confirmed_at IS NOT NULL THEN
+               (SELECT CASE WHEN length(d) BETWEEN 8 AND 15 THEN d END
+                FROM (SELECT nullif(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), '') AS d) x) END
+    INTO v_email, v_phone FROM auth.users WHERE id = p_uid;
+    UPDATE member_invites
+    SET status = 'accepted', accepted_user_id = p_uid, accepted_at = timezone('utc'::text, now())
+    WHERE society_id = p_society_id AND unit_id = p_unit_id AND role = 'resident_owner' AND status = 'pending'
+      AND id IS DISTINCT FROM p_invite_id
+      AND ((v_email IS NOT NULL AND lower(email) = v_email) OR (v_phone IS NOT NULL AND normalize_mobile(mobile) = v_phone));
+    -- The named buyer joined under another login (the committee saved their mobile later): the owner change's
+    -- invite is not needed any more. Anyone else joining first (a joint owner) leaves it open for the buyer.
+    UPDATE member_invites SET status = 'revoked'
+    WHERE id = v_change_invite AND status = 'pending' AND id IS DISTINCT FROM p_invite_id
+      AND ((v_email IS NOT NULL AND v_email = v_change_email) OR (v_phone IS NOT NULL AND v_phone = v_change_mobile));
+    IF v_claimed > 0 THEN
+        PERFORM notify_users(p_society_id, ARRAY[p_uid], 'bill',
+            'Bills for Flat ' || (SELECT unit_number FROM units WHERE id = p_unit_id),
+            v_claimed || CASE WHEN v_claimed = 1 THEN ' bill' ELSE ' bills' END || ' · ' || inr_text(v_due) || ' due',
+            'bills', p_unit_id);
+    END IF;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.attach_flat_owner(UUID, UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
+
+-- from 041_tenancy.sql; + a tenant reads only their own agreement: one that was there when they joined (or renews it),
+-- or one naming them (their invite, confirmed mobile or email). A tenant left on the flat after a sale could read the
+-- next tenant's details.
+CREATE OR REPLACE FUNCTION public.can_see_tenancy(p_tenancy_id UUID)
+RETURNS BOOLEAN AS $$
+    SELECT EXISTS (SELECT 1 FROM tenancies t WHERE t.id = p_tenancy_id AND (
+        is_committee_viewer(t.society_id)
+        OR (is_flat_owner(t.unit_id, auth.uid()) AND t.created_at >= current_ownership_since(t.unit_id))
+        OR (t.status IN ('active', 'renewed')   -- a tenant never reads earlier tenants' details
+            AND EXISTS (SELECT 1 FROM society_memberships m JOIN societies s ON s.id = m.society_id AND s.is_active
+                        WHERE m.unit_id = t.unit_id AND m.user_id = auth.uid() AND m.is_active AND m.role = 'resident_tenant'
+                          AND (t.created_at <= m.created_at
+                               OR EXISTS (SELECT 1 FROM tenancies r WHERE r.id = t.renews_id AND r.created_at <= m.created_at)
+                               OR EXISTS (SELECT 1 FROM member_invites i WHERE i.id = t.invite_id AND i.accepted_user_id = auth.uid())
+                               OR EXISTS (SELECT 1 FROM auth.users u WHERE u.id = auth.uid()
+                                          AND ((u.phone_confirmed_at IS NOT NULL AND normalize_mobile(u.phone) = normalize_mobile(t.tenant_mobile))
+                                               OR (u.email_confirmed_at IS NOT NULL AND lower(u.email) = lower(t.tenant_email)))))))))
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.can_see_tenancy(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.can_see_tenancy(UUID) TO authenticated; -- used by RLS
+
+-- Tenants who still have access to a flat with no tenancy running (the agreement ended with a sale): their names,
+-- for the flat's current owner or the committee
+CREATE OR REPLACE FUNCTION public.flat_old_tenants(p_unit_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_society UUID;
+BEGIN
+    SELECT society_id INTO v_society FROM units WHERE id = p_unit_id;
+    IF v_society IS NULL OR NOT (is_society_admin(v_society) OR is_flat_owner(p_unit_id, auth.uid())) THEN
+        RETURN '[]'::jsonb;
+    END IF;
+    IF EXISTS (SELECT 1 FROM tenancies WHERE unit_id = p_unit_id AND status = 'active') THEN
+        RETURN '[]'::jsonb;
+    END IF;
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object('membership_id', m.id, 'name', coalesce(nullif(p.full_name, ''), 'Tenant'))
+                         ORDER BY m.created_at)
+        FROM society_memberships m LEFT JOIN profiles p ON p.id = m.user_id
+        WHERE m.unit_id = p_unit_id AND m.role = 'resident_tenant' AND m.is_active
+    ), '[]'::jsonb);
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.flat_old_tenants(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.flat_old_tenants(UUID) TO authenticated;
+
+-- The flat's owner (or the committee) takes away the access of tenants no agreement covers any more
+CREATE OR REPLACE FUNCTION public.remove_old_tenants(p_unit_id UUID)
+RETURNS INT AS $$
+DECLARE
+    v_society UUID;
+    v_count INT;
+BEGIN
+    SELECT society_id INTO v_society FROM units WHERE id = p_unit_id;
+    IF v_society IS NULL OR NOT (is_society_admin(v_society) OR is_flat_owner(p_unit_id, auth.uid())) THEN
+        RAISE EXCEPTION 'Only an owner of this flat or the committee can remove a tenant';
+    END IF;
+    IF EXISTS (SELECT 1 FROM tenancies WHERE unit_id = p_unit_id AND status = 'active') THEN
+        RAISE EXCEPTION 'A tenancy is running on this flat: end it with Tenant moved out';
+    END IF;
+    UPDATE society_memberships SET is_active = false, updated_at = timezone('utc'::text, now())
+    WHERE unit_id = p_unit_id AND role = 'resident_tenant' AND is_active;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    UPDATE member_invites SET status = 'revoked' WHERE unit_id = p_unit_id AND role = 'resident_tenant' AND status = 'pending';
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_society, auth.uid(), 'tenant.access_removed', 'unit', p_unit_id::text, jsonb_build_object('tenants', v_count));
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.remove_old_tenants(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.remove_old_tenants(UUID) TO authenticated;
+
+-- from 005_onboarding.sql; + an existing flat is found by its wing's name and number in any building (the Setup wizard
+-- puts flats in building 'Main', the CSV template names 'Tower A'), or by its number alone when the row has no wing and
+-- the number is unique; it is updated only in the columns the row gives (a re-import with only flat numbers used to
+-- reset carpet area to 0, type to 2BHK and occupancy, or insert every flat a second time and bill it twice).
+-- A new flat is inserted as before.
+CREATE OR REPLACE FUNCTION public.bulk_upsert_units(p_society_id UUID, p_units JSONB)
+RETURNS JSONB AS $$
+DECLARE
+    v_row JSONB;
+    v_idx INT := 0;
+    v_inserted INT := 0;
+    v_updated INT := 0;
+    v_building TEXT;
+    v_wing TEXT;
+    v_floor INT;
+    v_unit_number TEXT;
+    v_unit_type TEXT;
+    v_area NUMERIC;
+    v_occupancy TEXT;
+    v_building_id UUID;
+    v_wing_id UUID;
+    v_floor_id UUID;
+    v_total INT;
+    v_existing UUID[];
+    v_unit units%ROWTYPE;
+BEGIN
+    IF NOT (is_platform_admin() OR is_society_admin(p_society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can import units';
+    END IF;
+    IF jsonb_typeof(p_units) <> 'array' THEN
+        RAISE EXCEPTION 'Units payload must be a JSON array';
+    END IF;
+    IF jsonb_array_length(p_units) = 0 THEN
+        RAISE EXCEPTION 'No units to import';
+    END IF;
+    IF jsonb_array_length(p_units) > 2000 THEN
+        RAISE EXCEPTION 'Import at most 2000 units at a time';
+    END IF;
+
+    FOR v_row IN SELECT * FROM jsonb_array_elements(p_units) LOOP
+        v_idx := v_idx + 1;
+
+        v_building    := nullif(trim(v_row ->> 'building'), '');
+        v_wing        := nullif(trim(v_row ->> 'wing'), '');
+        v_unit_number := nullif(trim(v_row ->> 'unit_number'), '');
+        v_unit_type   := nullif(trim(v_row ->> 'unit_type'), '');
+        v_occupancy   := nullif(trim(v_row ->> 'occupancy_status'), '');
+
+        IF v_unit_number IS NULL THEN
+            RAISE EXCEPTION 'Row %: unit_number is required', v_idx;
+        END IF;
+        IF length(v_unit_number) > 32 OR length(coalesce(v_wing, '')) > 32 OR length(coalesce(v_building, '')) > 96
+           OR length(coalesce(v_unit_type, '')) > 32 THEN
+            RAISE EXCEPTION 'Row %: a value is too long', v_idx;
+        END IF;
+        IF v_occupancy IS NOT NULL AND v_occupancy NOT IN ('owner_occupied', 'tenant_occupied', 'vacant', 'under_renovation') THEN
+            RAISE EXCEPTION 'Row %: occupancy_status "%" is invalid', v_idx, v_occupancy;
+        END IF;
+
+        BEGIN
+            v_floor := nullif(trim(v_row ->> 'floor'), '')::INT;
+            v_area  := nullif(trim(v_row ->> 'carpet_area_sqft'), '')::NUMERIC;
+        EXCEPTION WHEN invalid_text_representation THEN
+            RAISE EXCEPTION 'Row %: floor and carpet_area_sqft must be numbers', v_idx;
+        END;
+        IF v_area < 0 OR v_area > 999999 THEN
+            RAISE EXCEPTION 'Row %: carpet_area_sqft is out of range', v_idx;
+        END IF;
+
+        -- the flat already here: same wing name and number (in the named building, if the row names one and two
+        -- buildings have it), or the number alone when the row has no wing
+        SELECT coalesce(array_agg(u.id), '{}') INTO v_existing
+        FROM units u JOIN wings w ON w.id = u.wing_id LEFT JOIN buildings b ON b.id = u.building_id
+        WHERE u.society_id = p_society_id AND lower(u.unit_number) = lower(v_unit_number)
+          AND (v_wing IS NULL OR lower(w.name) = lower(v_wing));
+        IF cardinality(v_existing) > 1 AND v_building IS NOT NULL THEN
+            SELECT coalesce(array_agg(u.id), '{}') INTO v_existing
+            FROM units u JOIN wings w ON w.id = u.wing_id JOIN buildings b ON b.id = u.building_id
+            WHERE u.id = ANY(v_existing) AND lower(b.name) = lower(v_building);
+        END IF;
+        IF cardinality(v_existing) > 1 THEN
+            RAISE EXCEPTION 'Row %: flat % is in more than one wing or building: add the wing and building columns', v_idx, v_unit_number;
+        END IF;
+
+        IF cardinality(v_existing) = 1 THEN
+            SELECT * INTO v_unit FROM units WHERE id = v_existing[1];
+            v_floor_id := v_unit.floor_id;
+            IF v_floor IS NOT NULL THEN
+                INSERT INTO floors (society_id, wing_id, floor_number)
+                VALUES (p_society_id, v_unit.wing_id, v_floor)
+                ON CONFLICT (wing_id, floor_number) DO UPDATE SET floor_number = EXCLUDED.floor_number
+                RETURNING id INTO v_floor_id;
+            END IF;
+            UPDATE units SET
+                floor_id = v_floor_id,
+                unit_type = coalesce(v_unit_type, unit_type),
+                carpet_area_sqft = coalesce(v_area, carpet_area_sqft),
+                occupancy_status = coalesce(v_occupancy, occupancy_status),
+                updated_at = timezone('utc'::text, now())
+            WHERE id = v_unit.id;
+            v_updated := v_updated + 1;
+            CONTINUE;
+        END IF;
+
+        v_building := coalesce(v_building, 'Main');
+        v_wing := coalesce(v_wing, 'A');
+        INSERT INTO buildings (society_id, name, code, total_floors)
+        VALUES (p_society_id, v_building, upper(left(regexp_replace(v_building, '\s+', '', 'g'), 32)), greatest(coalesce(v_floor, 0), 1))
+        ON CONFLICT (society_id, code) DO UPDATE
+            SET total_floors = greatest(buildings.total_floors, EXCLUDED.total_floors)
+        RETURNING id INTO v_building_id;
+
+        INSERT INTO wings (society_id, building_id, name)
+        VALUES (p_society_id, v_building_id, v_wing)
+        ON CONFLICT (building_id, name) DO UPDATE SET name = EXCLUDED.name
+        RETURNING id INTO v_wing_id;
+
+        v_floor_id := NULL;
+        IF v_floor IS NOT NULL THEN
+            INSERT INTO floors (society_id, wing_id, floor_number)
+            VALUES (p_society_id, v_wing_id, v_floor)
+            ON CONFLICT (wing_id, floor_number) DO UPDATE SET floor_number = EXCLUDED.floor_number
+            RETURNING id INTO v_floor_id;
+        END IF;
+
+        INSERT INTO units (society_id, building_id, wing_id, floor_id, unit_number, unit_type, carpet_area_sqft, occupancy_status)
+        VALUES (p_society_id, v_building_id, v_wing_id, v_floor_id, v_unit_number,
+                coalesce(v_unit_type, '2BHK'), coalesce(v_area, 0), coalesce(v_occupancy, 'owner_occupied'));
+        v_inserted := v_inserted + 1;
+    END LOOP;
+
+    SELECT count(*) INTO v_total FROM units WHERE society_id = p_society_id;
+    UPDATE societies SET total_units = v_total, updated_at = timezone('utc'::text, now())
+    WHERE id = p_society_id;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'units.imported', 'society', p_society_id::text,
+            jsonb_build_object('inserted', v_inserted, 'updated', v_updated));
+
+    RETURN jsonb_build_object('inserted', v_inserted, 'updated', v_updated, 'total_units', v_total);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.bulk_upsert_units(UUID, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.bulk_upsert_units(UUID, JSONB) TO authenticated;

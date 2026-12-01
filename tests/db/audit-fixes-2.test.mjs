@@ -252,3 +252,78 @@ test('S3: the Trial Balance shows this year\'s income and expense, with earlier 
     assert.equal(Math.abs(Number(t.debit) - Number(t.credit)), Math.abs(Number(r.current)), r.code);
   }
 });
+
+// ---------------------------------------------------------------------------- members and flats
+const unitOf = async (n) => (await db.query('SELECT id FROM units WHERE society_id=$1 AND unit_number=$2', [ids.societyId, n])).rows[0].id;
+const joinAs = async (email, role, unit, name) => {
+  await q(ids.secretary, 'INSERT INTO member_invites (society_id,email,role,unit_id,invited_by) VALUES ($1,$2,$3,$4,$5)',
+    [ids.societyId, email, role, unit, ids.secretary]);
+  const id = await createUser(db, email, { fullName: name });
+  await asUser(db, id, (tx) => tx.query('SELECT public.claim_my_invites()'));
+  return id;
+};
+const rowsOf = async (user) => (await db.query(
+  'SELECT role, unit_id, is_active FROM society_memberships WHERE society_id=$1 AND user_id=$2 ORDER BY created_at', [ids.societyId, user])).rows;
+
+test('M1: Take off committee keeps the flat that sits on the committee row', async () => {
+  await q(ids.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [ids.societyId,
+    JSON.stringify([{ unit_number: '102' }, { unit_number: '103' }, { unit_number: '104' }])]);
+  const u102 = await unitOf('102');
+  const cm = await joinAs('cm102@audit2.test', 'committee_member', u102, 'Kiran Member');
+  await q(ids.secretary, 'SELECT public.change_committee_role($1,$2,NULL)', [ids.societyId, cm]);
+  assert.deepEqual(await rowsOf(cm), [{ role: 'resident_owner', unit_id: u102, is_active: true }]);
+});
+
+test('M2: selling a flat held on a committee row frees the flat and keeps the committee role', async () => {
+  const u103 = await unitOf('103');
+  const cm = await joinAs('cm103@audit2.test', 'committee_member', u103, 'Meera Member');
+  await q(ids.secretary, `SELECT public.transfer_flat_owner($1,'Buyer Three','b3@audit2.test',NULL,current_date)`, [u103]);
+  assert.deepEqual(await rowsOf(cm), [{ role: 'committee_member', unit_id: null, is_active: true }]);
+});
+
+test('M3: a buyer does not take the paid bills and receipts of a seller who never joined', async () => {
+  const u104 = await unitOf('104');
+  await q(ids.secretary, `SELECT public.generate_bills($1,'2027-01-01','2027-01-31','2027-01-10')`, [ids.societyId]);
+  await db.exec(`SET session_replication_role = replica; UPDATE bills SET bill_date = current_date - 10
+    WHERE unit_id = '${u104}'; SET session_replication_role = origin;`);
+  const bill = (await db.query('SELECT id, total_amount FROM bills WHERE unit_id=$1', [u104])).rows[0];
+  const paid = (await q(ids.secretary, `SELECT public.record_payment($1,'cash',$2,current_date - 5,'{}'::jsonb) AS r`,
+    [u104, bill.total_amount]))[0].r.payment_id;
+  await q(ids.secretary, `SELECT public.transfer_flat_owner($1,'Buyer Four','b4@audit2.test',NULL,current_date)`, [u104]);
+  const buyer = await createUser(db, 'b4@audit2.test', { fullName: 'Buyer Four' });
+  await asUser(db, buyer, (tx) => tx.query('SELECT public.claim_my_invites()'));
+  assert.equal((await db.query('SELECT user_id FROM bills WHERE id=$1', [bill.id])).rows[0].user_id, null, 'the seller\'s paid bill');
+  assert.equal((await db.query('SELECT user_id FROM payments WHERE id=$1', [paid])).rows[0].user_id, null, 'the seller\'s receipt');
+  assert.deepEqual(await q(buyer, 'SELECT id FROM payments WHERE unit_id=$1', [u104]), []);
+});
+
+test('M4: a tenant left after a sale cannot read the next tenancy, and the owner can take their access away', async () => {
+  const u101 = await unitOf('101');
+  const old = await createUser(db, 'oldten@audit2.test', { fullName: 'Old Tenant' });
+  await db.query(`INSERT INTO society_memberships (society_id,user_id,role,unit_id) VALUES ($1,$2,'resident_tenant',$3)`, [ids.societyId, old, u101]);
+  const next = (await db.query(`INSERT INTO tenancies (society_id,unit_id,tenant_name,tenant_mobile,start_date,end_date)
+    VALUES ($1,$2,'New Tenant','9811112222',current_date,current_date + 330) RETURNING id`, [ids.societyId, u101])).rows[0].id;
+  assert.deepEqual(await q(old, 'SELECT id FROM tenancies WHERE unit_id=$1', [u101]), [], 'not their agreement');
+  // while a tenancy runs the owner ends it instead
+  assert.deepEqual(await val(ids.owner, 'SELECT public.flat_old_tenants($1)', [u101]), []);
+  await assert.rejects(q(ids.owner, 'SELECT public.remove_old_tenants($1)', [u101]), /end it with Tenant moved out/);
+
+  await db.query(`UPDATE tenancies SET status='ended', ended_on=current_date WHERE id=$1`, [next]);
+  assert.deepEqual((await val(ids.owner, 'SELECT public.flat_old_tenants($1)', [u101])).map((t) => t.name), ['Old Tenant']);
+  await assert.rejects(q(old, 'SELECT public.remove_old_tenants($1)', [u101]), /Only an owner of this flat or the committee/);
+  assert.equal(await val(ids.owner, 'SELECT public.remove_old_tenants($1)', [u101]), 1);
+  assert.deepEqual((await rowsOf(old)).map((r) => r.is_active), [false]);
+});
+
+test('M5: re-importing flats updates the same flats, only in the columns given', async () => {
+  const flats = async () => (await db.query(`SELECT u.unit_number, u.unit_type, u.carpet_area_sqft::int AS area, u.occupancy_status
+    FROM units u WHERE u.society_id=$1 AND u.unit_number='201'`, [ids.societyId])).rows;
+  const imp = (rows) => val(ids.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [ids.societyId, JSON.stringify(rows)]);
+  assert.deepEqual(await imp([{ unit_number: '201', wing: 'A', unit_type: '3BHK', carpet_area_sqft: '650', occupancy_status: 'tenant_occupied' }]),
+    { inserted: 1, updated: 0, total_units: 5 });
+  // the CSV template names a building the Setup wizard never made
+  assert.equal((await imp([{ building: 'Tower A', wing: 'A', unit_number: '201' }])).inserted, 0);
+  // only a new area
+  await imp([{ unit_number: '201', carpet_area_sqft: '700' }]);
+  assert.deepEqual(await flats(), [{ unit_number: '201', unit_type: '3BHK', area: 700, occupancy_status: 'tenant_occupied' }]);
+});
