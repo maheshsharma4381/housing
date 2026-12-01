@@ -60,9 +60,11 @@ before(async () => {
 
 test('last year\'s audited figures feed the comparative I&E and Balance Sheet', async () => {
   const lines = JSON.stringify([{ code: '4000', amount: -1000000 }, { code: '5100', amount: 400000 }, { code: '1000', amount: 600000 }]);
-  await assert.rejects(q(ids.resident, `SELECT public.save_prior_year_balances($1,'2026-03-31',$2)`, [ids.societyId, lines]), /committee or the society's CA/);
-  await assert.rejects(q(ids.ca, `SELECT public.save_prior_year_balances($1,'2027-03-31',$2)`, [ids.societyId, lines]), /has ended/);
-  const saved = await val(ids.ca, `SELECT public.save_prior_year_balances($1,'2026-03-31',$2)`, [ids.societyId, lines]);
+  await assert.rejects(q(ids.resident, `SELECT public.save_prior_year_balances($1,'2026-03-31',$2)`, [ids.societyId, lines]), /committee or whoever keeps the books/);
+  // 050: this CA's grant is read-only (no manage_accounts), so the committee enters the figures
+  await assert.rejects(q(ids.ca, `SELECT public.save_prior_year_balances($1,'2026-03-31',$2)`, [ids.societyId, lines]), /committee or whoever keeps the books/);
+  await assert.rejects(q(ids.secretary, `SELECT public.save_prior_year_balances($1,'2027-03-31',$2)`, [ids.societyId, lines]), /has ended/);
+  const saved = await val(ids.secretary, `SELECT public.save_prior_year_balances($1,'2026-03-31',$2)`, [ids.societyId, lines]);
   assert.deepEqual([saved.lines, Number(saved.difference)], [3, 0]);
 
   const ie = await q(ids.ca, `SELECT code, current, previous, previous_source FROM public.income_expenditure_compare($1,'2026-04-01','2027-03-31')`, [ids.societyId]);

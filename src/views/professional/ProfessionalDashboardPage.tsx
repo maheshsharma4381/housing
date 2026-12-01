@@ -197,7 +197,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
           <div className="space-y-8">
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={false} canPropose />
             <YearLockPanel societyId={activeSociety.id} canLock={permissions.includes('manage_accounts')} />
-            <PriorYearEditor societyId={activeSociety.id} canEdit={permissions.includes('view_reports')} />
+            <PriorYearEditor societyId={activeSociety.id} canEdit={permissions.includes('manage_accounts')} />
           </div>
         )}
         {activeTab === 'documents' && activeSociety && allowed.documents && <DocumentsVault societyId={activeSociety.id} canManage={false} />}
