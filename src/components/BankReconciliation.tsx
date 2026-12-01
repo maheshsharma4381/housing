@@ -354,7 +354,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
           {canVerify && Number(summary?.ready_to_verify) > 0 && (
             <div className="p-4 rounded-xl bg-success-soft border border-success/30 flex flex-wrap items-center justify-between gap-3">
               <div className="text-success">
-                <span className="font-semibold">{summary!.ready_to_verify} resident payment{summary!.ready_to_verify === 1 ? '' : 's'}</span> found in the bank with the same UTR and amount.
+                <span className="font-semibold">{summary!.ready_to_verify} resident payment{summary!.ready_to_verify === 1 ? '' : 's'}</span> matched in the bank statement, waiting to be verified.
               </div>
               <button onClick={verifyAll} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-success hover:bg-success/90 text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                 {busy === 'verify' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} Verify all {summary!.ready_to_verify}
