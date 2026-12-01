@@ -28,6 +28,7 @@ import {
   Menu,
   ChevronRight,
   X,
+  LogOut,
 } from 'lucide-react';
 import { formatINR } from '../../lib/inr';
 import { PaymentDetailsForm } from '../../components/PaymentDetailsForm';
@@ -36,14 +37,15 @@ import {
   type PaymentForm, emptyPaymentForm, paymentFormProblem, paymentDetails, methodLine, paymentStatusLabel, extraNote, todayIST,
 } from '../../lib/payment-details';
 import { Banner } from '../../components/Banner';
-import { LogoMark } from '../../components/ui/Logo';
+import { Logo, LogoMark } from '../../components/ui/Logo';
 import { Button, IconButton, buttonClass } from '../../components/ui/Button';
 import { Card, CardHeader } from '../../components/ui/Card';
 import { Badge, StatusBadge, type BadgeTone } from '../../components/ui/Badge';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { fieldClass } from '../../components/ui/Field';
 import { cn } from '../../components/ui/cn';
-import { SignOutMenu } from '../../components/SignOutMenu';
+import { SignOutMenu, LogoutEverywhereButton } from '../../components/SignOutMenu';
+import { contactText } from '../../lib/mobile';
 import { FlatStatement } from '../../components/FlatStatement';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { PollsList } from '../../components/PollsList';
@@ -70,6 +72,14 @@ const fmtDate = (iso?: string | null) => (iso
   ? new Date(`${iso.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
   : '');
 
+// Laptop sidebar: the flat's own screens first, then the society's
+const SIDEBAR_GROUPS: { label: string; tabs: ResidentTab[] }[] = [
+  { label: 'My flat', tabs: ['overview', 'bills', 'account'] },
+  { label: 'Society', tabs: ['notices', 'complaints', 'requests', 'polls', 'staff', 'documents'] },
+];
+
+const initials = (name?: string | null) => (name ?? '').trim().split(/\s+/).slice(0, 2).map(w => w[0] ?? '').join('') || 'Me';
+
 const BILL_BADGE: Record<Bill['status'], { label: string; tone: BadgeTone }> = {
   draft: { label: 'Draft', tone: 'neutral' },
   issued: { label: 'Due', tone: 'warning' },
@@ -95,6 +105,8 @@ function buildUpiLink(settings: Pick<SocietySetting, 'upi_id' | 'upi_payee_name'
 export const ResidentDashboardPage: React.FC = () => {
   const {
     user,
+    profile,
+    logout,
     activeSociety,
     societyMemberships,
   } = useAuth();
@@ -311,34 +323,40 @@ export const ResidentDashboardPage: React.FC = () => {
   const tabs = RESIDENT_TABS.filter(t => isOwner || !TAB_META[t].ownerOnly);
   const phoneBar: ResidentTab[] = isOwner ? ['overview', 'bills', 'notices', 'complaints'] : ['overview', 'notices', 'complaints', 'requests'];
   const roleLabel = flatMemberships.find(m => m.unit_id === unitId)?.role === 'resident_tenant' ? 'Tenant' : 'Owner';
+  const openFromNotification = (link: string) => {
+    if (link === 'bills' || link === 'payments') setActiveTab(isOwner ? 'bills' : 'overview');
+    else if (link === 'notices' || link === 'complaints' || link === 'polls' || link === 'requests') setActiveTab(link);
+  };
+  // the flat line under the society name (a picker when the person has several flats)
+  const flatLine = flatMemberships.length > 1 ? (
+    <select
+      value={unitId ?? ''}
+      onChange={e => setSelectedUnitId(e.target.value)}
+      className="-ml-1 bg-transparent text-xs text-fg-muted outline-none cursor-pointer"
+      aria-label="Select flat"
+    >
+      {flatMemberships.map(m => (
+        <option key={m.unit_id as string} value={m.unit_id as string}>
+          Flat {flatNumbers[m.unit_id as string] ?? '…'}
+        </option>
+      ))}
+    </select>
+  ) : (
+    <div className="text-xs text-fg-subtle truncate">
+      {myUnit ? `Flat ${myUnit.unit_number} · ${roleLabel}` : 'No flat linked yet: ask your secretary'}
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-canvas text-fg text-sm pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-10">
-      {/* Top bar */}
-      <header className="sticky top-0 z-30 bg-surface/95 backdrop-blur-md border-b border-border print:hidden">
+    <div className="min-h-screen bg-canvas text-fg text-sm flex flex-col md:flex-row pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-0">
+      {/* Phone top bar */}
+      <header className="md:hidden sticky top-0 z-30 bg-surface/95 backdrop-blur-md border-b border-border print:hidden">
         <div className="max-w-2xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <LogoMark size={32} />
             <div className="min-w-0">
               <div className="text-[15px] font-semibold text-fg truncate">{activeSociety?.name || 'My society'}</div>
-              {flatMemberships.length > 1 ? (
-                <select
-                  value={unitId ?? ''}
-                  onChange={e => setSelectedUnitId(e.target.value)}
-                  className="-ml-1 bg-transparent text-xs text-fg-muted outline-none cursor-pointer"
-                  aria-label="Select flat"
-                >
-                  {flatMemberships.map(m => (
-                    <option key={m.unit_id as string} value={m.unit_id as string}>
-                      Flat {flatNumbers[m.unit_id as string] ?? '…'}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="text-xs text-fg-subtle truncate">
-                  {myUnit ? `Flat ${myUnit.unit_number} · ${roleLabel}` : 'No flat linked yet: ask your secretary'}
-                </div>
-              )}
+              {flatLine}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -349,32 +367,82 @@ export const ResidentDashboardPage: React.FC = () => {
               </Link>
             )}
             <PWAInstallButton />
-            <NotificationBell onOpen={(link) => {
-              if (link === 'bills' || link === 'payments') setActiveTab(isOwner ? 'bills' : 'overview');
-              else if (link === 'notices' || link === 'complaints' || link === 'polls' || link === 'requests') setActiveTab(link);
-            }} />
+            <NotificationBell onOpen={openFromNotification} />
             <SignOutMenu />
           </div>
         </div>
-        {/* laptop: every screen as a tab row */}
-        <nav aria-label="Resident" className="hidden md:block border-t border-border">
-          <div className="max-w-2xl mx-auto px-2 flex gap-1 overflow-x-auto">
-            {tabs.map(t => {
-              const { label, Icon } = TAB_META[t];
-              const on = activeTab === t;
-              return (
-                <button key={t} onClick={() => setActiveTab(t)} aria-current={on ? 'page' : undefined}
-                  className={cn('flex items-center gap-1.5 px-3 h-11 border-b-2 text-sm whitespace-nowrap cursor-pointer',
-                    on ? 'border-brand text-brand-ink font-semibold' : 'border-transparent text-fg-muted hover:text-fg')}>
-                  <Icon className="w-4 h-4" /> {label}
-                </button>
-              );
-            })}
-          </div>
-        </nav>
       </header>
 
-      <main className="max-w-2xl mx-auto px-4 pt-5 space-y-4">
+      {/* Laptop sidebar (same layout as the committee portal) */}
+      <aside className="hidden md:flex w-[248px] shrink-0 flex-col gap-5 bg-surface border-r border-border px-3 py-5 print:hidden md:sticky md:top-0 md:h-screen md:overflow-y-auto">
+        <div className="px-2"><Logo /></div>
+        <div className="px-3 min-w-0">
+          <div className="font-semibold text-fg truncate">{activeSociety?.name || 'My society'}</div>
+          {flatLine}
+        </div>
+        <nav aria-label="Resident" className="flex-1 flex flex-col gap-0.5">
+          {SIDEBAR_GROUPS.map(group => {
+            const shown = group.tabs.filter(t => tabs.includes(t));
+            if (shown.length === 0) return null;
+            return (
+              <React.Fragment key={group.label}>
+                <div className="px-3 pt-3 pb-1 text-xs font-medium text-fg-subtle first:pt-0">{group.label}</div>
+                {shown.map(t => {
+                  const { label, Icon } = TAB_META[t];
+                  const on = activeTab === t;
+                  return (
+                    <button key={t} onClick={() => setActiveTab(t)} aria-current={on ? 'page' : undefined}
+                      className={cn(
+                        'w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition duration-150 cursor-pointer text-left',
+                        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+                        on ? 'bg-brand-soft text-brand-ink font-semibold' : 'text-fg-muted font-medium hover:bg-surface-muted hover:text-fg',
+                      )}>
+                      <Icon className="w-5 h-5 shrink-0" />
+                      <span className="flex-1 truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </React.Fragment>
+            );
+          })}
+        </nav>
+        <div className="pt-4 border-t border-border space-y-2 px-1">
+          {isCommittee && (
+            <Link href="/society" className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-fg-muted hover:bg-surface-muted hover:text-fg">
+              <Users className="w-5 h-5 shrink-0" aria-hidden="true" /> Committee
+            </Link>
+          )}
+          <div className="flex items-center gap-2.5 px-2">
+            <span className="w-8 h-8 shrink-0 rounded-full bg-surface-muted text-fg-muted text-xs font-semibold flex items-center justify-center uppercase">
+              {initials(profile?.full_name)}
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-fg truncate">{profile?.full_name || 'My profile'}</div>
+              <div className="text-xs text-fg-subtle truncate">{contactText(profile)}</div>
+            </div>
+          </div>
+          <Button variant="ghost" size="sm" className="w-full justify-start text-danger hover:text-danger" leftIcon={<LogOut className="w-4 h-4" />} onClick={() => logout()}>
+            Sign out
+          </Button>
+          <LogoutEverywhereButton />
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 flex flex-col">
+      {/* Laptop top bar */}
+      <header className="hidden md:flex sticky top-0 z-20 h-16 items-center justify-between gap-4 px-6 lg:px-8 bg-surface/95 backdrop-blur-md border-b border-border print:hidden">
+        <div className="text-[13px] text-fg-subtle flex items-center gap-2 min-w-0">
+          <span className="truncate">{myUnit ? `Flat ${myUnit.unit_number}` : activeSociety?.name}</span>
+          <span aria-hidden="true">/</span>
+          <span className="text-fg font-medium truncate">{TAB_META[activeTab].label}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <PWAInstallButton />
+          <NotificationBell onOpen={openFromNotification} />
+        </div>
+      </header>
+
+      <main className="w-full max-w-2xl mx-auto px-4 pt-5 md:px-6 md:pt-8 md:pb-10 space-y-4">
         {/* HOME */}
         {activeTab === 'overview' && (
           <>
@@ -587,6 +655,7 @@ export const ResidentDashboardPage: React.FC = () => {
           <PollsList societyId={activeSociety.id} isCommittee={false} canManage={false} />
         )}
       </main>
+      </div>
 
       {/* Phone bottom bar */}
       <nav aria-label="Resident" className="md:hidden print:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-md border-t border-border px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-5">
