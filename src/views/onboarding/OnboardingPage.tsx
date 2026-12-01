@@ -1,16 +1,25 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useRouter } from '../../router/RouterContext';
 import { SetupWizard } from '../setup/SetupWizard';
 import { LogOut, MailCheck } from 'lucide-react';
 
 /** A login with no society yet (spec 9.1): register the society in a few short steps, or join one through its link. */
 export const OnboardingPage: React.FC = () => {
-  const { societyMemberships, logout } = useAuth();
+  const { societyMemberships, professionalGrants, isPlatformOwner, logout, getRedirectPath } = useAuth();
+  const { navigate } = useRouter();
   // Someone who already runs a society can still register another one here
   const runsOne = societyMemberships.some(m => ['secretary', 'chairman', 'treasurer', 'society_admin'].includes(m.role));
   const [another, setAnother] = useState(false);
+  // A resident, committee member or CA who already belongs somewhere (an accepted invitation) goes to that portal
+  const belongsSomewhere = !runsOne && !isPlatformOwner && (societyMemberships.length > 0 || professionalGrants.length > 0);
+  const target = getRedirectPath();
+  useEffect(() => {
+    if (belongsSomewhere) navigate(target, { replace: true });
+  }, [belongsSomewhere, navigate, target]);
+  if (belongsSomewhere) return null;
 
   return (
     <div className="min-h-screen bg-canvas text-fg py-10 px-4">

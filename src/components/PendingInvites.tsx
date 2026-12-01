@@ -19,7 +19,7 @@ const MEMBER_ROLES: Record<string, string> = {
 
 /** Invitations are never auto-accepted: the invitee confirms each one here. */
 export const PendingInvites: React.FC = () => {
-  const { pendingInvites, respondToInvite, getRedirectPath } = useAuth();
+  const { pendingInvites, respondToInvite } = useAuth();
   const { navigate } = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -30,10 +30,12 @@ export const PendingInvites: React.FC = () => {
     if (!accept && !(await confirmDialog({ title: `Decline the invitation from ${inv.society_name}?`, confirmText: 'Decline', tone: 'danger' }))) return;
     setBusy(inv.id);
     setError(null);
-    const { error: err } = await respondToInvite(inv, accept);
+    const { error: err, redirectPath } = await respondToInvite(inv, accept);
     setBusy(null);
     if (err) return setError(err);
-    if (accept) navigate(inv.kind === 'professional' ? '/professional' : getRedirectPath());
+    // The path comes from the memberships loaded after Accept: this render's state still has none, which sent a
+    // first-time member to the society setup page
+    if (accept) navigate(inv.kind === 'professional' ? '/professional' : redirectPath ?? '/resident');
   };
 
   return (

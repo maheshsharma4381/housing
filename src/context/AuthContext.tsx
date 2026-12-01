@@ -70,7 +70,8 @@ export interface AuthContextType {
   clearAuthError: () => void;
   refreshUserData: (preferSocietyId?: string) => Promise<void>;
   pendingInvites: PendingInvite[];
-  respondToInvite: (invite: PendingInvite, accept: boolean) => Promise<{ error: string | null }>;
+  /** redirectPath is worked out from the memberships loaded after the answer, not from the state before it */
+  respondToInvite: (invite: PendingInvite, accept: boolean) => Promise<{ error: string | null; redirectPath?: string }>;
   getRedirectPath: () => string;
 }
 
@@ -285,8 +286,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     if (error) return { error: error.message };
     const societyId = (data as { society_id?: string } | null)?.society_id;
-    await loadUserAuthorizations(user, accept ? societyId : activeSociety?.id);
-    return { error: null };
+    const loaded = await loadUserAuthorizations(user, accept ? societyId : activeSociety?.id);
+    return { error: null, redirectPath: computeRedirectPath(loaded) };
   }, [user, activeSociety?.id, loadUserAuthorizations]);
 
   // Session Initialization & Supabase Auth Listener
