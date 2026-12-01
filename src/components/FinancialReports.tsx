@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
+import { fetchAll } from '../lib/fetch-all';
 import { formatINR } from '../lib/inr';
 import { downloadCsv, downloadFile, toCsv } from '../lib/csv-export';
 import { buildTallyXml, splitPartyLines, type PartyLine } from '../lib/tally-xml';
@@ -94,14 +95,16 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
     supabase.rpc('books_locked_until', { p_society_id: societyId }).then(({ data }) => setLockedUntil((data as string | null) ?? null));
   }, [societyId]);
 
-  const loadJournal = useCallback(async () => supabase!
+  // Every journal of the period, page by page (the API stops at about 1,000 rows a request)
+  const loadJournal = useCallback(async () => fetchAll<unknown>((a, b) => supabase!
     .from('journal_entries')
     .select('id, entry_number, entry_date, reference_event_type, narration, ledger_entries (id, amount, accounts (code, name))')
     .eq('society_id', societyId)
     .gte('entry_date', from)
     .lte('entry_date', to)
     .order('entry_number', { ascending: false })
-    .limit(2000), [societyId, from, to]);
+    .order('id')
+    .range(a, b)), [societyId, from, to]);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -122,13 +125,13 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
       case 'balance': await run<CompareRow[]>(supabase.rpc('balance_sheet_compare', { p_society_id: societyId, p_as_of: asOf }), v => setCompare(v ?? [])); break;
       case 'rp': await run<RpRow[]>(supabase.rpc('receipts_payments', { p_society_id: societyId, p_from: from, p_to: to }), v => setRp(v ?? [])); break;
       case 'trial': await run<TrialRow[]>(supabase.rpc('trial_balance', { p_society_id: societyId, p_as_of: asOf }), v => setTrial(v ?? [])); break;
-      case 'ledger': await run<LedgerRow[]>(supabase.rpc('account_ledger', { p_society_id: societyId, p_code: ledgerCode, p_from: from, p_to: to }), v => setLedger(v ?? [])); break;
+      case 'ledger': await run<LedgerRow[]>(fetchAll<unknown>((a, b) => supabase!.rpc('account_ledger', { p_society_id: societyId, p_code: ledgerCode, p_from: from, p_to: to }).range(a, b)), v => setLedger(v ?? [])); break;
       case 'dues': await run<DuesRow[]>(supabase.rpc('member_dues', { p_society_id: societyId, p_as_of: asOf }), v => setDues(v ?? [])); break;
       case 'payables': await run<PayableRow[]>(supabase.rpc('payables_ageing', { p_society_id: societyId, p_as_of: asOf }), v => setPayables(v ?? [])); break;
       case 'tds':
         await run<TdsRow[]>(supabase.rpc('tds_register', { p_society_id: societyId, p_from: from, p_to: to }), v => setTds(v ?? []));
-        await run<{ amount: number }[]>(supabase.from('tds_challans').select('amount').eq('society_id', societyId).gte('paid_on', from).lte('paid_on', to),
-          v => setDeposited((v ?? []).reduce((s, r) => s + n(r.amount), 0)));
+        // by the month the TDS belongs to, not the challan's payment date
+        await run<number>(supabase.rpc('tds_deposited', { p_society_id: societyId, p_from: from, p_to: to }), v => setDeposited(n(v)));
         break;
       case 'gst': await run<GstSummary>(supabase.rpc('gst_summary', { p_society_id: societyId, p_from: from, p_to: to }), v => setGst(v)); break;
       case 'journal': await run<JournalRow[]>(loadJournal(), v => setJournal(v ?? [])); break;
@@ -182,7 +185,13 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
     };
   }, [compare, chart]);
 
-  const trialGroups = useMemo(() => groupTree(chart, trial, r => n(r.debit) - n(r.credit)), [chart, trial]);
+  // trial_balance gives earlier years' surplus as one 'I&E' line: it sits with the funds
+  const trialGroups = useMemo(() => {
+    const funds = chart.groups.find(g => g.system_key === 'capital_funds');
+    const withSurplus = funds ? { ...chart, ledgers: [...chart.ledgers, { code: 'I&E', name: 'Income & Expenditure A/c (brought forward)',
+      nature: 'equity' as const, group_id: funds.id, is_system: true, is_active: true, balance: 0, adjustable: false }] } : chart;
+    return groupTree(withSurplus, trial, r => n(r.debit) - n(r.credit));
+  }, [chart, trial]);
 
   const trialDr = trial.reduce((s, r) => s + n(r.debit), 0);
   const trialCr = trial.reduce((s, r) => s + n(r.credit), 0);
@@ -251,7 +260,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
     if (jErr) return setError(jErr.message);
     const rows = ((data ?? []) as unknown as JournalRow[]).slice().reverse();
     // Members' dues and Sundry Creditors lines go to one Tally ledger per flat / vendor
-    const { data: partyData, error: pErr } = await supabase.rpc('party_lines', { p_society_id: societyId, p_from: from, p_to: to });
+    const { data: partyData, error: pErr } = await fetchAll<unknown>((a, b) => supabase!.rpc('party_lines', { p_society_id: societyId, p_from: from, p_to: to }).range(a, b));
     if (pErr) return setError(pErr.message);
     const parties = (partyData ?? []) as PartyLine[];
     const xml = buildTallyXml(societyName ?? 'Society', chart, rows.map(j => ({

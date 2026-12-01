@@ -55,14 +55,25 @@ test('journal vouchers use Tally signs and only the ledgers they need', () => {
   assert.match(xml, /<SVCURRENTCOMPANY>Palm Heights &lt;CHS&gt;<\/SVCURRENTCOMPANY>/);
   assert.match(xml, /<DATE>20261015<\/DATE>/);
   assert.match(xml, /<NARRATION>Payment VP-0001 for EXP-0001 &quot;Guards&quot; &amp; co<\/NARRATION>/);
-  assert.match(xml, /<LEDGERNAME>Sundry Creditors<\/LEDGERNAME><ISDEEMEDPOSITIVE>Yes<\/ISDEEMEDPOSITIVE><AMOUNT>-47200.00<\/AMOUNT>/);
-  assert.match(xml, /<LEDGERNAME>Bank Accounts<\/LEDGERNAME><ISDEEMEDPOSITIVE>No<\/ISDEEMEDPOSITIVE><AMOUNT>46400.00<\/AMOUNT>/);
+  assert.match(xml, /<LEDGERNAME>Sundry Creditors \(Ledger\)<\/LEDGERNAME><ISDEEMEDPOSITIVE>Yes<\/ISDEEMEDPOSITIVE><AMOUNT>-47200.00<\/AMOUNT>/);
+  assert.match(xml, /<LEDGERNAME>Bank Accounts \(Ledger\)<\/LEDGERNAME><ISDEEMEDPOSITIVE>No<\/ISDEEMEDPOSITIVE><AMOUNT>46400.00<\/AMOUNT>/);
   assert.ok(!xml.includes('Security &amp; Guards</LEDGERNAME>'), 'zero lines are skipped');
   assert.ok(!xml.includes('LEDGER NAME="Maintenance Charges"'), 'unused ledgers are not exported');
   assert.ok(!xml.includes('<GROUP '), 'no group masters when only standard groups are used');
   assert.match(xml, /<LEDGER NAME="TDS Payable" ACTION="Create"><NAME>TDS Payable<\/NAME><PARENT>Duties &amp; Taxes<\/PARENT>/);
   const amounts = [...xml.matchAll(/<AMOUNT>(-?[\d.]+)<\/AMOUNT>/g)].map((m) => Number(m[1]));
   assert.equal(amounts.reduce((s, a) => s + a, 0), 0, 'voucher balances');
+});
+
+test('a ledger named like a Tally group is exported as "<name> (Ledger)" in its master and every voucher', () => {
+  const xml = buildTallyXml('Palm Heights', chart, [{
+    entry_number: 'JV-000009', entry_date: '2026-10-17', narration: 'Guards paid',
+    lines: [{ code: '5100', amount: 1000 }, { code: '1000', amount: -1000 }],
+  }]);
+  assert.match(xml, /<LEDGER NAME="Bank Accounts \(Ledger\)" ACTION="Create"><NAME>Bank Accounts \(Ledger\)<\/NAME><PARENT>Bank Accounts<\/PARENT>/);
+  assert.ok(!xml.includes('<LEDGER NAME="Bank Accounts"'), "never a ledger with the group's name");
+  assert.ok(!xml.includes('<LEDGERNAME>Bank Accounts</LEDGERNAME>'));
+  assert.ok(xml.includes('<LEDGERNAME>Security &amp; Guards</LEDGERNAME>'), 'other names stay as they are');
 });
 
 test('a CA sub-group is created as a Tally group before its ledgers', () => {

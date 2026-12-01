@@ -80,7 +80,7 @@ test('accumulated depreciation and inactive ledgers are not asset types', async 
 
 test('sale money from an asset lands in the bank the CA chooses', async () => {
   const hdfc = await val(ids.ca, `SELECT public.create_ledger($1,$2,'HDFC Savings')`, [ids.societyId, await groupId('bank_accounts')]);
-  const add = (name) => val(ids.ca, `SELECT public.add_existing_asset($1,$2,'1520','2020-01-01',10000,4000,'2025-04-01')`, [ids.societyId, name]);
+  const add = (name) => val(ids.ca, `SELECT public.add_existing_asset($1,$2,'1520','2020-01-01',10000,4000,'2026-04-01')`, [ids.societyId, name]);
   const money = async (assetId) => (await db.query(`SELECT a.code, l.amount FROM journal_entries j JOIN ledger_entries l ON l.journal_entry_id=j.id
     JOIN accounts a ON a.id=l.account_id WHERE j.reference_event_type='asset.disposed' AND j.reference_event_id=$1 AND a.code IN ($2,'1000','1100')`,
     [assetId, hdfc])).rows.map((r) => [r.code, Number(r.amount)]);

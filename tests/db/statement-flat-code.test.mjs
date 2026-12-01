@@ -511,3 +511,24 @@ test('a member entry linked by the statement does not refuse the member\'s next 
   const next = await submitPayment(db, ids.o110, { unitId: ids['T-110'], amount: 3701, date: today, details: { reference: utr12(37011) } });
   assert.ok(next);
 });
+
+test('050: the deposit of a cheque already marked Cleared links to that cheque, never a second payment', async () => {
+  // the committee enters Neha's cheque and clears it by hand; the bank shows the deposit days later
+  const byName = (await val(ids.secretary, `SELECT public.record_payment($1,'cheque',3801,$2::date,$3::jsonb)`, [ids['T-104'], addDays(today, -5),
+    JSON.stringify({ cheque_number: '774411', cheque_bank: 'SBI', cheque_date: addDays(today, -5) })])).payment_id;
+  await q(ids.secretary, 'SELECT public.verify_payment($1, true)', [byName]);
+  const byCode = (await val(ids.secretary, `SELECT public.record_payment($1,'cheque',3802,$2::date,$3::jsonb)`, [ids['T-104'], addDays(today, -5),
+    JSON.stringify({ cheque_number: '774412', cheque_bank: 'SBI', cheque_date: addDays(today, -5) })])).payment_id;
+  await q(ids.secretary, 'SELECT public.verify_payment($1, true)', [byCode]);
+  const before = (await paymentsOf(ids['T-104'])).length;
+
+  await statement(ids.secretary, [
+    { description: 'CLG/NEHA JOSHI/SBI', credit: 3801 },
+    { description: `CLG/${code['T-104']}/SBI`, credit: 3802 },
+  ]);
+  const n = await lineByAmount(3801);
+  assert.deepEqual([n.suggested_kind, n.suggested_id], ['payment', byName], 'suggested as the cheque, not "record for the flat"');
+  const c = await lineByAmount(3802);
+  assert.deepEqual([c.match_method, c.reconciled_payment_id], ['flat_code', byCode]);
+  assert.equal((await paymentsOf(ids['T-104'])).length, before, 'no new payment');
+});

@@ -48,6 +48,15 @@ const TALLY_GROUP: Record<string, string> = {
 
 const builtIn = (g: ChartGroup) => (g.system_key ? TALLY_GROUP[g.system_key] : undefined);
 
+/** Tally's predefined groups (and its two predefined ledgers). Group and ledger names share one namespace in Tally. */
+const TALLY_RESERVED = [
+  'Bank Accounts', 'Bank OD A/c', 'Branch / Divisions', 'Capital Account', 'Cash-in-Hand', 'Current Assets', 'Current Liabilities',
+  'Deposits (Asset)', 'Direct Expenses', 'Direct Incomes', 'Duties & Taxes', 'Fixed Assets', 'Indirect Expenses', 'Indirect Incomes',
+  'Investments', 'Loans & Advances (Asset)', 'Loans (Liability)', 'Misc. Expenses (ASSET)', 'Provisions', 'Purchase Accounts',
+  'Reserves & Surplus', 'Secured Loans', 'Sales Accounts', 'Stock-in-Hand', 'Sundry Creditors', 'Sundry Debtors', 'Suspense A/c',
+  'Unsecured Loans', 'Cash', 'Profit & Loss A/c',
+].map(n => n.toLowerCase());
+
 /** The Tally group a ledger or group placed in `groupId` goes under. */
 export function tallyParentName(chart: Chart, groupId: string): string {
   const g = chart.groups.find(x => x.id === groupId);
@@ -57,6 +66,13 @@ export function tallyParentName(chart: Chart, groupId: string): string {
 
 export function buildTallyXml(company: string, chart: Chart, journals: TallyJournal[]): string {
   const ledgerOf = new Map(chart.ledgers.map(l => [l.code, l]));
+  // A ledger named like a Tally group (e.g. 'Bank Accounts', 'Sundry Creditors') would be refused as a duplicate,
+  // and every voucher line naming it would point at the group: such a ledger is exported as "<name> (Ledger)".
+  const groupNames = new Set([...TALLY_RESERVED, ...chart.groups.map(g => g.name.toLowerCase())]);
+  const ledgerName = (code: string) => {
+    const name = ledgerOf.get(code)?.name ?? code;
+    return groupNames.has(name.toLowerCase()) ? `${name} (Ledger)` : name;
+  };
   const groupById = new Map(chart.groups.map(g => [g.id, g]));
   const nonZero = journals.flatMap(j => j.lines.filter(l => Math.round(l.amount * 100) !== 0));
   const used = new Set(nonZero.filter(l => !l.party).map(l => l.code));
@@ -64,7 +80,8 @@ export function buildTallyXml(company: string, chart: Chart, journals: TallyJour
 
   // Party ledgers: named after the flat / vendor; a name that is also a ledger or group in the chart
   // gets " (Party)" so every export names the party the same way. Parent: the control ledger's group.
-  const chartNames = new Set([...chart.ledgers.map(l => l.name), ...chart.groups.map(g => g.name)].map(n => n.toLowerCase()));
+  const chartNames = new Set([...chart.ledgers.map(l => ledgerName(l.code)), ...chart.groups.map(g => g.name)].map(n => n.toLowerCase())
+    .concat(TALLY_RESERVED));
   const partyName = (name: string) => (chartNames.has(name.toLowerCase()) ? `${name} (Party)` : name);
   const parties = new Map<string, string>(); // Tally name -> control ledger code
   for (const l of nonZero) if (l.party && !parties.has(partyName(l.party))) parties.set(partyName(l.party), l.code);
@@ -90,7 +107,7 @@ export function buildTallyXml(company: string, chart: Chart, journals: TallyJour
     `<TALLYMESSAGE xmlns:UDF="TallyUDF"><LEDGER NAME="${esc(name)}" ACTION="Create"><NAME>${esc(name)}</NAME>` +
     `<PARENT>${esc(parent)}</PARENT></LEDGER></TALLYMESSAGE>`;
   const ledgerMasters = [
-    ...ledgers.map(l => master(l.name, tallyParentName(chart, l.group_id))),
+    ...ledgers.map(l => master(ledgerName(l.code), tallyParentName(chart, l.group_id))),
     ...[...parties].map(([name, code]) => {
       const control = ledgerOf.get(code);
       return master(name, control ? tallyParentName(chart, control.group_id) : 'Suspense A/c');
@@ -101,7 +118,7 @@ export function buildTallyXml(company: string, chart: Chart, journals: TallyJour
     const entries = j.lines.filter(l => Math.round(l.amount * 100) !== 0).map(l => {
       const debit = l.amount > 0;
       const amount = (debit ? -Math.abs(l.amount) : Math.abs(l.amount)).toFixed(2);
-      const name = l.party ? partyName(l.party) : ledgerOf.get(l.code)?.name ?? l.code;
+      const name = l.party ? partyName(l.party) : ledgerName(l.code);
       return `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${esc(name)}</LEDGERNAME>` +
         `<ISDEEMEDPOSITIVE>${debit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount}</AMOUNT></ALLLEDGERENTRIES.LIST>`;
     }).join('');
