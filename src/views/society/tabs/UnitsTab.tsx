@@ -9,7 +9,8 @@ import { OwnerHistory } from '../../../components/OwnerHistory';
 import { OwnerContactEdit, OwnerPaste } from '../../../components/OwnerContacts';
 import { formatMobile } from '../../../lib/mobile';
 import { Unit } from '../../../types/database';
-import { Building2, Upload, FileDown, AlertCircle, CheckCircle2, Loader2, X, ClipboardPaste } from 'lucide-react';
+import { AddFlatForm } from '../../../components/AddFlatForm';
+import { Building2, Upload, FileDown, AlertCircle, CheckCircle2, Loader2, X, ClipboardPaste, Plus } from 'lucide-react';
 
 interface UnitsTabProps {
   societyId: string;
@@ -27,6 +28,7 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
     setPanel(p => (p && p.unitId === unitId && p.kind === kind ? null : { unitId, kind }));
   const [showImport, setShowImport] = useState(false);
   const [showPaste, setShowPaste] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
   // The owner each flat expects (031): committee-only, so it is not part of units
   const [contacts, setContacts] = useState<Record<string, { owner_name: string | null; owner_mobile: string | null }>>({});
   useEffect(() => {
@@ -87,9 +89,18 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
             <span>{showPaste ? 'Close' : 'Paste owners from Excel'}</span>
           </button>
         )}
+        {canManage && (
+          <button
+            onClick={() => { setShowAdd(v => !v); setShowImport(false); }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer"
+          >
+            {showAdd ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{showAdd ? 'Close' : 'Add flat'}</span>
+          </button>
+        )}
         <button
-          onClick={() => setShowImport(v => !v)}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer"
+          onClick={() => { setShowImport(v => !v); setShowAdd(false); }}
+          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-muted hover:bg-border text-fg text-xs font-semibold cursor-pointer"
         >
           {showImport ? <X className="w-3.5 h-3.5" /> : <Upload className="w-3.5 h-3.5" />}
           <span>{showImport ? 'Close' : 'Import Flats (CSV)'}</span>
@@ -98,6 +109,11 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
       </div>
 
       {showPaste && canManage && <OwnerPaste societyId={societyId} units={units} onDone={onChanged} />}
+
+      {showAdd && canManage && (
+        <AddFlatForm societyId={societyId} units={units} onCancel={() => setShowAdd(false)}
+          onAdded={flat => { setShowAdd(false); setRpcError(null); setResult(`Flat ${flat} added. Invite its owner from Members, or share the joining link.`); onChanged(); }} />
+      )}
 
       {result && (
         <div className="p-3.5 rounded-xl bg-success-soft border border-success/30 text-xs text-success flex items-start gap-2">

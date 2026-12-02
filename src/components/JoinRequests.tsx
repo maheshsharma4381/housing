@@ -9,6 +9,7 @@ import { Button } from './ui/Button';
 import { fieldClass } from './ui/Field';
 import { cn } from './ui/cn';
 import { promptDialog, toast } from './ui/feedback';
+import { flatRow } from '../lib/add-flat';
 
 interface JoinRequestRow {
   id: string;
@@ -20,8 +21,8 @@ interface JoinRequestRow {
 
 
 const RequestCard: React.FC<{
-  r: JoinRequestRow; units: { id: string; unit_number: string }[]; canDecide: boolean; onDone: (msg: string) => void;
-}> = ({ r, units, canDecide, onDone }) => {
+  societyId: string; r: JoinRequestRow; units: { id: string; unit_number: string }[]; canDecide: boolean; onDone: (msg: string) => void;
+}> = ({ societyId, r, units, canDecide, onDone }) => {
   const guess = units.find(u => u.unit_number.trim().toLowerCase() === (r.flat_hint ?? '').trim().toLowerCase());
   const [unitId, setUnitId] = useState(guess?.id ?? '');
   const [role, setRole] = useState<'resident_owner' | 'resident_tenant'>('resident_owner');
@@ -36,17 +37,33 @@ const RequestCard: React.FC<{
     if (reason) void decide(false, reason);
   };
 
-  const decide = async (approve: boolean, reason = '') => {
+  const decide = async (approve: boolean, reason = '', unit = unitId) => {
     if (!supabase) return;
     setBusy(true);
     setError(null);
     const { error: err } = await supabase.rpc('decide_join_request', {
-      p_request_id: r.id, p_approve: approve, p_unit_id: approve ? unitId || null : null,
+      p_request_id: r.id, p_approve: approve, p_unit_id: approve ? unit || null : null,
       p_role: role, p_note: approve ? null : reason,
     });
     setBusy(false);
     if (err) return setError(err.message);
     onDone(approve ? `${r.full_name} has joined.` : `${r.full_name}'s request was rejected.`);
+  };
+
+  // The flat they named is not in Sahvaas yet: add it, then approve them into it
+  const hint = (r.flat_hint ?? '').trim();
+  const createAndApprove = async () => {
+    if (!supabase) return;
+    const made = flatRow({ number: hint }, units);
+    if ('error' in made) return setError(made.error);
+    setBusy(true);
+    setError(null);
+    const { error: addErr } = await supabase.rpc('bulk_upsert_units', { p_society_id: societyId, p_units: [made.row] });
+    if (addErr) { setBusy(false); return setError(addErr.message); }
+    const { data: unit } = await supabase.from('units').select('id').eq('society_id', societyId).ilike('unit_number', hint).limit(1).maybeSingle();
+    setBusy(false);
+    if (!unit) return setError(`Flat ${hint} was added but could not be found; choose it from the list.`);
+    await decide(true, '', unit.id as string);
   };
 
   return (
@@ -74,7 +91,13 @@ const RequestCard: React.FC<{
           </select>
           <Button variant="secondary" className="text-danger hover:text-danger" onClick={reject} disabled={busy}>Reject</Button>
           <Button onClick={() => decide(true)} loading={busy} disabled={!unitId}>Approve</Button>
+          {!guess && hint && (
+            <Button variant="secondary" onClick={createAndApprove} disabled={busy}>Add flat {hint} and approve</Button>
+          )}
         </div>
+      )}
+      {canDecide && !guess && hint && (
+        <p className="text-[13px] text-fg-subtle">Flat {hint} is not in Sahvaas yet. Add it and approve in one step, or choose another flat.</p>
       )}
     </li>
   );
@@ -110,7 +133,7 @@ export const JoinRequests: React.FC<{
       {error && <div className="px-4 sm:px-5 pt-4"><Banner tone="error">{error}</Banner></div>}
       <ul className="divide-y divide-border">
         {rows.map(r => (
-          <RequestCard key={r.id} r={r} units={units} canDecide={canDecide} onDone={(msg) => { toast.success(msg); load(); onDecided?.(); }} />
+          <RequestCard key={r.id} societyId={societyId} r={r} units={units} canDecide={canDecide} onDone={(msg) => { toast.success(msg); load(); onDecided?.(); }} />
         ))}
       </ul>
     </Card>

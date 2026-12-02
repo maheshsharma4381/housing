@@ -9,7 +9,7 @@ import { describeNotify, notify } from '../../../lib/notify';
 import { JoinLinkCard } from '../../../components/JoinLinkCard';
 import { normalizeMobile, formatMobile, contactLine } from '../../../lib/mobile';
 import { ownFlatInvite, type OwnFlatRole } from '../../../lib/own-flat';
-import { Users, UserPlus, Mail, AlertCircle, CheckCircle2, Loader2, XCircle, MessageCircle, Home } from 'lucide-react';
+import { Users, UserPlus, Mail, AlertCircle, CheckCircle2, Loader2, XCircle, MessageCircle, Home, MoreHorizontal } from 'lucide-react';
 import { PHONE_LOGIN_ON } from '../../../lib/phone-login';
 import { confirmDialog, toast } from '../../../components/ui/feedback';
 import { fieldClass } from '../../../components/ui/Field';
@@ -54,19 +54,44 @@ interface MembersTabProps {
 
 /** posts held by one person at a time (045) */
 const SINGLE_POSTS: SocietyRole[] = ['secretary', 'chairman', 'treasurer'];
-const COMMITTEE_CHOICES: { value: SocietyRole; label: string }[] = [
-  { value: 'secretary', label: 'Secretary' },
-  { value: 'chairman', label: 'Chairman' },
-  { value: 'treasurer', label: 'Treasurer' },
-  { value: 'committee_member', label: 'Committee member' },
-  { value: 'society_admin', label: 'Society admin' },
-];
 const REMOVE = '__remove';
 
 interface Term { user_id: string; name: string; role: SocietyRole; from_date: string; to_date: string | null }
 const fmtDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 const COMMITTEE_ROLES: SocietyRole[] = ['society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member'];
+
+/** the ticks on each person's row */
+const POSTS: { value: SocietyRole; label: string }[] = [
+  { value: 'secretary', label: 'Secretary' },
+  { value: 'chairman', label: 'Chairman' },
+  { value: 'treasurer', label: 'Treasurer' },
+  { value: 'committee_member', label: 'Committee' },
+];
+const POST_ORDER: SocietyRole[] = ['secretary', 'chairman', 'treasurer', 'society_admin', 'committee_member'];
+
+interface Person {
+  user_id: string;
+  name: string;
+  profile: MemberRow['profiles'];
+  rows: MemberRow[];
+  committee: MemberRow | undefined;
+  flats: { unit_id: string; tenant: boolean }[];
+}
+
+/** One person per user, with their committee row and their flats (a flat may sit on the committee row) */
+function groupPeople(members: MemberRow[]): Person[] {
+  const byUser = new Map<string, MemberRow[]>();
+  for (const m of members) byUser.set(m.user_id, [...(byUser.get(m.user_id) ?? []), m]);
+  const people = [...byUser.entries()].map(([user_id, rows]): Person => {
+    const committee = rows.find(r => COMMITTEE_ROLES.includes(r.role));
+    const flats = [...new Map(rows.filter(r => r.unit_id).map(r => [r.unit_id as string, { unit_id: r.unit_id as string, tenant: r.role === 'resident_tenant' }])).values()];
+    const profile = rows.find(r => r.profiles)?.profiles ?? null;
+    return { user_id, name: profile?.full_name || profile?.email || 'Unknown', profile, rows, committee, flats };
+  });
+  const rank = (p: Person) => (p.committee ? POST_ORDER.indexOf(p.committee.role) : POST_ORDER.length);
+  return people.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
 
 export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, onAccountantChanged }) => {
   const [history, setHistory] = useState<Term[] | null>(null);
@@ -88,6 +113,9 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
   const [ownFlatUnit, setOwnFlatUnit] = useState('');
   const [ownFlatRole, setOwnFlatRole] = useState<OwnFlatRole>('resident_owner');
   const [ownFlatBusy, setOwnFlatBusy] = useState(false);
+  // the invite form opens on demand; one person's "More" panel at a time
+  const [showInvite, setShowInvite] = useState(false);
+  const [moreFor, setMoreFor] = useState<string | null>(null);
 
   const unitLabel = (id: string | null | undefined) => units.find(u => u.id === id)?.unit_number ?? '—';
   const isResidentRole = role === 'resident_owner' || role === 'resident_tenant';
@@ -272,35 +300,45 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
   };
 
   const inputClass = 'w-full bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg outline-none focus:border-brand';
+  const sortedUnits = [...units].sort((a, b) => a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }));
+
+  // One row per person: their committee post (if any) and their flats, from all their memberships
+  const people = groupPeople(members);
+  const inviteOpen = showInvite || (members.length === 0 && !loading);
 
   return (
     <div className="space-y-6 text-sm">
-      <div>
-        <h2 className="text-2xl font-semibold tracking-tight text-fg">Members</h2>
-        <p className="text-fg-muted">{members.length} active members • {invites.length} pending invites</p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-semibold tracking-tight text-fg">Members</h2>
+          <p className="text-fg-muted">{people.length} people • {invites.length} pending invites</p>
+        </div>
+        <button type="button" onClick={() => setShowInvite(v => !v)} aria-expanded={inviteOpen}
+          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer">
+          {inviteOpen ? <XCircle className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />} {inviteOpen ? 'Close' : 'Invite a member'}
+        </button>
       </div>
 
-      <JoinLinkCard societyId={societyId} societyName={societyName} canChange={canManage} />
+      {error && (
+        <div className="p-3 rounded-xl bg-danger-soft border border-danger/30 text-danger flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+      {notice && (
+        <div className="p-3 rounded-xl bg-success-soft border border-success/30 text-success flex items-start gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{notice}</span>
+        </div>
+      )}
 
       {/* Invite form */}
+      {inviteOpen && (
       <form onSubmit={handleInvite} className="p-5 rounded-xl bg-surface border border-border space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-fg">
           <UserPlus className="w-4 h-4 text-brand" />
-          <span>Invite a Member</span>
+          <span>Invite a member</span>
         </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-danger-soft border border-danger/30 text-danger flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
-        {notice && (
-          <div className="p-3 rounded-xl bg-success-soft border border-success/30 text-success flex items-start gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{notice}</span>
-          </div>
-        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="space-y-1">
@@ -326,10 +364,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
           <label className="space-y-1">
             <span className="block text-fg-muted font-medium">Flat {isResidentRole ? '*' : '(optional)'}</span>
             <select value={unitId} onChange={e => setUnitId(e.target.value)} className={inputClass}>
-              <option value="">{units.length === 0 ? 'Import flats first' : 'Select flat'}</option>
-              {[...units]
-                .sort((a, b) => a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }))
-                .map(u => <option key={u.id} value={u.id}>{u.unit_number}</option>)}
+              <option value="">{units.length === 0 ? 'Add flats first' : 'Select flat'}</option>
+              {sortedUnits.map(u => <option key={u.id} value={u.id}>{u.unit_number}</option>)}
             </select>
           </label>
         </div>
@@ -340,14 +376,144 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
           className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
         >
           {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
-          <span>{sending ? 'Saving…' : 'Save Invite'}</span>
+          <span>{sending ? 'Saving…' : 'Save invite'}</span>
         </button>
       </form>
+      )}
+
+      {/* Members: one row per person, with a tick for each post */}
+      <div className="space-y-2">
+        {people.length === 0 && !loading ? (
+          <EmptyState icon={Users} title="No members yet" description="Invite residents and committee members, or share the joining link below." />
+        ) : (
+          <div className="rounded-xl bg-surface border border-border divide-y divide-border">
+            <div className="hidden md:grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_repeat(4,5.5rem)_2.5rem] items-center gap-2 px-4 py-2 text-xs font-medium text-fg-muted">
+              <span>Member</span><span>Flat</span>
+              {POSTS.map(p => <span key={p.value} className="text-center">{p.label}</span>)}
+              <span />
+            </div>
+            {people.map(person => {
+              const post = person.committee?.role;
+              const name = person.name;
+              const open = moreFor === person.user_id;
+              const residentRows = person.rows.filter(r => !COMMITTEE_ROLES.includes(r.role));
+              const hasMore = (person.committee && (canChooseAccountant || (canManage && units.length > 0)))
+                || (canManage && person.user_id !== currentUserId && residentRows.length > 0);
+              return (
+                <div key={person.user_id} className="px-4 py-3 space-y-2">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_repeat(4,5.5rem)_2.5rem] items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-fg truncate flex items-center gap-2">
+                        {name}
+                        {post === 'society_admin' && <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-brand-soft text-brand-ink">Admin</span>}
+                        {person.committee?.is_accountant && <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-warning-soft text-warning">Keeps the books</span>}
+                      </div>
+                      <div className="text-fg-muted truncate">{contactLine(person.profile)}</div>
+                    </div>
+                    <div className="text-fg md:order-none order-first hidden md:block">
+                      {person.flats.length === 0 ? <span className="text-fg-subtle">—</span>
+                        : person.flats.map(f => <div key={f.unit_id}>{unitLabel(f.unit_id)} <span className="text-fg-muted">· {f.tenant ? 'Tenant' : 'Owner'}</span></div>)}
+                    </div>
+                    {/* phone: the flat and the More button sit right of the name */}
+                    <div className="md:hidden text-right text-fg-muted">
+                      {person.flats.map(f => unitLabel(f.unit_id)).join(', ') || '—'}
+                    </div>
+                    {POSTS.map(p => {
+                      const on = post === p.value;
+                      return (
+                        <label key={p.value} className="hidden md:flex justify-center">
+                          <input type="checkbox" checked={on} disabled={!canChangeRoles}
+                            aria-label={`${name} is ${p.label}`}
+                            onChange={() => changeRole(person.committee ?? person.rows[0], on ? REMOVE : p.value)}
+                            className="w-4 h-4 accent-brand cursor-pointer disabled:cursor-default" />
+                        </label>
+                      );
+                    })}
+                    <div className="hidden md:flex justify-end">
+                      {hasMore && (
+                        <button type="button" onClick={() => setMoreFor(open ? null : person.user_id)} aria-expanded={open}
+                          aria-label={`More for ${name}`} className="p-1.5 rounded-lg text-fg-muted hover:bg-surface-muted cursor-pointer">
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* phone: the posts as a row of ticks, then More */}
+                  <div className="md:hidden flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {POSTS.map(p => {
+                      const on = post === p.value;
+                      return (
+                        <label key={p.value} className="flex items-center gap-1.5 text-fg">
+                          <input type="checkbox" checked={on} disabled={!canChangeRoles}
+                            onChange={() => changeRole(person.committee ?? person.rows[0], on ? REMOVE : p.value)}
+                            className="w-4 h-4 accent-brand" />
+                          {p.label}
+                        </label>
+                      );
+                    })}
+                    {hasMore && (
+                      <button type="button" onClick={() => setMoreFor(open ? null : person.user_id)} className="ml-auto text-brand cursor-pointer">
+                        {open ? 'Less' : 'More'}
+                      </button>
+                    )}
+                  </div>
+
+                  {open && (
+                    <div className="p-3 rounded-lg bg-surface-muted space-y-3">
+                      {person.committee && canChooseAccountant && (
+                        <label className="flex items-start gap-2 text-fg cursor-pointer">
+                          <input type="checkbox" className="mt-0.5" checked={person.committee.is_accountant}
+                            onChange={e => setAccountant(person.committee!, e.target.checked)} />
+                          <span><span className="font-medium">Keeps the books</span>
+                            <span className="block text-fg-muted">They get the books screens (ledgers, bill types, opening balance, assets, bank match and year close). An outside CA or accountant is invited from CA &amp; auditor instead.</span></span>
+                        </label>
+                      )}
+                      {person.committee && canManage && units.length > 0 && (
+                        ownFlatFor === person.committee.id ? (
+                          <div className="flex flex-wrap items-end gap-2">
+                            <p className="w-full text-fg-muted">Lives in the society too? Send {name} an invite for their flat; when they accept it, &quot;My flat&quot; shows its bills and receipts.</p>
+                            <select aria-label="Their flat" value={ownFlatUnit} onChange={e => setOwnFlatUnit(e.target.value)} className={cn(fieldClass, 'h-9 w-auto text-sm')}>
+                              <option value="">Select flat</option>
+                              {sortedUnits.map(u => <option key={u.id} value={u.id}>{u.unit_number}</option>)}
+                            </select>
+                            <select aria-label="Owner or tenant" value={ownFlatRole} onChange={e => setOwnFlatRole(e.target.value as OwnFlatRole)} className={cn(fieldClass, 'h-9 w-auto text-sm')}>
+                              <option value="resident_owner">Owner</option>
+                              <option value="resident_tenant">Tenant</option>
+                            </select>
+                            <button type="button" onClick={() => sendOwnFlatInvite(person.committee!)} disabled={ownFlatBusy}
+                              className="h-9 flex items-center gap-1 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                              {ownFlatBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Send invite
+                            </button>
+                            <button type="button" onClick={() => setOwnFlatFor(null)} className="h-9 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
+                          </div>
+                        ) : (
+                          <button type="button" onClick={() => openOwnFlat(person.committee!)} className="flex items-center gap-1 text-brand hover:underline cursor-pointer">
+                            <Home className="w-3.5 h-3.5" /> Add their own flat
+                          </button>
+                        )
+                      )}
+                      {canManage && person.user_id !== currentUserId && residentRows.map(r => (
+                        <button key={r.id} type="button" onClick={() => deactivateMember(r)} className="flex items-center gap-1 text-danger hover:underline cursor-pointer">
+                          <XCircle className="w-3.5 h-3.5" /> Remove from flat {unitLabel(r.unit_id)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {canChangeRoles && people.length > 0 && (
+          <p className="text-xs text-fg-subtle">Tick a post to give it; the person who held it becomes a Committee member. Untick it to take them off the committee (their flat stays).</p>
+        )}
+      </div>
 
       {/* Pending invites */}
       {invites.length > 0 && (
         <div className="space-y-2">
-          <h3 className="font-semibold text-fg-muted text-xs">Pending Invites</h3>
+          <h3 className="font-semibold text-fg-muted text-xs">Pending invites</h3>
           {invites.map(inv => (
             <div key={inv.id} className="p-3 rounded-xl bg-surface border border-border flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -380,101 +546,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
         </div>
       )}
 
-      {/* Members */}
-      <div className="space-y-2">
-        <h3 className="font-semibold text-fg-muted text-xs">Active Members</h3>
-        {canChooseAccountant && (
-          <p className="text-fg-subtle">
-            An outside CA or accountant is invited from CA &amp; auditor and never joins the society. If a committee member keeps the books themselves, tick Keeps the books: they get the books screens (ledgers, bill types, opening balance, assets, bank match and year close). Another committee member approves what they submit.
-          </p>
-        )}
-        {members.length === 0 && !loading ? (
-          <EmptyState icon={Users} title="No Members Yet" description="Invite residents and committee members using the form above." />
-        ) : (
-          <div className="rounded-xl bg-surface border border-border divide-y divide-border">
-            {members.map(m => (
-              <div key={m.id} className="p-3 space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-semibold text-fg truncate">{m.profiles?.full_name ?? 'Unknown'}</div>
-                  <div className="text-fg-muted truncate">{contactLine(m.profiles)}</div>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  {canChangeRoles ? (
-                    COMMITTEE_ROLES.includes(m.role) ? (
-                      <select aria-label={`Role of ${m.profiles?.full_name ?? 'member'}`} value={m.role} onChange={e => changeRole(m, e.target.value)}
-                        className={cn(fieldClass, 'h-9 w-auto text-sm')}>
-                        {COMMITTEE_CHOICES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                        <option value={REMOVE}>Take off committee</option>
-                      </select>
-                    ) : (
-                      <>
-                        <span className="px-2 py-0.5 rounded-lg text-xs font-medium bg-brand-soft text-brand-ink">{roleLabel(m.role)}</span>
-                        <select aria-label={`Add ${m.profiles?.full_name ?? 'member'} to the committee`} value="" onChange={e => changeRole(m, e.target.value)}
-                          className={cn(fieldClass, 'h-9 w-auto text-sm text-fg-muted')}>
-                          <option value="">Add to committee…</option>
-                          {COMMITTEE_CHOICES.map(c => <option key={c.value} value={c.value}>As {c.label}</option>)}
-                        </select>
-                      </>
-                    )
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-lg text-xs font-medium bg-brand-soft text-brand-ink">{roleLabel(m.role)}</span>
-                  )}
-                  {COMMITTEE_ROLES.includes(m.role) && (canChooseAccountant ? (
-                    <label className="flex items-center gap-1 text-fg cursor-pointer" title="Keeps the books in Sahvaas (ledgers, opening balance, bank match, year close)">
-                      <input type="checkbox" checked={m.is_accountant} onChange={e => setAccountant(m, e.target.checked)} /> Keeps the books
-                    </label>
-                  ) : m.is_accountant && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-warning-soft text-warning">Keeps the books</span>
-                  ))}
-                  <span className="text-fg-muted w-14 text-right">{m.unit_id ? unitLabel(m.unit_id) : '—'}</span>
-                  {canManage && COMMITTEE_ROLES.includes(m.role) && units.length > 0 && (
-                    <button type="button" onClick={() => openOwnFlat(m)} aria-expanded={ownFlatFor === m.id}
-                      className="flex items-center gap-1 text-brand hover:underline cursor-pointer" title="Invite them as the owner or tenant of their own flat">
-                      <Home className="w-3.5 h-3.5" /> Add own flat
-                    </button>
-                  )}
-                  {/* committee members leave through "Take off committee", which keeps a Secretary or Chairman */}
-                  {m.user_id !== currentUserId && !COMMITTEE_ROLES.includes(m.role) && (
-                    <button onClick={() => deactivateMember(m)} className="text-fg-subtle hover:text-danger cursor-pointer" title="Remove member">
-                      <XCircle className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-              {ownFlatFor === m.id && (
-                <div className="flex flex-wrap items-end gap-2 p-3 rounded-lg bg-surface-muted">
-                  <p className="w-full text-fg-muted">
-                    {m.profiles?.full_name ?? 'This member'} also lives in the society? Send them an invite for their flat. When they accept it, &quot;My flat&quot; shows their bills, payments and receipts.
-                  </p>
-                  <label className="space-y-1">
-                    <span className="block text-fg-muted font-medium">Flat</span>
-                    <select aria-label="Their flat" value={ownFlatUnit} onChange={e => setOwnFlatUnit(e.target.value)} className={cn(fieldClass, 'h-9 w-auto text-sm')}>
-                      <option value="">Select flat</option>
-                      {[...units]
-                        .sort((a, b) => a.unit_number.localeCompare(b.unit_number, undefined, { numeric: true }))
-                        .map(u => <option key={u.id} value={u.id}>{u.unit_number}</option>)}
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-fg-muted font-medium">As</span>
-                    <select aria-label="Owner or tenant" value={ownFlatRole} onChange={e => setOwnFlatRole(e.target.value as OwnFlatRole)} className={cn(fieldClass, 'h-9 w-auto text-sm')}>
-                      <option value="resident_owner">Owner</option>
-                      <option value="resident_tenant">Tenant</option>
-                    </select>
-                  </label>
-                  <button type="button" onClick={() => sendOwnFlatInvite(m)} disabled={ownFlatBusy}
-                    className="h-9 flex items-center gap-1 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
-                    {ownFlatBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Send invite
-                  </button>
-                  <button type="button" onClick={() => setOwnFlatFor(null)} className="h-9 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
-                </div>
-              )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <JoinLinkCard societyId={societyId} societyName={societyName} canChange={canManage} />
 
       {/* Committee history (045) */}
       <div className="rounded-xl bg-surface border border-border">
