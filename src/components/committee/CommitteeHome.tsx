@@ -7,6 +7,7 @@ import { formatINR } from '../../lib/inr';
 import { collectedPercent, createUndoQueue, type InboxData, type InboxItem } from '../../lib/inbox';
 import { Banner } from '../Banner';
 import { promptDialog, toast } from '../ui/feedback';
+import { findInboxItem } from '../../lib/notification-target';
 import { InboxItemCard, itemKey } from './InboxItem';
 import { ItemDetail } from './ItemDetail';
 import { PaySheet } from './PaySheet';
@@ -21,6 +22,10 @@ interface Props {
   onReview: (tab: 'approvals' | 'requests') => void;
   /** a decision was recorded: refresh the counts elsewhere */
   onDecided?: () => void;
+  /** a notification asks for this item's detail (an expense, bank change or request id) */
+  openItemId?: string | null;
+  /** the notification was handled: false when the item is no longer waiting */
+  onOpened?: (found: boolean) => void;
 }
 
 /** One decision, sent to the RPC the existing screens use. Kinds that need a review screen never get here. */
@@ -36,7 +41,7 @@ async function sendDecision(item: InboxItem, approve: boolean, reason: string | 
   if (error) throw new Error(error.message);
 }
 
-export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll, onReview, onDecided }) => {
+export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll, onReview, onDecided, openItemId, onOpened }) => {
   const [data, setData] = useState<InboxData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,16 +50,32 @@ export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll
   const [payKey, setPayKey] = useState<string | null>(null);
   const itemsRef = useRef<InboxItem[]>([]);
 
-  const load = useCallback(async () => {
-    if (!supabase) return;
+  const load = useCallback(async (): Promise<InboxData | null> => {
+    if (!supabase) return null;
     setLoading(true);
     const { data: res, error: err } = await supabase.rpc('committee_inbox', { p_society_id: societyId });
     setLoading(false);
-    if (err) return setError(err.message);
+    if (err) { setError(err.message); return null; }
     setError(null);
     setData(res as InboxData);
+    return res as InboxData;
   }, [societyId]);
   useEffect(() => { void load(); }, [load]);
+
+  // A notification points at one item: read the inbox fresh, then open it, or say it is already done
+  const onOpenedRef = useRef(onOpened);
+  onOpenedRef.current = onOpened;
+  useEffect(() => {
+    if (!openItemId) return;
+    let live = true;
+    void load().then(res => {
+      if (!live || !res) return;
+      const found = findInboxItem(res.items, openItemId);
+      if (found) setOpenKey(itemKey(found));
+      onOpenedRef.current?.(Boolean(found));
+    });
+    return () => { live = false; };
+  }, [openItemId, load]);
   useEffect(() => { itemsRef.current = data?.items ?? []; }, [data]);
 
   const forget = (key: string) => setApproved(prev => { const n = new Set(prev); n.delete(key); return n; });

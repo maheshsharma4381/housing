@@ -45,6 +45,8 @@ interface ExpensesTabProps {
   canManage?: boolean;
   /** approve, reject, pay, void and record TDS challans: the Secretary, Chairman, Treasurer or Society Admin only */
   canGovern?: boolean;
+  /** a notification points at this bill: show it, scroll to it and highlight it */
+  focusId?: string | null;
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -52,8 +54,9 @@ const gross = (e: Expense) => Number(e.subtotal) + Number(e.gst_amount);
 const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled ?? 0), 0);
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
 
-export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false, canGovern = false }) => {
+export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false, canGovern = false, focusId }) => {
   const [showVendors, setShowVendors] = useState(false);
+  const [lit, setLit] = useState<string | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [categories, setCategories] = useState<BillType[]>([]); // bill types: the society's own row for a key, else the default
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
@@ -112,6 +115,16 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const payableTotal = payables.reduce((s, e) => s + outstanding(e), 0);
   const tdsPayable = Math.max(live.reduce((s, e) => s + Number(e.tds_deducted ?? 0), 0) - challansTotal, 0);
   const invoicePending = live.filter(e => e.invoice_status === 'pending');
+
+  // A notification about one bill: clear the filter, scroll to the bill and mark it for a few seconds
+  useEffect(() => {
+    if (!focusId) return;
+    setFilter('all');
+    setLit(focusId);
+    const scroll = setTimeout(() => document.getElementById(`bill-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150);
+    const off = setTimeout(() => setLit(null), 4000);
+    return () => { clearTimeout(scroll); clearTimeout(off); };
+  }, [focusId, expenses.length]);
 
   const shown = useMemo(() => expenses.filter(e => {
     if (filter === 'approval') return e.status === 'pending_approval';
@@ -332,7 +345,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
             const vps = paymentsFor(exp.id);
             const settledPct = gross(exp) > 0 ? Math.min(100, (Number(exp.amount_settled) / gross(exp)) * 100) : 0;
             return (
-              <div key={exp.id} className="p-4 rounded-xl bg-surface border border-border space-y-2">
+              <div key={exp.id} id={`bill-${exp.id}`} className={`p-4 rounded-xl bg-surface border space-y-2 ${lit === exp.id ? 'border-brand ring-2 ring-brand/40' : 'border-border'}`}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs text-fg-muted font-mono">

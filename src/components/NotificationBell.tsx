@@ -6,7 +6,7 @@ import { enablePush, pushSupported } from '../lib/push-client';
 import { pushSyncAction, type PushSync } from '../lib/push-sync';
 import { Bell, BellRing, CheckCheck } from 'lucide-react';
 
-interface Item { id: string; title: string; body: string | null; link: string | null; created_at: string; read_at: string | null }
+interface Item { id: string; title: string; body: string | null; link: string | null; ref_id: string | null; created_at: string; read_at: string | null }
 
 const ago = (iso: string) => {
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -16,7 +16,7 @@ const ago = (iso: string) => {
 };
 
 /** The in-app inbox (Phase 3A): bell with an unread badge, latest 30 notifications, phone notifications switch. */
-export const NotificationBell: React.FC<{ onOpen?: (link: string) => void; align?: 'left' | 'right' }> = ({ onOpen, align = 'right' }) => {
+export const NotificationBell: React.FC<{ onOpen?: (link: string, refId?: string | null) => void; align?: 'left' | 'right' }> = ({ onOpen, align = 'right' }) => {
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
@@ -39,7 +39,7 @@ export const NotificationBell: React.FC<{ onOpen?: (link: string) => void; align
 
   const loadItems = useCallback(async () => {
     if (!supabase) return;
-    const { data } = await supabase.from('notifications').select('id, title, body, link, created_at, read_at')
+    const { data } = await supabase.from('notifications').select('id, title, body, link, ref_id, created_at, read_at')
       .order('created_at', { ascending: false }).limit(30);
     setItems((data ?? []) as Item[]);
   }, []);
@@ -68,7 +68,7 @@ export const NotificationBell: React.FC<{ onOpen?: (link: string) => void; align
   const openItem = async (item: Item) => {
     if (!item.read_at) await markRead([item.id]);
     setOpen(false);
-    if (item.link) onOpen?.(item.link);
+    if (item.link) onOpen?.(item.link, item.ref_id);
   };
 
   const turnOnPush = async () => {

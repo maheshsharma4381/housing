@@ -32,6 +32,8 @@ import { BillTypes } from '../../components/BillTypes';
 import { canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, saveWorkMode, type WorkMode } from '../../lib/committee-mode';
 import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
+import { toast } from '../../components/ui/feedback';
+import { targetFor } from '../../lib/notification-target';
 import { CommitteeHome } from '../../components/committee/CommitteeHome';
 import { PollsList } from '../../components/PollsList';
 import { StaffRegister } from '../../components/StaffRegister';
@@ -297,10 +299,34 @@ export const SocietyDashboardPage: React.FC = () => {
   };
 
   // A notification's link names a screen; residents' "bills" is the committee's Maintenance Billing
-  const openFromNotification = (link: string) => {
+  const openTabFor = (link: string) => {
     if (link === 'members') return goTo('members');
     const tab = societyTabFor(link);
     if (NAV_ITEMS.some(item => item.id === tab)) goTo(tab);
+  };
+  // A notification about one item: the approver's Home opens it, a bill in Vendor bills is shown and highlighted
+  const approverHome = Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && workPick === 'work');
+  const [pendingOpen, setPendingOpen] = useState<{ link: string; refId: string } | null>(null);
+  const [focusBill, setFocusBill] = useState<string | null>(null);
+  const openFromNotification = (link: string, refId?: string | null) => {
+    const target = targetFor(link, refId, approverHome);
+    if (target.to === 'inbox') {
+      setSeeAll(false);
+      setActiveTab('home');
+      setShowMore(false);
+      setPendingOpen({ link, refId: target.refId });
+      return;
+    }
+    openTabFor(link);
+    if (target.focusId) setFocusBill(target.focusId);
+  };
+  useEffect(() => { if (activeTab !== 'expenses') setFocusBill(null); }, [activeTab]);
+  const itemOpened = (found: boolean) => {
+    const pending = pendingOpen;
+    setPendingOpen(null);
+    if (found || !pending) return;
+    toast.info('This is already done.');
+    openTabFor(pending.link);
   };
 
   // An old link to an accounting screen goes home for anyone who is not the Accountant
@@ -504,7 +530,8 @@ export const SocietyDashboardPage: React.FC = () => {
         {/* HOME */}
         {activeTab === 'home' && showCommitteeHome && activeSociety && (
           <CommitteeHome key={activeSociety.id} societyId={activeSociety.id} showSwitch={mode.showSwitch}
-            onSeeAll={() => setSeeAll(true)} onReview={goTo} onDecided={loadSocietyData} />
+            onSeeAll={() => setSeeAll(true)} onReview={goTo} onDecided={loadSocietyData}
+            openItemId={pendingOpen?.refId ?? null} onOpened={itemOpened} />
         )}
         {activeTab === 'home' && !showCommitteeHome && (
           <div className="space-y-6">
@@ -623,7 +650,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* TAB 4: EXPENSES */}
         {activeTab === 'expenses' && activeSociety && (
-          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} canGovern={canGovern} />
+          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} canGovern={canGovern} focusId={focusBill} />
         )}
 
         {activeTab === 'assets' && activeSociety && (
