@@ -33,7 +33,7 @@ import { canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, 
 import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
 import { toast } from '../../components/ui/feedback';
-import { targetFor } from '../../lib/notification-target';
+import { targetFor, societyRoute, missMeansDone } from '../../lib/notification-target';
 import { CommitteeHome } from '../../components/committee/CommitteeHome';
 import { PollsList } from '../../components/PollsList';
 import { StaffRegister } from '../../components/StaffRegister';
@@ -308,7 +308,24 @@ export const SocietyDashboardPage: React.FC = () => {
   const approverHome = Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && workPick === 'work');
   const [pendingOpen, setPendingOpen] = useState<{ link: string; refId: string } | null>(null);
   const [focusBill, setFocusBill] = useState<string | null>(null);
-  const openFromNotification = (link: string, refId?: string | null) => {
+  const [queued, setQueued] = useState<{ link: string; refId?: string | null } | null>(null);
+  const openFromNotification = (link: string, refId?: string | null, notificationSociety?: string | null) => {
+    const where = societyRoute(notificationSociety, societyId, societyMemberships.filter(m => m.is_active).map(m => m.society_id));
+    if (where === 'switch' && notificationSociety) {
+      // the other society loads first; the same routing then runs there
+      setQueued({ link, refId });
+      selectSociety(notificationSociety);
+      return;
+    }
+    routeNotification(link, refId);
+  };
+  useEffect(() => {
+    if (!queued || !role) return;
+    setQueued(null);
+    routeNotification(queued.link, queued.refId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queued, societyId, role]);
+  const routeNotification = (link: string, refId?: string | null) => {
     const target = targetFor(link, refId, approverHome);
     if (target.to === 'inbox') {
       setSeeAll(false);
@@ -325,7 +342,7 @@ export const SocietyDashboardPage: React.FC = () => {
     const pending = pendingOpen;
     setPendingOpen(null);
     if (found || !pending) return;
-    toast.info('This is already done.');
+    if (missMeansDone(pending.link)) toast.info('This is already done.');
     openTabFor(pending.link);
   };
 

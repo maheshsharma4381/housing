@@ -24,3 +24,18 @@ test('findInboxItem matches by id and misses a decided item', () => {
   assert.equal(findInboxItem(items, 'e1')?.kind, 'expense');
   assert.equal(findInboxItem(items, 'zz'), undefined);
 });
+
+test('a notification from another society switches to it only when the user belongs there', async () => {
+  const { societyRoute } = await import('../../src/lib/notification-target.ts');
+  assert.equal(societyRoute('s1', 's1', ['s1', 's2']), 'here');
+  assert.equal(societyRoute(null, 's1', ['s1']), 'here');
+  assert.equal(societyRoute('s2', 's1', ['s1', 's2']), 'switch');
+  assert.equal(societyRoute('s3', 's1', ['s1', 's2']), 'no-access');
+});
+
+test('only a bill miss means already done', async () => {
+  const { missMeansDone } = await import('../../src/lib/notification-target.ts');
+  assert.equal(missMeansDone('expenses'), true);
+  assert.equal(missMeansDone('approvals'), false);
+  assert.equal(missMeansDone('requests'), false);
+});

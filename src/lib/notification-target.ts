@@ -22,3 +22,12 @@ export function targetFor(link: string, refId: string | null | undefined, approv
 export function findInboxItem(items: InboxItem[], refId: string): InboxItem | undefined {
   return items.find(i => i.id === refId);
 }
+
+/** A notification can belong to another society than the one on screen: stay, switch to it, or (no access there) just open the tab. */
+export function societyRoute(notificationSociety: string | null | undefined, activeSociety: string | undefined, memberOf: string[]): 'here' | 'switch' | 'no-access' {
+  if (!notificationSociety || notificationSociety === activeSociety) return 'here';
+  return memberOf.includes(notificationSociety) ? 'switch' : 'no-access';
+}
+
+/** Only a bill (or a bank change) always has its id in the inbox while waiting, so only there a miss means "already done". */
+export const missMeansDone = (link: string) => link === 'expenses';
