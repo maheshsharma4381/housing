@@ -28900,6 +28900,13 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.trg_expense_status_rules() FROM PUBLIC, anon, authenticated;
 
+-- Today in India (the societies' calendar; the database runs in UTC), as 040-047 work it out inline
+CREATE OR REPLACE FUNCTION public.ist_today(p_at TIMESTAMPTZ DEFAULT now())
+RETURNS DATE AS $$
+    SELECT (coalesce(p_at, now()) AT TIME ZONE 'Asia/Kolkata')::date
+$$ LANGUAGE sql STABLE SET search_path = public;
+REVOKE ALL ON FUNCTION public.ist_today(TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+
 -- The committee's simple Home: this month's two numbers and one list of what waits on the signed-in committee member
 -- (what they can decide now: not what they made, not what they already decided this round), then the approved bills
 -- with money still owed (To pay, with the vendor's approved bank details). Oldest first within each kind.
@@ -28908,7 +28915,8 @@ RETURNS JSONB AS $$
 DECLARE
     v_me UUID := auth.uid();
     v_sole BOOLEAN;
-    v_month DATE := date_trunc('month', current_date)::date;
+    v_today DATE := ist_today();
+    v_month DATE := date_trunc('month', v_today)::date;
 BEGIN
     IF NOT is_society_approver(p_society_id) THEN
         RAISE EXCEPTION 'Only the society committee can see this';
@@ -28926,7 +28934,7 @@ BEGIN
                                AND b.bill_date >= v_month AND b.bill_date < (v_month + interval '1 month')::date),
             'bank_balance', (SELECT coalesce(sum(l.amount), 0) FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
                              WHERE a.society_id = p_society_id AND account_group_key(a.group_id) = 'bank_accounts'
-                               AND l.date <= current_date)),
+                               AND l.date <= v_today)),
         'items', coalesce((
             SELECT jsonb_agg(jsonb_build_object(
                        'kind', i.kind, 'id', i.id, 'title', i.title, 'subtitle', i.subtitle, 'amount', i.amount,
@@ -28943,7 +28951,7 @@ BEGIN
                         WHERE a.expense_id = e.id AND a.decision = 'approved' AND a.superseded_at IS NULL)::int AS approvals,
                        expense_approvals_required(e.society_id, e.created_by) AS required, NULL::jsonb AS pay
                 FROM expenses e
-                LEFT JOIN vendors v ON v.id = e.vendor_id
+                LEFT JOIN vendors v ON v.id = e.vendor_id AND v.society_id = e.society_id  -- only this society's vendor
                 LEFT JOIN profiles mk ON mk.id = e.created_by
                 WHERE e.society_id = p_society_id AND e.status = 'pending_approval'
                   AND (e.created_by IS DISTINCT FROM v_me OR v_sole)
@@ -29024,12 +29032,13 @@ BEGIN
                            'net', x.cash, 'vendor', coalesce(v.name, e.payee_name),
                            'bank_name', v.bank_name, 'account_number', v.account_number, 'ifsc', v.ifsc,
                            'bank_pending', v.id IS NOT NULL AND EXISTS (
-                               SELECT 1 FROM vendor_bank_changes c WHERE c.vendor_id = v.id AND c.status = 'pending'),
+                               SELECT 1 FROM vendor_bank_changes c
+                               WHERE c.vendor_id = v.id AND c.society_id = e.society_id AND c.status = 'pending'),
                            'bank_changed_at', v.bank_changed_at, 'bank_changed_by', cb.full_name)
                 FROM expenses e
                 CROSS JOIN LATERAL (SELECT e.subtotal + e.gst_amount - e.amount_settled
                                            - greatest(e.tds_amount - e.tds_deducted, 0) AS cash) x
-                LEFT JOIN vendors v ON v.id = e.vendor_id
+                LEFT JOIN vendors v ON v.id = e.vendor_id AND v.society_id = e.society_id  -- only this society's vendor
                 LEFT JOIN profiles mk ON mk.id = e.created_by
                 LEFT JOIN profiles cb ON cb.id = v.bank_changed_by
                 WHERE e.society_id = p_society_id AND e.status = 'approved' AND x.cash > 0.005

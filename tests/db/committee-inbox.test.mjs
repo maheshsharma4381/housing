@@ -226,18 +226,20 @@ test('adjustments, the opening balance and a books import wait on everyone but w
   await db.query('DELETE FROM book_imports WHERE id=$1', [imp]);
 });
 
-test('the summary: collected and billed this month, and what the bank ledgers hold', async () => {
+test('the summary: collected and billed this month (India dates), and what the bank ledgers hold', async () => {
   const s = ids.societyId;
   const start = (await inbox(ids.secretary)).summary;
   await q(ids.secretary, `SELECT public.generate_bills($1, date_trunc('month', current_date)::date,
     (date_trunc('month', current_date) + interval '1 month - 1 day')::date, current_date + 10)`, [s]);
-  const billed = Number((await db.query(`SELECT sum(total_amount) AS n FROM bills WHERE society_id=$1
-    AND bill_date >= date_trunc('month', current_date)`, [s])).rows[0].n);
+  // the bills are dated today in India (generate_bills stamps the server's UTC date; they differ from 00:00 to 05:30 IST)
+  await db.query('UPDATE bills SET bill_date = public.ist_today() WHERE society_id=$1', [s]);
+  const billed = Number((await db.query('SELECT sum(total_amount) AS n FROM bills WHERE society_id=$1', [s])).rows[0].n);
   assert.ok(billed > 0);
 
   const pay = await submitPayment(db, ids.resident, { unitId: ids.u101, amount: 1000 });
   assert.equal(Number((await inbox(ids.secretary)).summary.collected_month), Number(start.collected_month), 'not verified yet');
   await q(ids.treasurer, 'SELECT public.verify_payment($1,true)', [pay]);
+  await db.query('UPDATE payments SET payment_date = public.ist_today() WHERE id=$1', [pay]);
 
   const end = (await inbox(ids.secretary)).summary;
   assert.equal(Number(end.billed_month), billed);
@@ -245,4 +247,40 @@ test('the summary: collected and billed this month, and what the bank ledgers ho
   assert.equal(Number(end.bank_balance), Number(start.bank_balance) + 1000);
   // the vendor payments above went out of the bank
   assert.equal(Number(start.bank_balance), -10000);
+});
+
+test('"today" is the date in India: just after midnight IST on the 1st is already the new month', async () => {
+  const day = async (at) => (await db.query(`SELECT to_char(public.ist_today($1::timestamptz), 'YYYY-MM-DD') AS d`, [at])).rows[0].d;
+  assert.equal(await day('2026-11-30T19:00:00Z'), '2026-12-01'); // 00:30 IST on 1 Dec, still 30 Nov in UTC
+  assert.equal(await day('2026-11-30T18:29:00Z'), '2026-11-30'); // 23:59 IST
+  assert.equal(await day('2026-12-01T10:00:00Z'), '2026-12-01');
+  assert.equal(Number((await db.query(`SELECT public.ist_today() - (now() AT TIME ZONE 'Asia/Kolkata')::date AS n`)).rows[0].n), 0);
+});
+
+test("a bill pointing at another society's vendor shows none of that vendor's details", async () => {
+  // another society's vendor, with approved bank details
+  const sec2 = await createUser(db, 'sec@other.test');
+  const other = await asUser(db, sec2, async (tx) => (await tx.query(
+    `SELECT public.create_society('Other Heights','Road','Pune','Maharashtra','411001','sec@other.test','9876543210') AS id`)).rows[0].id);
+  await db.query(`SELECT set_config('sahvaas.vendor_bank_apply','on',false)`);
+  const foreign = (await db.query(`INSERT INTO vendors (society_id, name, phone, bank_name, account_number, ifsc, bank_changed_at, bank_changed_by)
+    VALUES ($1,'Far Away Traders','9811111111','SBI','99887766','SBIN0000001',now(),$2) RETURNING id`, [other, sec2])).rows[0].id;
+  await db.query(`SELECT set_config('sahvaas.vendor_bank_apply','off',false)`);
+  await db.query(`INSERT INTO vendor_bank_changes (society_id, vendor_id, account_number, requested_by) VALUES ($1,$2,'11112222',$3)`,
+    [other, foreign, sec2]);
+
+  // a Manager's bill in this society that names it (the vendor_id foreign key does not check the society)
+  const bill = await newBill(ids.manager, 'Odd bill', { subtotal: 1200, vendor: foreign });
+  const number = (await db.query('SELECT expense_number FROM expenses WHERE id=$1', [bill])).rows[0].expense_number;
+  const pending = (await itemsOf(ids.secretary, 'expense')).find((i) => i.id === bill);
+  assert.equal(pending.subtitle, number);
+  await decide(ids.secretary, bill, true);
+  await decide(ids.treasurer, bill, true);
+
+  const pay = (await itemsOf(ids.secretary, 'to_pay')).find((i) => i.id === bill);
+  assert.equal(pay.subtitle, number);
+  assert.deepEqual(pay.pay, {
+    net: 1200, vendor: null, bank_name: null, account_number: null, ifsc: null,
+    bank_pending: false, bank_changed_at: null, bank_changed_by: null,
+  });
 });
