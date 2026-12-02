@@ -171,12 +171,12 @@ test('A5: GST set off or paid to the government does not lower output GST or inp
   assert.deepEqual([Number(g.output_gst), Number(g.input_claimed), Number(g.net_payable)], [180, 1800, -1620]);
 });
 
-test('A6: the TDS register splits the taxable amount over part-payments and counts challans by their month', async () => {
+test('A6: the TDS register shows a part-paid bill once (051: TDS on credit) and counts challans by their month', async () => {
   const bill = await vendorBill({ subtotal: 40000, tds_amount: 800, tds_section: '194C', tds_rate: 2, invoice_date: '2026-10-01' });
   await q(ids.secretary, `SELECT public.record_vendor_payment($1,19600,400,'neft','UTR1','2026-10-15')`, [bill]);
   await q(ids.secretary, `SELECT public.record_vendor_payment($1,19600,400,'neft','UTR2','2026-10-20')`, [bill]);
   const rows = await q(ids.secretary, `SELECT taxable, tds FROM public.tds_register($1,'2026-10-01','2026-10-31')`, [ids.societyId]);
-  assert.deepEqual(rows.map((r) => [Number(r.taxable), Number(r.tds)]), [[20000, 400], [20000, 400]]);
+  assert.deepEqual(rows.map((r) => [Number(r.taxable), Number(r.tds)]), [[40000, 800]]);
 
   await db.query(`INSERT INTO tds_challans (society_id, challan_number, paid_on, period_month, amount) VALUES ($1,'CH-1','2026-11-07','2026-10-01',800)`,
     [ids.societyId]);
@@ -210,12 +210,12 @@ test('E2: editing a pending expense clears the approvals given for the old figur
 });
 
 test('S1: Payables are as at the chosen date: later bills left out, later payments added back', async () => {
-  // A6's bill: 40,000 dated 1 Oct, settled 20,000 on 15 Oct and 20,000 on 20 Oct
+  // A6's bill: 40,000 (TDS 800) dated 1 Oct, 19,600 paid on 15 Oct and 19,600 on 20 Oct; 051: the vendor is owed the net
   const row = async (asOf) => (await q(ids.secretary, `SELECT outstanding FROM public.payables_ageing($1,$2) WHERE title='Lift work' AND bill_date='2026-10-01'`,
     [ids.societyId, asOf]))[0];
   assert.equal(await row('2026-09-30'), undefined, 'not billed yet');
-  assert.equal(Number((await row('2026-10-10')).outstanding), 40000);
-  assert.equal(Number((await row('2026-10-17')).outstanding), 20000);
+  assert.equal(Number((await row('2026-10-10')).outstanding), 39200);
+  assert.equal(Number((await row('2026-10-17')).outstanding), 19600);
   assert.equal(await row('2026-10-25'), undefined, 'settled');
 });
 

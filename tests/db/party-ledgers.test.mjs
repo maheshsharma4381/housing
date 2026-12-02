@@ -130,8 +130,8 @@ test('a party statement runs from its opening balance to its closing balance', a
   const shiv = await val(ids.ca, `SELECT public.party_statement($1,'vendor',$2,'2026-04-01',current_date)`, [ids.societyId, ids.shiv]);
   assert.equal(shiv.name, 'Shiv Lifts');
   assert.equal(Number(shiv.opening), 0);
-  assert.deepEqual(shiv.lines.map((l) => Number(l.credit ?? 0)).filter(Boolean).sort((a, b) => a - b), [3000, 5000]);
-  assert.deepEqual(shiv.lines.map((l) => Number(l.debit ?? 0)).filter(Boolean).sort((a, b) => a - b), [2000, 3000]);
+  assert.deepEqual(shiv.lines.map((l) => Number(l.credit ?? 0)).filter(Boolean).sort((a, b) => a - b), [3000, 4900], '051: bill A is credited net of its TDS');
+  assert.deepEqual(shiv.lines.map((l) => Number(l.debit ?? 0)).filter(Boolean).sort((a, b) => a - b), [1900, 3000]);
   assert.equal(Number(shiv.closing), 3000);
 });
 

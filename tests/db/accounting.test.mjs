@@ -136,7 +136,7 @@ test('a capital purchase posts to the asset account and creates the fixed asset 
   const lines = (await db.query(
     `SELECT a.code, l.amount FROM ledger_entries l JOIN accounts a ON a.id=l.account_id JOIN journal_entries j ON j.id=l.journal_entry_id
      WHERE j.reference_event_type='expense.approved' AND j.reference_event_id=$1 ORDER BY a.code`, [e.id])).rows.map((r) => [r.code, Number(r.amount)]);
-  assert.deepEqual(lines, [['1540', 118000], ['2000', -118000]]);
+  assert.deepEqual(lines, [['1540', 118000], ['2000', -116000], ['2200', -2000]], '051: the TDS is credited on approval');
 
   const fa = (await db.query('SELECT asset_number, cost, dep_rate, put_to_use_date::text d, location FROM fixed_assets WHERE expense_id=$1', [e.id])).rows[0];
   assert.deepEqual([fa.asset_number, Number(fa.cost), Number(fa.dep_rate), fa.d, fa.location], ['FA-0001', 118000, 15, '2026-10-14', 'Gate + lobbies']);
@@ -157,7 +157,7 @@ test('claimable GST goes to GST input instead of the asset cost', async () => {
   const lines = (await db.query(
     `SELECT a.code, l.amount FROM ledger_entries l JOIN accounts a ON a.id=l.account_id JOIN journal_entries j ON j.id=l.journal_entry_id
      WHERE j.reference_event_id=$1 ORDER BY a.code`, [e.id])).rows.map((r) => [r.code, Number(r.amount)]);
-  assert.deepEqual(lines, [['1300', 9000], ['1500', 50000], ['2000', -59000]]);
+  assert.deepEqual(lines, [['1300', 9000], ['1500', 50000], ['2000', -58000], ['2200', -1000]]);
   assert.equal(Number((await db.query('SELECT cost FROM fixed_assets WHERE expense_id=$1', [e.id])).rows[0].cost), 50000);
 });
 
@@ -180,7 +180,7 @@ test('partial payments: TDS once, no overpaying, final payment clears the credit
   assert.deepEqual([final.status, Number(final.outstanding)], ['paid', 0]);
   const b = await tb(ids.societyId);
   assert.equal(b['1540'], 118000);
-  assert.equal(b['2200'], -2000);
+  assert.equal(b['2200'], -3000, '051: with the 1,000 TDS of the GST bill, credited on its approval');
   assert.equal(b['1000'], -116000);
 });
 

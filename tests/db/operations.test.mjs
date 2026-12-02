@@ -208,10 +208,10 @@ test('expenses: paying an approved expense posts to the ledger and locks it', as
      JOIN journal_entries j ON j.id = l.journal_entry_id WHERE ${where} ORDER BY a.code`,
     [id]
   )).rows.map((x) => [x.code, Number(x.amount)]);
-  assert.deepEqual(await lines('j.reference_event_id = $1', e.id), [['2000', -11800], ['5100', 11800]]);
+  assert.deepEqual(await lines('j.reference_event_id = $1', e.id), [['2000', -11600], ['2200', -200], ['5100', 11800]]);
   assert.deepEqual(
     await lines(`j.reference_event_id IN (SELECT id FROM vendor_payments WHERE expense_id = $1)`, e.id),
-    [['1000', -11600], ['2000', 11800], ['2200', -200]]
+    [['1000', -11600], ['2000', 11600]]
   );
 
   await assert.rejects(

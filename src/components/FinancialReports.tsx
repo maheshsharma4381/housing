@@ -238,9 +238,9 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
       ]));
     } else if (report === 'tds') {
       downloadCsv(file(`tds-register-${from}-to-${to}`), toCsv(tds, [
-        { header: 'Paid on', value: r => r.paid_on }, { header: 'Payment', value: r => r.reference }, { header: 'Bill', value: r => r.expense_number },
+        { header: 'Deducted on', value: r => r.paid_on }, { header: 'Reference', value: r => r.reference }, { header: 'Bill', value: r => r.expense_number },
         { header: 'Vendor', value: r => r.vendor }, { header: 'PAN', value: r => r.pan }, { header: 'Section', value: r => r.section }, { header: 'Rate %', value: r => r.rate },
-        { header: 'Taxable', value: r => n(r.taxable) }, { header: 'Paid', value: r => n(r.amount_paid) }, { header: 'TDS', value: r => n(r.tds) },
+        { header: 'Taxable', value: r => n(r.taxable) }, { header: 'Paid / credited', value: r => n(r.amount_paid) }, { header: 'TDS', value: r => n(r.tds) },
       ]));
     } else if (report === 'gst' && gst) {
       downloadCsv(file(`gst-summary-${from}-to-${to}`), toCsv(Object.entries(gst), [{ header: 'Item', value: r => r[0] }, { header: 'Amount', value: r => n(r[1]) }]));
@@ -483,7 +483,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
           </div>
           <div className="rounded-xl bg-surface border border-border overflow-x-auto">
             <table className="w-full text-left min-w-[720px]">
-              <thead className="bg-canvas text-fg-muted"><tr><th className="p-2.5">Paid on</th><th className="p-2.5">Vendor / PAN</th><th className="p-2.5">Section</th><th className="p-2.5">Bill</th><th className="p-2.5 text-right">Taxable</th><th className="p-2.5 text-right">Paid</th><th className="p-2.5 text-right">TDS</th></tr></thead>
+              <thead className="bg-canvas text-fg-muted"><tr><th className="p-2.5">Deducted on</th><th className="p-2.5">Vendor / PAN</th><th className="p-2.5">Section</th><th className="p-2.5">Bill</th><th className="p-2.5 text-right">Taxable</th><th className="p-2.5 text-right">Paid / credited</th><th className="p-2.5 text-right">TDS</th></tr></thead>
               <tbody className="divide-y divide-border text-fg">
                 {tds.length === 0 && <tr><td colSpan={7} className="p-4 text-fg-subtle">No TDS deducted in this period.</td></tr>}
                 {tds.map((r, i) => (
