@@ -352,3 +352,35 @@ test('the Manager hears the committee\'s decision on an adjustment and on the op
     { society_id: s, title: `Approved: ${no(p2.id)} · Adjustment`, body: 'Reclass AMC', link: 'audit' },
   ]);
 });
+
+// ---------------------------------------------------------------------------- re-review: never a bill nobody can approve
+const noApproverLeft = /Only the person who made this bill can change it — no other committee member would be left to approve it\./;
+
+test('two committee members: the one who did not make a bill cannot change it or send it again', async () => {
+  const sec = await createUser(db, 'sec@pair.test');
+  const s = await newSociety(sec, 'sec@pair.test', 'Pair Heights');
+  const tre = await join(sec, s, 'tre@pair.test', 'treasurer');
+  const bill = await newBill(tre, s, 'Garden');
+
+  await assert.rejects(q(sec, 'UPDATE expenses SET subtotal = 90000 WHERE id=$1', [bill]), noApproverLeft);
+  assert.deepEqual(await billRow(bill), { status: 'pending_approval', subtotal: 10000, last_edited_by: null });
+  // a change that does not touch what the bill pays is still the Secretary's to make
+  await q(sec, `UPDATE expenses SET title = 'Garden (Nov)' WHERE id=$1`, [bill]);
+
+  // rejected: only its maker sends it again
+  await decide(sec, bill, false, 'Too high');
+  await assert.rejects(q(sec, 'SELECT public.resubmit_expense($1)', [bill]), noApproverLeft);
+  assert.equal((await billRow(bill)).status, 'rejected');
+  await q(tre, 'UPDATE expenses SET subtotal = 9000 WHERE id=$1', [bill]);
+  await q(tre, 'SELECT public.resubmit_expense($1)', [bill]);
+  assert.deepEqual(await decide(sec, bill, true), { status: 'approved', approvals: 1, required: 1 });
+});
+
+test('Secretary + Treasurer + Manager: the Secretary may change the Manager\'s bill, and the Treasurer approves it', async () => {
+  const { s, sec, tre, mgr } = await editorSociety('Trio', { twoStep: false });
+  const bill = await newBill(mgr, s, 'Water tanker');
+  await q(sec, 'UPDATE expenses SET subtotal = 11000 WHERE id=$1', [bill]);
+  assert.equal((await billRow(bill)).last_edited_by, sec);
+  await assert.rejects(decide(sec, bill, true), /You changed this bill/);
+  assert.deepEqual(await decide(tre, bill, true), { status: 'approved', approvals: 1, required: 1 });
+});

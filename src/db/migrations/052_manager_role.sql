@@ -3014,6 +3014,28 @@ CREATE TRIGGER trg_expenses_vendor_same_society
 --    the committee's notification and the inbox treat them like the maker.
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS last_edited_by UUID REFERENCES profiles(id) ON DELETE SET NULL;
 
+-- A committee member other than the bill's maker who changes it (or sends it again) becomes a maker too. With two
+-- committee members that would leave nobody to approve it (the count floors at 1, but both are refused), so the change
+-- is refused up front. A Manager or a ticked plain member is not an approver, so they never use up the committee.
+CREATE OR REPLACE FUNCTION public.expense_editor_check(p_society_id UUID, p_created_by UUID)
+RETURNS VOID AS $$
+BEGIN
+    IF auth.uid() IS NULL OR auth.uid() IS NOT DISTINCT FROM p_created_by OR sole_committee_admin(p_society_id) THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM society_memberships m
+        WHERE m.society_id = p_society_id AND m.is_active
+          AND m.role IN ('society_admin', 'secretary', 'chairman', 'treasurer')
+          AND m.user_id IS DISTINCT FROM p_created_by
+          AND m.user_id IS DISTINCT FROM auth.uid()
+    ) THEN
+        RAISE EXCEPTION 'Only the person who made this bill can change it — no other committee member would be left to approve it.';
+    END IF;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.expense_editor_check(UUID, UUID) FROM PUBLIC, anon, authenticated;
+
 -- Set by the database only: an app user cannot write it, and a change to what the bill pays records who made it.
 -- The maker editing their own bill leaves it as it is (they are a maker already, and must not free an earlier editor).
 CREATE OR REPLACE FUNCTION public.expenses_track_editor()
@@ -3032,6 +3054,7 @@ BEGIN
            IS DISTINCT FROM
            (OLD.subtotal, OLD.gst_amount, OLD.tds_amount, OLD.vendor_id, OLD.payee_name, OLD.invoice_number, OLD.invoice_date)
        AND auth.uid() IS DISTINCT FROM OLD.created_by THEN
+        PERFORM expense_editor_check(OLD.society_id, OLD.created_by);
         NEW.last_edited_by := auth.uid();
     END IF;
     RETURN NEW;
@@ -3169,6 +3192,9 @@ BEGIN
             RAISE EXCEPTION 'Invoice % from this vendor is already recorded as %', trim(v_exp.invoice_number), v_dup;
         END IF;
     END IF;
+
+    -- sending it again makes the sender a maker: never when that leaves nobody to approve it
+    PERFORM expense_editor_check(v_exp.society_id, v_exp.created_by);
 
     UPDATE expense_approvals SET superseded_at = timezone('utc'::text, now())
     WHERE expense_id = p_expense_id AND superseded_at IS NULL;
