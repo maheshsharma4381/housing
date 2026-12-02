@@ -396,7 +396,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
             const earlier = all.filter(a => a.superseded_at);
             const approvedCount = list.filter(a => a.decision === 'approved').length;
             const iDecided = list.some(a => a.approver_id === currentUserId);
-            const iCreated = exp.created_by === currentUserId;
+            // the maker, or whoever changed the bill since (052), waits for another committee member
+            const iCreated = exp.created_by === currentUserId || exp.last_edited_by === currentUserId;
             const canDecide = exp.status === 'pending_approval' && (!iCreated || soleAdmin) && !iDecided && canGovern;
             const due = outstanding(exp);
             const vps = paymentsFor(exp.id);
@@ -474,10 +475,10 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                   )}
                   {exp.status === 'rejected' && canManage && (
                     <>
-                      <button onClick={() => startFix(exp)} disabled={busy !== null} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-muted text-fg font-semibold cursor-pointer disabled:opacity-50">
+                      <button onClick={() => startFix(exp)} disabled={busy !== null} className="min-h-11 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-muted text-fg font-semibold cursor-pointer disabled:opacity-50">
                         <Pencil className="w-3.5 h-3.5" /> Edit
                       </button>
-                      <button onClick={() => sendAgain(exp)} disabled={busy !== null} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                      <button onClick={() => sendAgain(exp)} disabled={busy !== null} className="min-h-11 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                         {busy === exp.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Send again
                       </button>
                     </>

@@ -118,7 +118,7 @@ export const PaySheet: React.FC<Props> = ({ societyId, item, onClose, onPaid }) 
         </div>
 
         {warn.text && (
-          <div role="alert" className={`rounded-lg border px-3 py-2 font-semibold ${warn.pending ? 'bg-danger-soft border-danger/20 text-danger' : 'bg-warning-soft border-warning text-fg'}`}>
+          <div role="alert" className="rounded-lg border px-3 py-2 font-semibold bg-danger-soft border-danger/20 text-danger">
             {warn.text}
           </div>
         )}

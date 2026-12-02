@@ -12,7 +12,7 @@ import { promptDialog, toast } from './ui/feedback';
 
 interface Row {
   id: string; expense_number: string; title: string; payee_name: string | null; subtotal: number; gst_amount: number;
-  tds_amount: number; net_payable: number; created_by: string | null; invoice_date: string | null; document_url: string | null;
+  tds_amount: number; net_payable: number; created_by: string | null; last_edited_by: string | null; invoice_date: string | null; document_url: string | null;
   vendors: { name: string } | { name: string }[] | null;
 }
 interface Approval { expense_id: string; approver_id: string; decision: string; superseded_at: string | null; profiles: { full_name: string } | { full_name: string }[] | null }
@@ -36,7 +36,7 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
     if (!supabase) return;
     const [r, a, s, st] = await Promise.all([
       supabase.from('expenses')
-        .select('id, expense_number, title, payee_name, subtotal, gst_amount, tds_amount, net_payable, created_by, invoice_date, document_url, vendors:vendor_id (name)')
+        .select('id, expense_number, title, payee_name, subtotal, gst_amount, tds_amount, net_payable, created_by, last_edited_by, invoice_date, document_url, vendors:vendor_id (name)')
         .eq('society_id', societyId).eq('status', 'pending_approval').order('created_at'),
       supabase.from('expense_approvals').select('expense_id, approver_id, decision, superseded_at, profiles:approver_id (full_name)').eq('society_id', societyId),
       supabase.rpc('sole_committee_admin', { p_society_id: societyId }),
@@ -89,7 +89,8 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
       {error && <div className="px-4 sm:px-5 pt-4"><Banner tone="error">{error}</Banner></div>}
       <ul className="divide-y divide-border">
         {rows.map(r => {
-          const mine = r.created_by === currentUserId;
+          // the maker, or whoever changed the bill since (052)
+          const mine = r.created_by === currentUserId || r.last_edited_by === currentUserId;
           // only the current round counts; earlier rounds (before a re-send) are history
           const current = approvals.filter(a => a.expense_id === r.id && !a.superseded_at);
           const earlier = approvals.filter(a => a.expense_id === r.id && a.superseded_at);
@@ -136,7 +137,7 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
               ) : (
                 <p className="text-[13px] text-fg-subtle">
                   {iDecided ? 'You have recorded your decision. Waiting for another committee member.'
-                    : mine ? 'You recorded this bill. Another committee member approves it.'
+                    : mine ? `You ${r.created_by === currentUserId ? 'recorded' : 'changed'} this bill. Another committee member approves it.`
                     : 'Waiting for a committee member to approve.'}
                 </p>
               )}

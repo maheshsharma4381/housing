@@ -4,6 +4,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
+import { submitPayment } from './payment-helpers.mjs';
 
 let db;
 let ids;
@@ -224,4 +225,130 @@ test('a Manager can fill a missing UTR but not change one', async () => {
   // once filled, nobody changes it here (the committee included)
   await assert.rejects(q(ids.manager, 'SELECT public.set_vendor_payment_reference($1,$2)', [pay, 'OTHER']), /already has a reference/);
   await assert.rejects(q(ids.secretary, 'SELECT public.set_vendor_payment_reference($1,$2)', [pay, 'OTHER']), /already has a reference/);
+});
+
+// ---------------------------------------------------------------------------- final review: whoever changes a bill is a maker
+const editorSociety = async (tag, { twoStep }) => {
+  const sec = await createUser(db, `sec@${tag}.test`);
+  const s = await newSociety(sec, `sec@${tag}.test`, `${tag} Heights`);
+  await setPlan(s, 'basic');
+  const tre = await join(sec, s, `tre@${tag}.test`, 'treasurer');
+  const mgr = await join(sec, s, `mgr@${tag}.test`, 'manager');
+  await q(sec, 'UPDATE society_settings SET require_two_step_expense_approval = $2 WHERE society_id=$1', [s, twoStep]);
+  return { s, sec, tre, mgr };
+};
+const billRow = async (id) => (await db.query('SELECT status, subtotal::float AS subtotal, last_edited_by FROM expenses WHERE id=$1', [id])).rows[0];
+const inboxBill = async (user, s, id) => (await val(user, 'SELECT public.committee_inbox($1)', [s])).items.find((i) => i.id === id);
+
+test('whoever changes a rejected bill and sends it again cannot approve it', async () => {
+  const { s, sec, tre, mgr } = await editorSociety('Edited', { twoStep: false });
+  const bill = await newBill(mgr, s, 'Guards');
+  await decide(sec, bill, false, 'Too high');
+
+  // the Treasurer changes the amount and sends it again: they are its last editor
+  await q(tre, 'UPDATE expenses SET subtotal = 90000 WHERE id=$1', [bill]);
+  assert.equal((await billRow(bill)).last_edited_by, tre);
+  await q(tre, 'SELECT public.resubmit_expense($1)', [bill]);
+  // nobody writes the editor by hand
+  await q(tre, 'UPDATE expenses SET last_edited_by = NULL WHERE id=$1', [bill]);
+  await q(tre, 'UPDATE expenses SET last_edited_by = $2 WHERE id=$1', [bill, sec]);
+  assert.equal((await billRow(bill)).last_edited_by, tre);
+
+  await assert.rejects(decide(tre, bill, true), /You changed this bill; another committee member must approve it/);
+  await assert.rejects(decide(tre, bill, false, 'No'), /You changed this bill/);
+  assert.equal(await inboxBill(tre, s, bill), undefined);
+  // not asked to approve what they sent again
+  const asked = async (user) => (await db.query(`SELECT count(*)::int n FROM notifications WHERE user_id=$1 AND ref_id=$2 AND kind='bill_to_approve'`,
+    [user, bill])).rows[0].n;
+  assert.equal(await asked(tre), 1); // only the first round
+  assert.equal(await asked(sec), 2);
+
+  // the Secretary sees who made it and who changed it, and approves it alone
+  const item = await inboxBill(sec, s, bill);
+  assert.deepEqual([item.amount, item.made_by, item.required], [90000, 'mgr', 1]);
+  assert.match(item.subtitle, /edited by tre$/);
+  assert.deepEqual(await decide(sec, bill, true), { status: 'approved', approvals: 1, required: 1 });
+  // the maker and the editor both hear it
+  for (const user of [mgr, tre]) {
+    const n = (await db.query(`SELECT title FROM notifications WHERE user_id=$1 AND ref_id=$2 AND kind='bill_result' ORDER BY created_at DESC`,
+      [user, bill])).rows[0];
+    assert.equal(n.title, 'Approved: Guards');
+  }
+});
+
+test('whoever changes a pending bill cannot approve it, and the approvals needed leave them out', async () => {
+  const { s, sec, tre, mgr } = await editorSociety('Pending', { twoStep: true });
+  const bill = await newBill(mgr, s, 'Lift AMC');
+  // two-step on, two approvers: the Manager's bill needs both
+  assert.equal((await inboxBill(sec, s, bill)).required, 2);
+
+  await q(tre, 'UPDATE expenses SET subtotal = 12000 WHERE id=$1', [bill]);
+  // a later edit by the maker does not free the Treasurer
+  await q(mgr, `UPDATE expenses SET invoice_number = 'INV-9' WHERE id=$1`, [bill]);
+  assert.equal((await billRow(bill)).last_edited_by, tre);
+  // a change that does not touch what the bill pays leaves the editor as it is
+  await q(sec, `UPDATE expenses SET title = 'Lift AMC (Nov)' WHERE id=$1`, [bill]);
+  assert.equal((await billRow(bill)).last_edited_by, tre);
+
+  await assert.rejects(decide(tre, bill, true), /You changed this bill/);
+  assert.equal(await inboxBill(tre, s, bill), undefined);
+  // only the Secretary is left to approve: one approval is enough, so it cannot get stuck
+  assert.equal((await inboxBill(sec, s, bill)).required, 1);
+  assert.deepEqual(await decide(sec, bill, true), { status: 'approved', approvals: 1, required: 1 });
+  const log = (await db.query(`SELECT action, new_value ->> 'edited_by' AS edited_by FROM audit_logs
+    WHERE entity_id=$1 AND action LIKE 'expense.%approved'`, [bill])).rows;
+  assert.deepEqual(log, [{ action: 'expense.approved', edited_by: tre }]);
+});
+
+// ---------------------------------------------------------------------------- final review: the Manager hears about their work
+test('a payment to verify reaches the Manager (and still the committee)', async () => {
+  const s = ids.societyId;
+  const pay = await submitPayment(db, ids.resident, { unitId: ids.u101, amount: 1500 });
+  const told = (await db.query(`SELECT user_id FROM notifications WHERE ref_id=$1 AND kind='payment_to_verify'`, [pay])).rows
+    .map((r) => r.user_id);
+  for (const user of [ids.manager, ids.secretary, ids.treasurer]) assert.ok(told.includes(user), user);
+  assert.ok(!told.includes(ids.resident));
+
+  // a Manager whose access has ended is not told
+  await db.query(`UPDATE society_memberships SET access_until = current_date - 1 WHERE society_id=$1 AND user_id=$2`, [s, ids.manager]);
+  const pay2 = await submitPayment(db, ids.resident, { unitId: ids.u101, amount: 1600 });
+  const told2 = (await db.query(`SELECT user_id FROM notifications WHERE ref_id=$1 AND kind='payment_to_verify'`, [pay2])).rows
+    .map((r) => r.user_id);
+  assert.ok(!told2.includes(ids.manager));
+  await db.query(`UPDATE society_memberships SET access_until = NULL WHERE society_id=$1 AND user_id=$2`, [s, ids.manager]);
+});
+
+test('the Manager hears the committee\'s decision on an adjustment and on the opening balance', async () => {
+  const { s, sec, tre, mgr } = await editorSociety('Books', { twoStep: false });
+  const toldMgr = async (kind) => (await db.query(`SELECT society_id, title, body, link FROM notifications
+    WHERE user_id=$1 AND kind=$2 ORDER BY created_at`, [mgr, kind])).rows;
+
+  // the opening balance, sent back with a reason, then approved
+  await q(mgr, 'SELECT public.save_opening_balance($1,$2,$3,$4,$5,$6,$7)', [s, '2026-03-31', '2026-03-31',
+    JSON.stringify([{ code: '1000', amount: 1000, side: 'assets' }, { code: '3000', amount: -1000, side: 'liabilities' }]), '[]', '[]', '[]']);
+  await q(mgr, 'SELECT public.submit_opening_balance($1)', [s]);
+  await q(sec, 'SELECT public.decide_opening_balance($1,false,$2)', [s, 'Check the bank balance']);
+  await q(mgr, 'SELECT public.submit_opening_balance($1)', [s]);
+  await q(mgr, 'SELECT public.reopen_opening_balance($1)', [s]); // withdrawn by the Manager: nobody is told
+  await q(mgr, 'SELECT public.submit_opening_balance($1)', [s]);
+  await q(tre, 'SELECT public.decide_opening_balance($1,true)', [s]);
+  assert.deepEqual(await toldMgr('opening_result'), [
+    { society_id: s, title: 'Opening balance sent back', body: 'Check the bank balance', link: 'opening' },
+    { society_id: s, title: 'Opening balance approved', body: 'As on 31 Mar 2026', link: 'opening' },
+  ]);
+
+  // an adjustment rejected (with the reason), another approved; a withdrawn one tells nobody
+  const lines = JSON.stringify([{ code: '5900', amount: 50 }, { code: '5000', amount: -50 }]);
+  const p1 = await val(mgr, `SELECT public.propose_adjustment($1,current_date,'Reclass garden',$2)`, [s, lines]);
+  await q(sec, 'SELECT public.decide_adjustment($1,false,$2)', [p1.id, 'Wrong ledger']);
+  const p2 = await val(mgr, `SELECT public.propose_adjustment($1,current_date,'Reclass AMC',$2)`, [s, lines]);
+  await q(tre, 'SELECT public.decide_adjustment($1,true)', [p2.id]);
+  const p3 = await val(mgr, `SELECT public.propose_adjustment($1,current_date,'Reclass pump',$2)`, [s, lines]);
+  await q(mgr, 'SELECT public.withdraw_adjustment($1)', [p3.id]);
+  const numbers = (await db.query('SELECT id, proposal_number FROM adjustment_proposals WHERE society_id=$1', [s])).rows;
+  const no = (id) => numbers.find((r) => r.id === id).proposal_number;
+  assert.deepEqual(await toldMgr('adjustment_result'), [
+    { society_id: s, title: `Rejected: ${no(p1.id)} · Adjustment`, body: 'Wrong ledger', link: 'audit' },
+    { society_id: s, title: `Approved: ${no(p2.id)} · Adjustment`, body: 'Reclass AMC', link: 'audit' },
+  ]);
 });

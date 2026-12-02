@@ -28,3 +28,22 @@ export function toMembership(m: MembershipRow): SocietyMembership & { society: S
     society,
   };
 }
+
+const MEMBERSHIP_COLUMNS = 'id, society_id, user_id, role, unit_id, is_primary_contact, is_accountant, access_until, is_active, joined_date, created_at, updated_at';
+const SOCIETY_JOIN = 'societies:society_id (*)';
+/** The columns read for a membership; without access_until (added in 052) when the database does not have it yet. */
+export const membershipSelect = (withAccessUntil = true) =>
+  `${withAccessUntil ? MEMBERSHIP_COLUMNS : MEMBERSHIP_COLUMNS.replace(' access_until,', '')}, ${SOCIETY_JOIN}`;
+
+/**
+ * The signed-in user's membership rows. If the read fails (the app is live before migration 052, so access_until is not
+ * a column yet), read once more without it rather than come back empty and send every member to onboarding.
+ */
+export async function readMemberships<T>(
+  select: (columns: string) => PromiseLike<{ data: T[] | null; error: unknown }>,
+): Promise<T[]> {
+  const first = await select(membershipSelect(true));
+  if (!first.error) return first.data ?? [];
+  const retry = await select(membershipSelect(false));
+  return retry.data ?? [];
+}

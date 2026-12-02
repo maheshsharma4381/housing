@@ -11,7 +11,7 @@ import {
   SocietyRole, 
   ProfessionalRole 
 } from '../types/database';
-import { toMembership, type MembershipRow } from '../lib/memberships';
+import { readMemberships, toMembership, type MembershipRow } from '../lib/memberships';
 import { forgetPush } from '../lib/push-client';
 
 export interface SocietyMembershipWithDetails extends SocietyMembership {
@@ -212,16 +212,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsPlatformOwner(isOwner);
 
       // 3. Fetch Society Memberships (with joined societies table)
-      const { data: membershipsData } = await supabase
+      // (read again without access_until if the database is still before 052, so nobody is sent to onboarding)
+      const client = supabase;
+      const membershipsData = await readMemberships((columns) => client
         .from('society_memberships')
-        .select(`
-          id, society_id, user_id, role, unit_id, is_primary_contact, is_accountant, access_until, is_active, joined_date, created_at, updated_at,
-          societies:society_id (*)
-        `)
+        .select(columns)
         .eq('user_id', sbUser.id)
-        .eq('is_active', true);
+        .eq('is_active', true));
 
-      const typedMemberships: SocietyMembershipWithDetails[] = ((membershipsData || []) as unknown as MembershipRow[])
+      const typedMemberships: SocietyMembershipWithDetails[] = (membershipsData as unknown as MembershipRow[])
         .map(toMembership)
         .filter(m => m.society && m.society.is_active);
 

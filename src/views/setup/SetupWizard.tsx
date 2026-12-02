@@ -23,7 +23,7 @@ const STEPS: { id: SetupStep; label: string }[] = [
 const ADMIN_ROLES = ['secretary', 'chairman', 'treasurer', 'society_admin'];
 const ROLES = [
   { value: 'secretary', label: 'Secretary' }, { value: 'chairman', label: 'Chairman' },
-  { value: 'treasurer', label: 'Treasurer' }, { value: 'society_admin', label: 'Manager' },
+  { value: 'treasurer', label: 'Treasurer' }, { value: 'society_admin', label: 'Society admin' },
 ];
 
 const input = 'w-full bg-surface border border-border-strong rounded-lg px-3 py-2.5 text-fg outline-none focus:border-brand';

@@ -476,7 +476,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
               const name = person.name;
               const open = moreFor === person.user_id;
               const managerOnly = Boolean(person.manager) && !person.committee;
-              const residentRows = person.rows.filter(r => !COMMITTEE_ROLES.includes(r.role));
+              // flats only: a Manager row has its own Remove (the committee's), not "Remove from flat"
+              const residentRows = person.rows.filter(r => !COMMITTEE_ROLES.includes(r.role) && r.role !== 'manager');
               const hasMore = (person.committee && (canChooseAccountant || (canManage && units.length > 0)))
                 || (canManage && person.user_id !== currentUserId && residentRows.length > 0);
               return (

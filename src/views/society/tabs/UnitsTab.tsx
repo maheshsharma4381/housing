@@ -21,11 +21,13 @@ interface UnitsTabProps {
   units: Unit[];
   loading: boolean;
   onChanged: () => void;
-  /** secretary / chairman / treasurer / society admin may record an owner change */
+  /** may do the work: add, edit and delete flats, owner mobiles (the Manager, or the committee in Work mode) */
   canManage?: boolean;
+  /** secretary / chairman / treasurer / society admin record an owner change (052: a committee decision, also in view only) */
+  canGovern?: boolean;
 }
 
-export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, units, loading, onChanged, canManage = false }) => {
+export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, units, loading, onChanged, canManage = false, canGovern = false }) => {
   const [panel, setPanel] = useState<{ unitId: string; kind: PanelKind } | null>(null);
   const toggle = (unitId: string, kind: PanelKind) =>
     setPanel(p => (p && p.unitId === unitId && p.kind === kind ? null : { unitId, kind }));
@@ -220,7 +222,7 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
                 <div className="flex flex-wrap gap-3">
                   <button onClick={() => toggle(u.id, 'owners')} className="text-brand hover:underline cursor-pointer">Owners</button>
                   {canManage && <button onClick={() => toggle(u.id, 'contact')} className="text-brand hover:underline cursor-pointer">Owner mobile</button>}
-                  {canManage && <button onClick={() => toggle(u.id, 'change')} className="text-brand hover:underline cursor-pointer">Owner change</button>}
+                  {canGovern && <button onClick={() => toggle(u.id, 'change')} className="text-brand hover:underline cursor-pointer">Owner change</button>}
                   {canManage && <button onClick={() => toggle(u.id, 'edit')} className="text-brand hover:underline cursor-pointer">Edit</button>}
                   {canManage && <button onClick={() => toggle(u.id, 'delete')} className="text-danger hover:underline cursor-pointer">Delete</button>}
                 </div>
@@ -239,7 +241,7 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
                     onDone={() => { setPanel(null); onChanged(); }}
                   />
                 )}
-                {panel?.unitId === u.id && panel.kind === 'change' && (
+                {panel?.unitId === u.id && panel.kind === 'change' && canGovern && (
                   <OwnerChange societyId={societyId} unitId={u.id} unitLabel={`Flat ${u.unit_number}`} onDone={onChanged} />
                 )}
               </div>

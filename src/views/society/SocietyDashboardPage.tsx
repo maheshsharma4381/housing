@@ -647,6 +647,7 @@ export const SocietyDashboardPage: React.FC = () => {
                 loading={loading}
                 onChanged={loadSocietyData}
                 canManage={!viewOnly}
+                canGovern={canGovern}
               />
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}

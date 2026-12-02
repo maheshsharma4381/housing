@@ -641,6 +641,8 @@ export interface Expense {
   payment_reference?: string;
   document_url?: string;
   created_by?: string | null;
+  /** 052: the last person other than the maker who changed what the bill pays, or sent it again (they cannot approve it) */
+  last_edited_by?: string | null;
   // 013 accounting
   expense_type: 'revenue' | 'capital';
   asset_account_code?: AssetAccountCode | null;
