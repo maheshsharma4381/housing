@@ -10,7 +10,7 @@ import { Banner } from '../../../components/Banner';
 import { EmptyState } from '../../../components/EmptyState';
 import { ExpenseBillForm } from './ExpenseBillForm';
 import { BillType, Expense, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
-import { Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning } from 'lucide-react';
+import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning } from 'lucide-react';
 import { promptDialog } from '../../../components/ui/feedback';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {

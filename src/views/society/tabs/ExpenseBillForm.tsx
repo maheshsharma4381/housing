@@ -9,7 +9,7 @@ import { assetTypeOptions, type AssetTypeRow } from '../../../lib/asset-types';
 import type { ExtractedInvoice } from '../../../lib/invoice-extract';
 import { AssetAccountCode, BillType, TdsSuggestion, Vendor } from '../../../types/database';
 import { Banner } from '../../../components/Banner';
-import { FileUp, Loader2, Receipt, Sparkles, Store, Camera } from 'lucide-react';
+import { FileUp, Loader2, ReceiptIndianRupee as Receipt, Sparkles, Store, Camera } from 'lucide-react';
 
 type Mode = 'invoice' | 'pending' | 'none';
 type Source = 'invoice' | 'rule' | 'you';

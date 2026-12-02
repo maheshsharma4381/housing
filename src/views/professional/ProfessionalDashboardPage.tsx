@@ -24,7 +24,7 @@ import { BankReconciliation } from '../../components/BankReconciliation';
 import { PaymentsTab } from '../society/tabs/PaymentsTab';
 import { YearLockPanel } from '../../components/YearLockPanel';
 import { Expense, Unit } from '../../types/database';
-import { Briefcase, FileSpreadsheet, Landmark, Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3, Wallet, ScrollText } from 'lucide-react';
+import { Briefcase, FileSpreadsheet, Landmark, ReceiptIndianRupee as Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3, Wallet, ScrollText } from 'lucide-react';
 import { LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { Logo } from '../../components/ui/Logo';
 import { Badge } from '../../components/ui/Badge';

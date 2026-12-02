@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from '../../router/RouterContext';
 import {
   CreditCard,
-  Receipt,
+  ReceiptIndianRupee as Receipt,
   FileSpreadsheet,
   Smartphone,
   ShieldCheck,

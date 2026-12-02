@@ -52,7 +52,7 @@ import {
   Users,
   Building2,
   CreditCard,
-  Receipt,
+  ReceiptIndianRupee as Receipt,
   Landmark,
   FolderLock,
   FileText,

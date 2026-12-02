@@ -13,7 +13,7 @@ import { ResidentTickets } from './ResidentTickets';
 import { SponsoredCard } from '../../components/SponsoredCard';
 import {
   Home,
-  Receipt,
+  ReceiptIndianRupee as Receipt,
   BookOpen,
   FileText,
   MessageSquare,

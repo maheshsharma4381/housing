@@ -10,7 +10,7 @@ import { Payment, Unit } from '../../../types/database';
 import { receiptText, whatsappLink } from '../../../lib/messages';
 import { describeNotify, notify } from '../../../lib/notify';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/banks';
-import { QrCode, CheckCircle2, XCircle, Receipt, MessageCircle, Plus, X } from 'lucide-react';
+import { QrCode, CheckCircle2, XCircle, ReceiptIndianRupee as Receipt, MessageCircle, Plus, X } from 'lucide-react';
 import { useAuth, COMMITTEE_ROLES } from '../../../context/AuthContext';
 import { PaymentDetailsForm } from '../../../components/PaymentDetailsForm';
 import {

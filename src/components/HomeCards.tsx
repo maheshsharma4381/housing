@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { Banner } from './Banner';
-import { CreditCard, Receipt, ListChecks, QrCode, Loader2, BellRing, CheckCircle2, Megaphone } from 'lucide-react';
+import { CreditCard, ReceiptIndianRupee as Receipt, ListChecks, QrCode, Loader2, BellRing, CheckCircle2, Megaphone } from 'lucide-react';
 import { StatCard } from './ui/StatCard';
 import { Card, CardHeader } from './ui/Card';
 import { Button } from './ui/Button';
