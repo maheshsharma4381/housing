@@ -235,3 +235,17 @@ test('a bank change stays inside its own society', async () => {
   assert.deepEqual(await vendor(v), vendorBefore);
   assert.deepEqual(await changes(v), changesBefore);
 });
+
+test('a bill cannot name another society\'s vendor', async () => {
+  const secB = await createUser(db, 'sec@third.test');
+  const b = await newSociety(secB, 'sec@third.test', 'Third Heights');
+  const foreign = await addVendor(secB, b, 'Foreign Plumber');
+  const own = await addVendor(ids.secretary, ids.societyId, 'Own Plumber');
+  const bill = (vendorId) => q(ids.manager, `INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, invoice_number, invoice_date)
+    VALUES ($1,$2,'repairs','Pipe repair',500,$3,'2026-11-02') RETURNING id`, [ids.societyId, vendorId, `INV-${vendorId ? vendorId.slice(0, 4) : 'none'}`]);
+  await assert.rejects(bill(foreign), /Vendor not found/);
+  assert.equal((await bill(own)).length, 1, 'its own vendor is fine');
+  // moving an existing bill to another society's vendor is refused too
+  const [{ id }] = await bill(null);
+  await assert.rejects(q(ids.manager, 'UPDATE expenses SET vendor_id=$2 WHERE id=$1', [id, foreign]), /Vendor not found/);
+});

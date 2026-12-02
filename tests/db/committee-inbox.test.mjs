@@ -269,8 +269,10 @@ test("a bill pointing at another society's vendor shows none of that vendor's de
   await db.query(`INSERT INTO vendor_bank_changes (society_id, vendor_id, account_number, requested_by) VALUES ($1,$2,'11112222',$3)`,
     [other, foreign, sec2]);
 
-  // a Manager's bill in this society that names it (the vendor_id foreign key does not check the society)
-  const bill = await newBill(ids.manager, 'Odd bill', { subtotal: 1200, vendor: foreign });
+  // a bill in this society that names it. A bill cannot get there through the app any more (052 section 5), so the
+  // row is pointed at it directly, with triggers off, to check that the inbox still shows none of that vendor's details.
+  const bill = await newBill(ids.manager, 'Odd bill', { subtotal: 1200 });
+  await db.exec(`SET session_replication_role = replica; UPDATE expenses SET vendor_id='${foreign}' WHERE id='${bill}'; SET session_replication_role = origin;`);
   const number = (await db.query('SELECT expense_number FROM expenses WHERE id=$1', [bill])).rows[0].expense_number;
   const pending = (await itemsOf(ids.secretary, 'expense')).find((i) => i.id === bill);
   assert.equal(pending.subtitle, number);

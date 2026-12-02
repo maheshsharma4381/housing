@@ -2981,3 +2981,26 @@ END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.committee_inbox(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.committee_inbox(UUID) TO authenticated;
+
+-- ============================================================================
+-- 5. A BILL'S VENDOR BELONGS TO THE SAME SOCIETY
+-- ============================================================================
+-- expenses.vendor_id had only a plain foreign key, so a bill could name another society's vendor (and show or pay
+-- that vendor's bank details). A small trigger of its own, so the accounting-checks function is left alone.
+CREATE OR REPLACE FUNCTION public.expenses_vendor_same_society()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.vendor_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM vendors v WHERE v.id = NEW.vendor_id AND v.society_id = NEW.society_id
+    ) THEN
+        RAISE EXCEPTION 'Vendor not found';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.expenses_vendor_same_society() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_expenses_vendor_same_society ON expenses;
+CREATE TRIGGER trg_expenses_vendor_same_society
+    BEFORE INSERT OR UPDATE OF vendor_id, society_id ON expenses
+    FOR EACH ROW EXECUTE FUNCTION public.expenses_vendor_same_society();

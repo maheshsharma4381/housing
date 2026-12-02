@@ -199,6 +199,12 @@ test('E2: editing a pending expense clears the approvals given for the old figur
     [ids.societyId, ids.secretary]);
   const treasurer = await createUser(db, 'tre@audit2.test', { fullName: 'Tara Treasurer' });
   await asUser(db, treasurer, (tx) => tx.query('SELECT public.claim_my_invites()'));
+  // 052: with only two people able to approve, the Secretary's one approval would finish a Treasurer's bill (approvals
+  // cannot get stuck); a third committee member keeps it waiting for a second approval
+  await q(ids.secretary, `INSERT INTO member_invites (society_id,email,role,invited_by) VALUES ($1,'chair@audit2.test','chairman',$2)`,
+    [ids.societyId, ids.secretary]);
+  const chairman = await createUser(db, 'chair@audit2.test', { fullName: 'Charu Chairman' });
+  await asUser(db, chairman, (tx) => tx.query('SELECT public.claim_my_invites()'));
 
   const bill = await val(treasurer, `INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, invoice_number, invoice_date)
     VALUES ($1,$2,'repairs','Pump repair',8000,'PR-1','2026-11-02') RETURNING id`, [ids.societyId, ids.vendor]);
