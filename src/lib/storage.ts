@@ -1,4 +1,5 @@
 import { supabase } from './supabase/client';
+import { compressImage } from './compress-image';
 
 export const SOCIETY_FILES_BUCKET = 'society-files';
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // matches the bucket's file_size_limit (008)
@@ -16,8 +17,10 @@ export function validateUpload(file: File): string | null {
  * Upload into `<societyId>/<folder>/<uuid>-<safe-name>` (the layout storage policies expect).
  * Returns the object path stored in documents.file_url / expenses.document_url.
  */
-export async function uploadSocietyFile(societyId: string, folder: 'documents' | 'expenses', file: File): Promise<string> {
+export async function uploadSocietyFile(societyId: string, folder: 'documents' | 'expenses', original: File): Promise<string> {
   if (!supabase) throw new Error('Supabase is not configured');
+  // Big phone photos are shrunk first (about 400 KB), so a 12 MB photo still fits under the 10 MB limit
+  const file = await compressImage(original);
   const problem = validateUpload(file);
   if (problem) throw new Error(problem);
 

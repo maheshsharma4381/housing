@@ -11,7 +11,9 @@ import { AssetAccountCode, BillType, TdsSuggestion, Vendor } from '../../../type
 import { Banner } from '../../../components/Banner';
 import { FileUp, Loader2, ReceiptIndianRupee as Receipt, Sparkles, Store, Camera, X } from 'lucide-react';
 
-type Mode = 'invoice' | 'pending' | 'none';
+// 'invoice' = a bill (the invoice file is optional: upload it and we fill the form and keep a copy);
+// 'none' = a cash voucher with no tax invoice. Old 'pending' bills stay readable in the list.
+type Mode = 'invoice' | 'none';
 type Source = 'invoice' | 'rule' | 'you';
 type Field = 'vendor' | 'title' | 'category' | 'invoiceNumber' | 'invoiceDate' | 'subtotal' | 'gst' | 'type' | 'assetCode' | 'tds';
 
@@ -216,7 +218,6 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
     e.preventDefault();
     if (!supabase) return;
     if (form.title.trim().length < 3 || form.subtotal <= 0) return setError('Add what the bill is for and the amount.');
-    if (mode === 'invoice' && !filePath) return setError('Upload the invoice, or choose "Invoice comes later".');
     if (mode === 'none' && (!form.payeeName.trim() || !filePath)) return setError('A voucher needs who was paid and a photo of the work or receipt.');
     if (form.expenseType === 'capital' && !form.assetCode) return setError('Pick the asset type.');
     if (form.category === 'other' && !form.otherNature) return setError('Answer what this bill is for, so TDS is worked out correctly.');
@@ -269,32 +270,28 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
     <form onSubmit={submit} className="p-5 rounded-xl bg-surface border border-border space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold text-fg text-sm flex items-center gap-2"><Receipt className="w-4 h-4 text-brand" /> Add a bill</div>
-        <div role="radiogroup" className="flex gap-1 p-1 rounded-xl bg-canvas border border-border">
-          {([['invoice', 'With invoice'], ['pending', 'Invoice comes later'], ['none', 'No invoice (voucher)']] as [Mode, string][]).map(([m, label]) => (
-            <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => switchMode(m)}
-              className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${mode === m ? 'bg-brand text-on-brand' : 'text-fg-muted hover:text-fg'}`}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <label className="flex items-center gap-2 text-fg-muted cursor-pointer">
+          <input type="checkbox" checked={mode === 'none'} onChange={e => switchMode(e.target.checked ? 'none' : 'invoice')} className="accent-brand" />
+          No tax invoice (cash voucher)
+        </label>
       </div>
 
       <Banner tone="error">{error}</Banner>
       <Banner tone="info">{info}</Banner>
 
-      {mode !== 'pending' && (
-        <label className="flex flex-col items-center justify-center gap-2 p-5 rounded-xl border-2 border-dashed border-border-strong bg-canvas text-center cursor-pointer hover:border-brand">
-          {busy === 'upload' || busy === 'read'
-            ? <Loader2 className="w-6 h-6 text-brand animate-spin" />
-            : mode === 'none' ? <Camera className="w-6 h-6 text-brand" /> : <FileUp className="w-6 h-6 text-brand" />}
-          <span className="text-sm font-semibold text-fg">
-            {busy === 'read' ? 'Reading the invoice…' : fileName ?? (mode === 'none' ? 'Photo of the work or handwritten receipt' : 'Upload the vendor\'s invoice (photo or PDF)')}
-          </span>
-          <span className="text-fg-subtle">{mode === 'none' ? 'Required for a voucher' : 'We fill the bill from it — you check and send for approval'}</span>
-          <input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" capture={mode === 'none' ? 'environment' : undefined}
-            onChange={e => pickFile(e.target.files?.[0])} className="sr-only" disabled={busy !== null} />
-        </label>
-      )}
+      <label className="flex flex-col items-center justify-center gap-2 p-5 rounded-xl border-2 border-dashed border-border-strong bg-canvas text-center cursor-pointer hover:border-brand">
+        {busy === 'upload' || busy === 'read'
+          ? <Loader2 className="w-6 h-6 text-brand animate-spin" />
+          : mode === 'none' ? <Camera className="w-6 h-6 text-brand" /> : <FileUp className="w-6 h-6 text-brand" />}
+        <span className="text-sm font-semibold text-fg">
+          {busy === 'read' ? 'Reading the invoice…' : fileName ?? (mode === 'none' ? 'Photo of the work or handwritten receipt' : 'Upload the vendor\'s invoice (photo or PDF) — optional')}
+        </span>
+        <span className="text-fg-subtle">{mode === 'none'
+          ? 'Required for a voucher'
+          : 'We fill the bill from it and keep a copy for the approvers. No file? Just type the details below.'}</span>
+        <input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" capture={mode === 'none' ? 'environment' : undefined}
+          onChange={e => pickFile(e.target.files?.[0])} className="sr-only" disabled={busy !== null} />
+      </label>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {mode === 'none' ? (

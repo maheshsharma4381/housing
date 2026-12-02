@@ -239,7 +239,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{notice}</Banner>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className={`grid grid-cols-1 gap-3 ${invoicePending.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
         <button onClick={() => setFilter('to_pay')} className="p-4 rounded-xl bg-surface border border-border text-left cursor-pointer hover:border-brand">
           <div className="text-fg-muted">Society owes vendors</div>
           <div className="text-xl font-semibold text-fg">{formatINR(payableTotal)}</div>
@@ -251,11 +251,14 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
           <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: today(), month: today().slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
             className="mt-1 text-brand hover:underline cursor-pointer">Record challan (due by the 7th of next month)</button>
         </div>
-        <button onClick={() => setFilter('invoice_pending')} className="p-4 rounded-xl bg-surface border border-border text-left cursor-pointer hover:border-warning">
-          <div className="text-fg-muted">Invoices still to collect</div>
-          <div className={`text-xl font-semibold ${invoicePending.length ? 'text-warning' : 'text-fg'}`}>{invoicePending.length}</div>
-          <div className="text-fg-subtle">Bills recorded with “invoice comes later”</div>
-        </button>
+        {invoicePending.length > 0 && (
+          // Only older bills saved with "invoice comes later"; new bills no longer use it (the invoice file is optional)
+          <button onClick={() => setFilter('invoice_pending')} className="p-4 rounded-xl bg-surface border border-border text-left cursor-pointer hover:border-warning">
+            <div className="text-fg-muted">Invoices still to collect</div>
+            <div className="text-xl font-semibold text-warning">{invoicePending.length}</div>
+            <div className="text-fg-subtle">Bills recorded with “invoice comes later”</div>
+          </button>
+        )}
       </div>
 
       {challan && (
@@ -291,14 +294,15 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
       />
 
       <div className="flex flex-wrap gap-1.5">
-        {([['all', 'All'], ['approval', 'Needs approval'], ['to_pay', 'To pay'], ['invoice_pending', 'Invoice pending'], ['paid', 'Paid']] as [Filter, string][]).map(([f, label]) => (
+        {([['all', 'All'], ['approval', 'Needs approval'], ['to_pay', 'To pay'], ['invoice_pending', 'Invoice pending'], ['paid', 'Paid']] as [Filter, string][])
+          .filter(([f]) => f !== 'invoice_pending' || invoicePending.length > 0).map(([f, label]) => (
           <button key={f} onClick={() => setFilter(f)}
             className={`px-3 py-1.5 rounded-full font-semibold cursor-pointer ${filter === f ? 'bg-brand text-on-brand' : 'bg-surface border border-border text-fg'}`}>{label}</button>
         ))}
       </div>
 
       {shown.length === 0 ? (
-        <EmptyState icon={Receipt} title={expenses.length ? 'Nothing here' : 'No Expenses Logged'} description="Upload a vendor invoice above to record a bill." />
+        <EmptyState icon={Receipt} title={expenses.length ? 'Nothing here' : 'No Expenses Logged'} description="Add a bill above: type the details, or upload the invoice to fill them in." />
       ) : (
         <div className="space-y-2">
           {shown.map(exp => {

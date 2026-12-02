@@ -56,7 +56,8 @@ export const DocumentsVault: React.FC<DocumentsVaultProps> = ({ societyId, canMa
   const upload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !file) return;
-    const problem = validateUpload(file);
+    // A big photo is shrunk inside uploadSocietyFile before the 10 MB check, so only the type is checked here
+    const problem = validateUpload(new File([], file.name, { type: file.type }));
     if (problem) return setError(problem);
     setUploading(true);
     setError(null);
