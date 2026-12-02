@@ -82,3 +82,16 @@ test('an ended Manager keeps a row (marked ended); other rows without a society 
   assert.equal(live.society.name, 'ABC');
   assert.equal(toMembership(row('secretary', null)).society, null);
 });
+
+test('an ended Manager row never hides the user\'s other societies', async () => {
+  const { portalFor, liveFirst } = await import('../../src/lib/committee-mode.ts');
+  const ended = { role: 'manager' as const, ended: true, id: 'A' };
+  const resident = { role: 'resident_owner' as const, id: 'B' };
+  const secretary = { role: 'secretary' as const, id: 'C' };
+  assert.equal(portalFor([ended]), '/society');
+  assert.equal(portalFor([ended, resident]), '/resident');
+  assert.equal(portalFor([ended, secretary]), '/society');
+  assert.equal(portalFor([resident]), '/resident');
+  assert.equal(liveFirst([ended, secretary])[0].id, 'C');
+  assert.equal(liveFirst([ended, resident])[0].id, 'B');
+});

@@ -53,6 +53,19 @@ export function committeeRow<T extends { society_id: string; role: SocietyRole; 
   return memberships.find(m => m.society_id === societyId && m.is_active !== false && COMMITTEE_SIDE.includes(m.role));
 }
 
+type Row = { role: SocietyRole; ended?: boolean };
+
+/** Portal after sign-in. An ended Manager row is a committee row only when it is all the user has. */
+export function portalFor(memberships: Row[]): '/society' | '/resident' {
+  if (memberships.some(m => COMMITTEE_SIDE.includes(m.role) && !m.ended)) return '/society';
+  return memberships.length > 0 && memberships.every(m => m.ended) ? '/society' : '/resident';
+}
+
+/** Societies in the order the app should pick from: ended Manager rows never come before a live one. */
+export function liveFirst<T extends Row>(memberships: T[]): T[] {
+  return [...memberships.filter(m => !m.ended), ...memberships.filter(m => m.ended)];
+}
+
 export type WorkMode = 'approve' | 'work';
 const modeKey = (societyId: string) => `sahvaas.committeeMode.${societyId}`;
 

@@ -79,7 +79,7 @@ import {
   Plus,
   ScrollText,
 } from 'lucide-react';
-import { Link } from '../../router/RouterContext';
+import { Link, useRouter } from '../../router/RouterContext';
 import { SignOutMenu, LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { nextSetupStep, type SetupStatus } from '../../lib/setup';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
@@ -151,6 +151,7 @@ export const SocietyDashboardPage: React.FC = () => {
     selectSociety,
   } = useAuth();
   // more than one society or CA workspace: the phone bar keeps the switcher
+  const { navigate } = useRouter();
   const manyWorkspaces = new Set(societyMemberships.map(m => m.society_id)).size + professionalGrants.length > 1;
 
   // A secretary who also owns a flat has two memberships: show the committee one here
@@ -330,11 +331,14 @@ export const SocietyDashboardPage: React.FC = () => {
 
   // The committee portal is for a society where this person is on the committee. A member of two societies (or a CA
   // with a flat) could land here on one where they are only a resident: move to their committee society.
-  const committeeSocietyId = societyMemberships.find(m => m.is_active && COMMITTEE_ROLES.includes(m.role))?.society_id;
+  const committeeSocietyId = societyMemberships.find(m => m.is_active && !m.ended && COMMITTEE_ROLES.includes(m.role))?.society_id;
+  const flatSocietyId = societyMemberships.find(m => m.is_active && !m.ended && !COMMITTEE_ROLES.includes(m.role))?.society_id;
   const wrongSociety = Boolean(activeSociety) && !committeeMembership && !isPlatformOwner;
   useEffect(() => {
-    if (wrongSociety && committeeSocietyId) selectSociety(committeeSocietyId);
-  }, [wrongSociety, committeeSocietyId, selectSociety]);
+    if (!wrongSociety) return;
+    if (committeeSocietyId) selectSociety(committeeSocietyId);
+    else if (flatSocietyId) navigate('/resident', { replace: true });
+  }, [wrongSociety, committeeSocietyId, flatSocietyId, selectSociety, navigate]);
   if (wrongSociety || !modeReady) {
     return <div className="min-h-screen bg-canvas" />;
   }
@@ -345,6 +349,9 @@ export const SocietyDashboardPage: React.FC = () => {
         <div className="text-[15px] font-semibold">{activeSociety?.name}</div>
         <p role="status" className="text-base">Plan ended — ask the committee</p>
         <div className="flex items-center gap-2">
+          {flatSocietyId && (
+            <Link href="/resident" onClick={() => selectSociety(flatSocietyId)} className={buttonClass('secondary', 'sm')}>Go to my flat</Link>
+          )}
           {manyWorkspaces && <WorkspaceSelector />}
           <SignOutMenu />
         </div>

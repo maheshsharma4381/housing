@@ -80,6 +80,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const COMMITTEE_ROLES: SocietyRole[] = ['society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member', 'manager'];
 /** Who approves and pays (the Manager and a plain member do not) */
 export { APPROVER_ROLES } from '../lib/committee-mode';
+import { portalFor, liveFirst } from '../lib/committee-mode';
 
 type GrantRow = SocietyProfessionalAccess & { societies: Society | null };
 
@@ -115,7 +116,7 @@ function computeRedirectPath({ isOwner, memberships, grants }: LoadedAuthorizati
   }
 
   if (memberships.length > 0) {
-    return memberships.some(m => COMMITTEE_ROLES.includes(m.role)) ? '/society' : '/resident';
+    return portalFor(memberships);
   }
 
   if (grants.length > 0) {
@@ -257,8 +258,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // 5. Set Active Society: keep the preferred one if still authorized, else first available
       const authorizedSocieties = [
-        ...typedMemberships.map(m => m.society),
+        ...liveFirst(typedMemberships).filter(m => !m.ended).map(m => m.society),
         ...typedGrants.map(g => g.society),
+        ...typedMemberships.filter(m => m.ended).map(m => m.society),
       ];
       const preferred = preferSocietyId
         ? authorizedSocieties.find(s => s.id === preferSocietyId)
