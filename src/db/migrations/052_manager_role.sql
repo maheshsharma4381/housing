@@ -2591,3 +2591,384 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.decide_vendor_bank_change(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.decide_vendor_bank_change(UUID, BOOLEAN, TEXT) TO authenticated;
+
+-- ============================================================================
+-- 4. SEND A REJECTED BILL AGAIN, TELL THE MAKER, THE COMMITTEE INBOX
+-- ============================================================================
+-- A rejected vendor bill is edited and sent again (resubmit_expense), not entered twice: its earlier decisions stay on
+-- the bill as history (superseded_at) and only the current round counts. The maker hears the outcome. The committee's
+-- simple Home reads one list of what waits on them: committee_inbox().
+ALTER TABLE expense_approvals ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMPTZ;
+-- one decision per approver per round
+ALTER TABLE expense_approvals DROP CONSTRAINT IF EXISTS uq_expense_approver;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_expense_approver_current ON expense_approvals (expense_id, approver_id)
+    WHERE superseded_at IS NULL;
+
+-- The approvals a bill needs: the society's setting (1 or 2), never more than the committee members other than its
+-- maker (minimum 1), and one in a society with a single committee member (decide_expense's rule, read by the inbox too)
+CREATE OR REPLACE FUNCTION public.expense_approvals_required(p_society_id UUID, p_created_by UUID)
+RETURNS INT AS $$
+DECLARE
+    v_required INT;
+    v_approvers INT;
+BEGIN
+    SELECT CASE WHEN require_two_step_expense_approval THEN 2 ELSE 1 END INTO v_required
+    FROM society_settings WHERE society_id = p_society_id;
+    SELECT count(DISTINCT m.user_id) INTO v_approvers FROM society_memberships m
+    WHERE m.society_id = p_society_id AND m.is_active
+      AND m.role IN ('society_admin', 'secretary', 'chairman', 'treasurer')
+      AND m.user_id IS DISTINCT FROM p_created_by;
+    v_required := greatest(1, least(coalesce(v_required, 1), v_approvers));
+    IF sole_committee_admin(p_society_id) THEN
+        v_required := 1; -- a single member cannot be two approvers, whoever made the bill
+    END IF;
+    RETURN v_required;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.expense_approvals_required(UUID, UUID) FROM PUBLIC, anon, authenticated;
+
+-- from section 2 above; + only the current round counts (superseded decisions are history); + the maker hears the
+-- final approval and a rejection (with the reason)
+CREATE OR REPLACE FUNCTION public.decide_expense(p_expense_id UUID, p_approve BOOLEAN, p_notes TEXT DEFAULT NULL)
+RETURNS JSONB AS $$
+DECLARE
+    v_exp expenses%ROWTYPE;
+    v_required INT;
+    v_approvals INT;
+    v_self BOOLEAN;
+BEGIN
+    SELECT * INTO v_exp FROM expenses WHERE id = p_expense_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Expense not found';
+    END IF;
+    IF NOT (is_platform_admin() OR is_society_approver(v_exp.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can approve expenses';
+    END IF;
+    IF v_exp.status <> 'pending_approval' THEN
+        RAISE EXCEPTION 'Expense is %, not pending approval', v_exp.status;
+    END IF;
+    -- The maker cannot approve, unless they are the society's only committee member (033, spec 9.3)
+    v_self := v_exp.created_by = auth.uid();
+    IF v_self AND NOT sole_committee_admin(v_exp.society_id) THEN
+        RAISE EXCEPTION 'You created this expense; another committee member must approve it';
+    END IF;
+    IF EXISTS (SELECT 1 FROM expense_approvals WHERE expense_id = p_expense_id AND approver_id = auth.uid()
+               AND superseded_at IS NULL) THEN
+        RAISE EXCEPTION 'You have already recorded your decision on this expense';
+    END IF;
+    IF NOT p_approve AND length(trim(coalesce(p_notes, ''))) = 0 THEN
+        RAISE EXCEPTION 'A reason is required to reject an expense';
+    END IF;
+
+    INSERT INTO expense_approvals (society_id, expense_id, approver_id, decision, notes)
+    VALUES (v_exp.society_id, p_expense_id, auth.uid(), CASE WHEN p_approve THEN 'approved' ELSE 'rejected' END, nullif(trim(coalesce(p_notes, '')), ''));
+
+    v_required := expense_approvals_required(v_exp.society_id, v_exp.created_by);
+    SELECT count(*) INTO v_approvals FROM expense_approvals
+    WHERE expense_id = p_expense_id AND decision = 'approved' AND superseded_at IS NULL;
+
+    PERFORM set_config('sahvaas.expense_workflow', 'on', true);
+    IF NOT p_approve THEN
+        UPDATE expenses SET status = 'rejected', updated_at = timezone('utc'::text, now()) WHERE id = p_expense_id;
+    ELSIF v_approvals >= v_required THEN
+        UPDATE expenses SET status = 'approved', approved_by = auth.uid(), approved_at = timezone('utc'::text, now()),
+                            updated_at = timezone('utc'::text, now())
+        WHERE id = p_expense_id;
+    END IF;
+    PERFORM set_config('sahvaas.expense_workflow', 'off', true);
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_exp.society_id, auth.uid(), CASE WHEN p_approve AND v_self THEN 'expense.self_approved' WHEN p_approve THEN 'expense.approved' ELSE 'expense.rejected' END,
+            'expense', p_expense_id::text, jsonb_build_object('approvals', v_approvals, 'required', v_required, 'notes', p_notes));
+
+    -- 052: the maker hears the outcome (not a self-approval)
+    IF NOT p_approve THEN
+        PERFORM notify_users(v_exp.society_id, array_remove(ARRAY[v_exp.created_by], auth.uid()), 'bill_result',
+            'Rejected: ' || v_exp.title, trim(p_notes), 'expenses', p_expense_id);
+    ELSIF v_approvals >= v_required THEN
+        PERFORM notify_users(v_exp.society_id, array_remove(ARRAY[v_exp.created_by], auth.uid()), 'bill_result',
+            'Approved: ' || v_exp.title, money_text(v_exp.subtotal + coalesce(v_exp.gst_amount, 0)), 'expenses', p_expense_id);
+    END IF;
+
+    RETURN jsonb_build_object(
+        'status', CASE WHEN NOT p_approve THEN 'rejected' WHEN v_approvals >= v_required THEN 'approved' ELSE 'pending_approval' END,
+        'approvals', v_approvals,
+        'required', v_required
+    );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Send a rejected bill again (after editing it): the decisions of the last round are kept as history, the bill waits
+-- for a fresh round, and the committee is told again (trg_notify_expense, on the status change)
+CREATE OR REPLACE FUNCTION public.resubmit_expense(p_expense_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_exp expenses%ROWTYPE;
+    v_dup TEXT;
+BEGIN
+    SELECT * INTO v_exp FROM expenses WHERE id = p_expense_id FOR UPDATE;
+    IF NOT FOUND OR NOT (is_platform_admin() OR is_society_admin(v_exp.society_id)) THEN
+        RAISE EXCEPTION 'You do not have access to this society''s expenses';
+    END IF;
+    IF v_exp.status <> 'rejected' THEN
+        RAISE EXCEPTION 'Only a rejected bill can be sent again (this one is %)', replace(v_exp.status, '_', ' ');
+    END IF;
+    -- a rejected bill is left out of the duplicate-invoice check (expenses_accounting_checks); back in the queue it is not
+    IF v_exp.vendor_id IS NOT NULL AND length(trim(coalesce(v_exp.invoice_number, ''))) > 0 THEN
+        SELECT expense_number INTO v_dup FROM expenses
+        WHERE society_id = v_exp.society_id AND vendor_id = v_exp.vendor_id
+          AND lower(trim(invoice_number)) = lower(trim(v_exp.invoice_number))
+          AND status NOT IN ('voided', 'rejected') AND id <> v_exp.id
+        LIMIT 1;
+        IF v_dup IS NOT NULL THEN
+            RAISE EXCEPTION 'Invoice % from this vendor is already recorded as %', trim(v_exp.invoice_number), v_dup;
+        END IF;
+    END IF;
+
+    UPDATE expense_approvals SET superseded_at = timezone('utc'::text, now())
+    WHERE expense_id = p_expense_id AND superseded_at IS NULL;
+    PERFORM set_config('sahvaas.expense_workflow', 'on', true);
+    UPDATE expenses SET status = 'pending_approval', updated_at = timezone('utc'::text, now()) WHERE id = p_expense_id;
+    PERFORM set_config('sahvaas.expense_workflow', 'off', true);
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_exp.society_id, auth.uid(), 'expense.resubmitted', 'expense', p_expense_id::text,
+            jsonb_build_object('subtotal', v_exp.subtotal, 'gst_amount', v_exp.gst_amount, 'tds_amount', v_exp.tds_amount));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.resubmit_expense(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.resubmit_expense(UUID) TO authenticated;
+
+-- from 008_operations.sql; + a rejected bill goes back for approval only through resubmit_expense; + a bill sent for
+-- approval again keeps its earlier decisions as history (superseded) instead of deleting them
+CREATE OR REPLACE FUNCTION public.expenses_guard_and_compute()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_workflow BOOLEAN := coalesce(current_setting('sahvaas.expense_workflow', true), '') = 'on';
+BEGIN
+    NEW.net_payable := round(NEW.subtotal + NEW.gst_amount - NEW.tds_amount, 2);
+    IF NEW.subtotal < 0 OR NEW.gst_amount < 0 OR NEW.tds_amount < 0 OR NEW.net_payable < 0 THEN
+        RAISE EXCEPTION 'Expense amounts cannot be negative';
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        IF coalesce(NEW.expense_number, '') = '' THEN
+            NEW.expense_number := 'EXP-' || lpad(next_society_number(NEW.society_id, 'expenses', 'expense_number', 'EXP-')::text, 4, '0');
+        END IF;
+        IF auth.uid() IS NOT NULL THEN
+            NEW.created_by := auth.uid();
+            IF NOT v_workflow THEN
+                IF NEW.status NOT IN ('draft', 'pending_approval') THEN
+                    NEW.status := 'pending_approval';
+                END IF;
+                NEW.payment_status := 'unpaid';
+                NEW.approved_by := NULL;
+                NEW.approved_at := NULL;
+                NEW.paid_date := NULL;
+            END IF;
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- UPDATE
+    IF v_workflow OR auth.uid() IS NULL THEN
+        RETURN NEW;
+    END IF;
+    IF OLD.status = 'paid' THEN
+        RAISE EXCEPTION 'Paid expenses are locked';
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status NOT IN ('draft', 'pending_approval', 'voided') THEN
+        RAISE EXCEPTION 'Use the approval workflow to approve, reject or pay an expense';
+    END IF;
+    -- (straight back, or by way of draft): a rejected bill can only be voided here
+    IF OLD.status = 'rejected' AND NEW.status IN ('draft', 'pending_approval') THEN
+        RAISE EXCEPTION 'Use Send again to send a rejected bill for approval';
+    END IF;
+    IF NEW.payment_status IS DISTINCT FROM OLD.payment_status
+       OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
+       OR NEW.approved_at IS DISTINCT FROM OLD.approved_at
+       OR NEW.paid_date IS DISTINCT FROM OLD.paid_date
+       OR NEW.created_by IS DISTINCT FROM OLD.created_by
+       OR NEW.expense_number IS DISTINCT FROM OLD.expense_number THEN
+        RAISE EXCEPTION 'Use the approval workflow to approve, reject or pay an expense';
+    END IF;
+    IF OLD.status = 'approved' AND (
+        NEW.subtotal <> OLD.subtotal OR NEW.gst_amount <> OLD.gst_amount OR NEW.tds_amount <> OLD.tds_amount
+        OR NEW.vendor_id IS DISTINCT FROM OLD.vendor_id
+    ) THEN
+        RAISE EXCEPTION 'Approved expenses cannot be edited; void it and create a new one';
+    END IF;
+    -- Sending a changed expense back for approval starts a new round; the earlier decisions stay as history
+    IF NEW.status = 'pending_approval' AND OLD.status <> 'pending_approval' THEN
+        UPDATE expense_approvals SET superseded_at = timezone('utc'::text, now())
+        WHERE expense_id = OLD.id AND superseded_at IS NULL;
+    END IF;
+    NEW.updated_at := timezone('utc'::text, now());
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- from 050_audit_fixes_2.sql; + a changed pending bill loses only the current round's approvals, not the history of
+-- earlier rounds
+CREATE OR REPLACE FUNCTION public.trg_expense_status_rules()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF auth.uid() IS NULL OR coalesce(current_setting('sahvaas.expense_workflow', true), '') = 'on' THEN
+        RETURN NEW;
+    END IF;
+    IF OLD.status IN ('approved', 'paid') AND NEW.status IS DISTINCT FROM OLD.status THEN
+        RAISE EXCEPTION 'An approved expense is in the books: use Void, which reverses its entries';
+    END IF;
+    IF OLD.status = 'pending_approval' AND NEW.status = 'pending_approval'
+       AND (NEW.subtotal, NEW.gst_amount, NEW.gst_claimable, NEW.tds_amount, NEW.vendor_id, NEW.payee_name, NEW.category,
+            NEW.expense_type, NEW.asset_account_code, NEW.invoice_number, NEW.invoice_date, NEW.title)
+           IS DISTINCT FROM
+           (OLD.subtotal, OLD.gst_amount, OLD.gst_claimable, OLD.tds_amount, OLD.vendor_id, OLD.payee_name, OLD.category,
+            OLD.expense_type, OLD.asset_account_code, OLD.invoice_number, OLD.invoice_date, OLD.title) THEN
+        DELETE FROM expense_approvals WHERE expense_id = OLD.id AND superseded_at IS NULL;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_expense_status_rules() FROM PUBLIC, anon, authenticated;
+
+-- The committee's simple Home: this month's two numbers and one list of what waits on the signed-in committee member
+-- (what they can decide now: not what they made, not what they already decided this round), then the approved bills
+-- with money still owed (To pay, with the vendor's approved bank details). Oldest first within each kind.
+CREATE OR REPLACE FUNCTION public.committee_inbox(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_me UUID := auth.uid();
+    v_sole BOOLEAN;
+    v_month DATE := date_trunc('month', current_date)::date;
+BEGIN
+    IF NOT is_society_approver(p_society_id) THEN
+        RAISE EXCEPTION 'Only the society committee can see this';
+    END IF;
+    -- a society's only committee member decides their own bills, bank changes and requests (as the decide functions allow)
+    v_sole := sole_committee_admin(p_society_id);
+
+    RETURN jsonb_build_object(
+        'summary', jsonb_build_object(
+            'collected_month', (SELECT coalesce(sum(p.amount), 0) FROM payments p
+                                WHERE p.society_id = p_society_id AND p.status = 'verified'
+                                  AND p.payment_date >= v_month AND p.payment_date < (v_month + interval '1 month')::date),
+            'billed_month', (SELECT coalesce(sum(b.total_amount), 0) FROM bills b
+                             WHERE b.society_id = p_society_id AND b.status NOT IN ('draft', 'cancelled')
+                               AND b.bill_date >= v_month AND b.bill_date < (v_month + interval '1 month')::date),
+            'bank_balance', (SELECT coalesce(sum(l.amount), 0) FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+                             WHERE a.society_id = p_society_id AND account_group_key(a.group_id) = 'bank_accounts'
+                               AND l.date <= current_date)),
+        'items', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+                       'kind', i.kind, 'id', i.id, 'title', i.title, 'subtitle', i.subtitle, 'amount', i.amount,
+                       'made_by', i.made_by, 'made_at', i.made_at, 'attachment', i.attachment,
+                       'approvals', i.approvals, 'required', i.required, 'pay', i.pay)
+                   ORDER BY i.k, i.made_at, i.id)
+            FROM (
+                -- vendor bills waiting for this member's decision
+                SELECT 1 AS k, 'expense' AS kind, e.id, e.title::text AS title,
+                       concat_ws(' · ', e.expense_number, coalesce(v.name, e.payee_name)) AS subtitle,
+                       (e.subtotal + e.gst_amount)::numeric AS amount, mk.full_name::text AS made_by, e.created_at AS made_at,
+                       e.document_url::text AS attachment,
+                       (SELECT count(*) FROM expense_approvals a
+                        WHERE a.expense_id = e.id AND a.decision = 'approved' AND a.superseded_at IS NULL)::int AS approvals,
+                       expense_approvals_required(e.society_id, e.created_by) AS required, NULL::jsonb AS pay
+                FROM expenses e
+                LEFT JOIN vendors v ON v.id = e.vendor_id
+                LEFT JOIN profiles mk ON mk.id = e.created_by
+                WHERE e.society_id = p_society_id AND e.status = 'pending_approval'
+                  AND (e.created_by IS DISTINCT FROM v_me OR v_sole)
+                  AND NOT EXISTS (SELECT 1 FROM expense_approvals a
+                                  WHERE a.expense_id = e.id AND a.approver_id = v_me AND a.superseded_at IS NULL)
+                UNION ALL
+                -- residents asking to join (the requester is the maker)
+                SELECT 2, 'join_request', j.id, j.full_name,
+                       concat_ws(' · ', 'Flat ' || nullif(trim(j.flat_hint), ''), nullif(trim(j.mobile), '')),
+                       NULL, j.full_name, j.created_at, NULL, 0, 1, NULL
+                FROM join_requests j
+                WHERE j.society_id = p_society_id AND j.status = 'pending' AND (j.user_id <> v_me OR v_sole)
+                UNION ALL
+                -- flat requests (NOC, tenant registration, shifting, transfer) sent for a decision (decide_request)
+                SELECT 3, 'flat_request', r.id,
+                       coalesce(t.name, CASE r.kind WHEN 'tenancy' THEN 'Tenant registration' WHEN 'shifting' THEN 'Shifting'
+                                                    ELSE initcap(r.kind) END)::text,
+                       'Flat ' || flat_label(r.unit_id), NULL, ap.full_name, r.submitted_at,
+                       (SELECT d.path FROM request_documents d WHERE d.request_id = r.id ORDER BY d.uploaded_at, d.id LIMIT 1),
+                       0, 1, NULL
+                FROM flat_requests r
+                LEFT JOIN noc_types t ON t.id = r.noc_type_id
+                LEFT JOIN profiles ap ON ap.id = r.applicant_id
+                WHERE r.society_id = p_society_id AND r.status = 'submitted'
+                  AND (r.applicant_id IS DISTINCT FROM v_me OR v_sole)
+                UNION ALL
+                -- adjustments, capitalisations, bank moves and year locks proposed (decide_adjustment: never the proposer)
+                SELECT 4, 'adjustment', a.id,
+                       CASE a.kind WHEN 'year_lock' THEN 'Lock the books up to ' || to_char(a.entry_date, 'DD Mon YYYY')
+                                   WHEN 'capitalise' THEN a.proposal_number || ' · Book as an asset'
+                                   WHEN 'bank_move' THEN a.proposal_number || ' · Move to another bank'
+                                   ELSE a.proposal_number || ' · Adjustment' END,
+                       a.reason,
+                       nullif((SELECT sum(greatest((x ->> 'amount')::numeric, 0)) FROM jsonb_array_elements(
+                                   CASE WHEN jsonb_typeof(a.lines) = 'array' THEN a.lines ELSE '[]'::jsonb END) x), 0),
+                       pp.full_name, a.proposed_at, NULL, 0, 1, NULL
+                FROM adjustment_proposals a
+                LEFT JOIN profiles pp ON pp.id = a.proposed_by
+                WHERE a.society_id = p_society_id AND a.status = 'pending' AND a.proposed_by IS DISTINCT FROM v_me
+                UNION ALL
+                -- the opening balance submitted (decide_opening_balance: never the submitter)
+                SELECT 5, 'opening_balance', o.society_id,
+                       'Opening balance as on ' || to_char(o.audited_as_of, 'DD Mon YYYY'),
+                       'Live from ' || to_char(o.live_on, 'DD Mon YYYY'),
+                       NULL, sb.full_name, o.submitted_at, NULL, 0, 1, NULL
+                FROM opening_balances o
+                LEFT JOIN profiles sb ON sb.id = o.submitted_by
+                WHERE o.society_id = p_society_id AND o.status = 'submitted' AND o.submitted_by IS DISTINCT FROM v_me
+                UNION ALL
+                -- the books import submitted (decide_books_import: never whoever prepared or submitted it)
+                SELECT 6, 'books_import', b.id,
+                       'Books import up to ' || to_char(b.as_of, 'DD Mon YYYY'), b.file_name,
+                       NULL, sb.full_name, b.submitted_at, NULL, 0, 1, NULL
+                FROM book_imports b
+                LEFT JOIN profiles sb ON sb.id = b.submitted_by
+                WHERE b.society_id = p_society_id AND b.status = 'submitted'
+                  AND b.submitted_by IS DISTINCT FROM v_me AND b.prepared_by IS DISTINCT FROM v_me
+                UNION ALL
+                -- vendor bank details waiting (decide_vendor_bank_change: not whoever asked)
+                SELECT 7, 'vendor_bank', c.id, v.name::text,
+                       coalesce(nullif(concat_ws(', ', c.bank_name, 'A/c ' || c.account_number, 'IFSC ' || c.ifsc), ''),
+                                'Remove the bank details'),
+                       NULL, rq.full_name, c.requested_at, NULL, 0, 1, NULL
+                FROM vendor_bank_changes c
+                JOIN vendors v ON v.id = c.vendor_id AND v.society_id = c.society_id
+                LEFT JOIN profiles rq ON rq.id = c.requested_by
+                WHERE c.society_id = p_society_id AND c.status = 'pending'
+                  AND (c.requested_by IS DISTINCT FROM v_me OR v_sole)
+                UNION ALL
+                -- approved bills with money still owed: the bill less what is settled and the TDS still to deduct
+                SELECT 8, 'to_pay', e.id, e.title::text,
+                       concat_ws(' · ', e.expense_number, coalesce(v.name, e.payee_name)),
+                       (e.subtotal + e.gst_amount)::numeric, mk.full_name, e.created_at, e.document_url::text,
+                       (SELECT count(*) FROM expense_approvals a
+                        WHERE a.expense_id = e.id AND a.decision = 'approved' AND a.superseded_at IS NULL)::int,
+                       expense_approvals_required(e.society_id, e.created_by),
+                       jsonb_build_object(
+                           'net', x.cash, 'vendor', coalesce(v.name, e.payee_name),
+                           'bank_name', v.bank_name, 'account_number', v.account_number, 'ifsc', v.ifsc,
+                           'bank_pending', v.id IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM vendor_bank_changes c WHERE c.vendor_id = v.id AND c.status = 'pending'),
+                           'bank_changed_at', v.bank_changed_at, 'bank_changed_by', cb.full_name)
+                FROM expenses e
+                CROSS JOIN LATERAL (SELECT e.subtotal + e.gst_amount - e.amount_settled
+                                           - greatest(e.tds_amount - e.tds_deducted, 0) AS cash) x
+                LEFT JOIN vendors v ON v.id = e.vendor_id
+                LEFT JOIN profiles mk ON mk.id = e.created_by
+                LEFT JOIN profiles cb ON cb.id = v.bank_changed_by
+                WHERE e.society_id = p_society_id AND e.status = 'approved' AND x.cash > 0.005
+            ) i
+        ), '[]'::jsonb)
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.committee_inbox(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.committee_inbox(UUID) TO authenticated;
