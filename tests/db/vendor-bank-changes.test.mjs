@@ -203,3 +203,35 @@ test('a society with one committee member is not stuck', async () => {
   assert.equal(await decide(sec, (await pending(v))[0].id, true), 'approved');
   assert.equal((await vendor(v)).account_number, '4444');
 });
+
+test('a bank change stays inside its own society', async () => {
+  // this society: a vendor with an approved account and a waiting change
+  const s = ids.societyId;
+  const v = await addVendor(ids.secretary, s, 'Water Tanker', { account_number: '5555', ifsc: 'HDFC0000005' });
+  await decide(ids.treasurer, (await pending(v))[0].id, true);
+  await q(ids.manager, `UPDATE vendors SET account_number='6666' WHERE id=$1`, [v]);
+  const changesBefore = await changes(v);
+  const vendorBefore = await vendor(v);
+
+  // another society's only committee member names this vendor in an insert that is skipped on conflict
+  const secA = await createUser(db, 'sec@other.test');
+  const a = await newSociety(secA, 'sec@other.test', 'Other Heights');
+  await q(secA, `INSERT INTO vendors (id, society_id, name, phone, account_number, ifsc)
+    VALUES ($1,$2,'Taken','1','9999999','EVIL0000001') ON CONFLICT (id) DO NOTHING`, [v, a]);
+  assert.deepEqual(await changes(v), changesBefore);
+  assert.deepEqual(await vendor(v), vendorBefore);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM vendor_bank_changes WHERE society_id=$1', [a])).rows[0].n, 0);
+
+  // nobody outside the society's committee decides its change: not another society's committee, not the platform
+  const [c] = await pending(v);
+  await assert.rejects(decide(secA, c.id, true), /Only the society committee/);
+  const admin = await createUser(db, 'admin@platform.test');
+  await db.query('INSERT INTO platform_admins (user_id) VALUES ($1)', [admin]);
+  await assert.rejects(decide(admin, c.id, true), /Only the society committee/);
+
+  // a change can never name another society's vendor
+  await assert.rejects(db.query(`INSERT INTO vendor_bank_changes (society_id, vendor_id, account_number, status)
+    VALUES ($1,$2,'1','rejected')`, [a, v]), /foreign key/);
+  assert.deepEqual(await vendor(v), vendorBefore);
+  assert.deepEqual(await changes(v), changesBefore);
+});

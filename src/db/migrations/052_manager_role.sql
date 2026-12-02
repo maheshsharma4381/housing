@@ -2382,12 +2382,13 @@ CREATE POLICY member_invites_admin_delete ON member_invites
 -- a new vendor) until a committee member other than the one who asked approves it. Removing the details waits too.
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS bank_changed_at TIMESTAMPTZ;
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS bank_changed_by UUID REFERENCES profiles(id);
+-- a bank change names its vendor and the vendor's society together (fk_vendor_bank_changes_vendor)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vendors_id_society ON vendors (id, society_id);
 
 CREATE TABLE IF NOT EXISTS vendor_bank_changes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     society_id UUID NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
-    -- deferred: a new vendor's change is written before the vendor row itself (trg_vendor_bank_guard runs BEFORE INSERT)
-    vendor_id UUID NOT NULL REFERENCES vendors(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    vendor_id UUID NOT NULL,
     bank_name VARCHAR(128),
     account_number VARCHAR(64),
     ifsc VARCHAR(16),
@@ -2398,6 +2399,17 @@ CREATE TABLE IF NOT EXISTS vendor_bank_changes (
     decided_at TIMESTAMPTZ,
     reason TEXT
 );
+-- The change belongs to the vendor's own society: a change filed under one society can never point at another
+-- society's vendor. Deferred, so a vendor's society can be corrected in the same transaction as its changes.
+ALTER TABLE vendor_bank_changes DROP CONSTRAINT IF EXISTS vendor_bank_changes_vendor_id_fkey;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_vendor_bank_changes_vendor') THEN
+        ALTER TABLE vendor_bank_changes ADD CONSTRAINT fk_vendor_bank_changes_vendor
+            FOREIGN KEY (vendor_id, society_id) REFERENCES vendors (id, society_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+    END IF;
+END;
+$$;
 -- One waiting change per vendor
 CREATE UNIQUE INDEX IF NOT EXISTS uq_vendor_bank_change_pending ON vendor_bank_changes (vendor_id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_vendor_bank_changes_society ON vendor_bank_changes (society_id, status);
@@ -2405,21 +2417,63 @@ ALTER TABLE vendor_bank_changes ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS vendor_bank_changes_select ON vendor_bank_changes;
 CREATE POLICY vendor_bank_changes_select ON vendor_bank_changes
     FOR SELECT USING (is_platform_admin() OR is_committee_viewer(society_id));
--- written only by trg_vendor_bank_guard and decide_vendor_bank_change
+-- written only by the vendor bank triggers and decide_vendor_bank_change
 REVOKE INSERT, UPDATE, DELETE ON vendor_bank_changes FROM PUBLIC, anon, authenticated;
 
--- Holds new or changed bank details back as a pending change. Blanks, spaces and the IFSC's case are not a change,
--- so a form that saves the vendor's bank fields as they are asks for nothing. Only decide_vendor_bank_change (with
--- sahvaas.vendor_bank_apply on) writes the bank fields and bank_changed_at / bank_changed_by.
+-- Bank details as compared and stored: blanks, spaces and the IFSC's case are not a change
+CREATE OR REPLACE FUNCTION public.vendor_bank_values(p_bank_name TEXT, p_account_number TEXT, p_ifsc TEXT)
+RETURNS TEXT[] AS $$
+    SELECT ARRAY[
+        nullif(trim(regexp_replace(coalesce(p_bank_name, ''), '\s+', ' ', 'g')), ''),
+        nullif(regexp_replace(coalesce(p_account_number, ''), '\s+', '', 'g'), ''),
+        nullif(upper(regexp_replace(coalesce(p_ifsc, ''), '\s+', '', 'g')), '')]
+$$ LANGUAGE sql IMMUTABLE SET search_path = public;
+
+-- Files a pending change (replacing the one waiting, unless it asks the same) and tells the committee
+CREATE OR REPLACE FUNCTION public.file_vendor_bank_change(p_society_id UUID, p_vendor_id UUID, p_vendor_name TEXT, p_values TEXT[])
+RETURNS VOID AS $$
+DECLARE
+    v_pending vendor_bank_changes%ROWTYPE;
+    v_id UUID;
+BEGIN
+    SELECT * INTO v_pending FROM vendor_bank_changes
+    WHERE vendor_id = p_vendor_id AND status = 'pending' FOR UPDATE;
+    IF FOUND THEN
+        IF ARRAY[v_pending.bank_name, v_pending.account_number, v_pending.ifsc]::text[] IS NOT DISTINCT FROM p_values THEN
+            RETURN; -- the same change already waits
+        END IF;
+        -- a newer request replaces the waiting one
+        UPDATE vendor_bank_changes SET status = 'rejected', decided_at = now(), reason = 'Replaced by a newer change'
+        WHERE id = v_pending.id;
+    END IF;
+
+    INSERT INTO vendor_bank_changes (society_id, vendor_id, bank_name, account_number, ifsc, requested_by)
+    VALUES (p_society_id, p_vendor_id, p_values[1], p_values[2], p_values[3], auth.uid())
+    RETURNING id INTO v_id;
+
+    IF auth.uid() IS NOT NULL THEN
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+        VALUES (p_society_id, auth.uid(), 'vendor.bank_change_requested', 'vendor', p_vendor_id::text,
+                jsonb_build_object('change_id', v_id, 'bank_name', p_values[1], 'account_number', p_values[2], 'ifsc', p_values[3]));
+    END IF;
+    PERFORM notify_users(p_society_id, array_remove(committee_admin_ids(p_society_id), auth.uid()), 'vendor_bank',
+        'Bank details to approve: ' || p_vendor_name,
+        coalesce(nullif(concat_ws(', ', p_values[1], 'A/c ending ' || right(p_values[2], 4), 'IFSC ' || p_values[3]), ''),
+                 'Remove the bank details'),
+        'expenses', v_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.file_vendor_bank_change(UUID, UUID, TEXT, TEXT[]) FROM PUBLIC, anon, authenticated;
+
+-- Holds new or changed bank details back. Only decide_vendor_bank_change (with sahvaas.vendor_bank_apply on) writes
+-- the bank fields and bank_changed_at / bank_changed_by; a form that saves the bank fields as they are asks for nothing.
+-- On INSERT this only takes the details off the row and keeps them for trg_vendor_bank_request, which files the change
+-- once the row is really inserted (an INSERT ... ON CONFLICT DO NOTHING that names another society's vendor files nothing).
 -- Fires before or after trg_vendors_normalise in any order: that one touches only the GSTIN and PAN.
 CREATE OR REPLACE FUNCTION public.vendor_bank_guard()
 RETURNS TRIGGER AS $$
 DECLARE
-    v_name TEXT := nullif(trim(regexp_replace(coalesce(NEW.bank_name, ''), '\s+', ' ', 'g')), '');
-    v_account TEXT := nullif(regexp_replace(coalesce(NEW.account_number, ''), '\s+', '', 'g'), '');
-    v_ifsc TEXT := nullif(upper(regexp_replace(coalesce(NEW.ifsc, ''), '\s+', '', 'g')), '');
-    v_pending vendor_bank_changes%ROWTYPE;
-    v_id UUID;
+    v_new TEXT[] := vendor_bank_values(NEW.bank_name, NEW.account_number, NEW.ifsc);
 BEGIN
     IF coalesce(current_setting('sahvaas.vendor_bank_apply', true), '') = 'on' THEN
         RETURN NEW;
@@ -2431,49 +2485,20 @@ BEGIN
         NEW.ifsc := NULL;
         NEW.bank_changed_at := NULL;
         NEW.bank_changed_by := NULL;
-        IF v_name IS NULL AND v_account IS NULL AND v_ifsc IS NULL THEN
-            RETURN NEW;
-        END IF;
-    ELSE
-        NEW.bank_changed_at := OLD.bank_changed_at;
-        NEW.bank_changed_by := OLD.bank_changed_by;
-        IF (v_name, v_account, v_ifsc) IS NOT DISTINCT FROM (
-               nullif(trim(regexp_replace(coalesce(OLD.bank_name, ''), '\s+', ' ', 'g')), ''),
-               nullif(regexp_replace(coalesce(OLD.account_number, ''), '\s+', '', 'g'), ''),
-               nullif(upper(regexp_replace(coalesce(OLD.ifsc, ''), '\s+', '', 'g')), '')) THEN
-            NEW.bank_name := OLD.bank_name;
-            NEW.account_number := OLD.account_number;
-            NEW.ifsc := OLD.ifsc;
-            RETURN NEW;
-        END IF;
-        NEW.bank_name := OLD.bank_name;
-        NEW.account_number := OLD.account_number;
-        NEW.ifsc := OLD.ifsc;
+        -- for this row only, read (and cleared) by vendor_bank_request
+        PERFORM set_config('sahvaas.vendor_bank_' || replace(NEW.id::text, '-', ''),
+                           CASE WHEN array_remove(v_new, NULL) = '{}' THEN '' ELSE to_jsonb(v_new)::text END, true);
+        RETURN NEW;
     END IF;
 
-    SELECT * INTO v_pending FROM vendor_bank_changes WHERE vendor_id = NEW.id AND status = 'pending' FOR UPDATE;
-    IF FOUND THEN
-        IF (v_pending.bank_name, v_pending.account_number, v_pending.ifsc) IS NOT DISTINCT FROM (v_name, v_account, v_ifsc) THEN
-            RETURN NEW; -- the same change already waits
-        END IF;
-        -- a newer request replaces the waiting one
-        UPDATE vendor_bank_changes SET status = 'rejected', decided_at = now(), reason = 'Replaced by a newer change'
-        WHERE id = v_pending.id;
+    NEW.bank_changed_at := OLD.bank_changed_at;
+    NEW.bank_changed_by := OLD.bank_changed_by;
+    NEW.bank_name := OLD.bank_name;
+    NEW.account_number := OLD.account_number;
+    NEW.ifsc := OLD.ifsc;
+    IF v_new IS DISTINCT FROM vendor_bank_values(OLD.bank_name, OLD.account_number, OLD.ifsc) THEN
+        PERFORM file_vendor_bank_change(NEW.society_id, NEW.id, NEW.name, v_new);
     END IF;
-
-    INSERT INTO vendor_bank_changes (society_id, vendor_id, bank_name, account_number, ifsc, requested_by)
-    VALUES (NEW.society_id, NEW.id, v_name, v_account, v_ifsc, auth.uid())
-    RETURNING id INTO v_id;
-
-    IF auth.uid() IS NOT NULL THEN
-        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
-        VALUES (NEW.society_id, auth.uid(), 'vendor.bank_change_requested', 'vendor', NEW.id::text,
-                jsonb_build_object('change_id', v_id, 'bank_name', v_name, 'account_number', v_account, 'ifsc', v_ifsc));
-    END IF;
-    PERFORM notify_users(NEW.society_id, array_remove(committee_admin_ids(NEW.society_id), auth.uid()), 'vendor_bank',
-        'Bank details to approve: ' || NEW.name,
-        coalesce(nullif(concat_ws(', ', v_name, 'A/c ending ' || right(v_account, 4), 'IFSC ' || v_ifsc), ''), 'Remove the bank details'),
-        'expenses', v_id);
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
@@ -2482,6 +2507,28 @@ REVOKE ALL ON FUNCTION public.vendor_bank_guard() FROM PUBLIC, anon, authenticat
 DROP TRIGGER IF EXISTS trg_vendor_bank_guard ON vendors;
 CREATE TRIGGER trg_vendor_bank_guard BEFORE INSERT OR UPDATE ON vendors
     FOR EACH ROW EXECUTE FUNCTION public.vendor_bank_guard();
+
+-- A new vendor's bank details, kept by vendor_bank_guard, become its first pending change
+CREATE OR REPLACE FUNCTION public.vendor_bank_request()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_key TEXT := 'sahvaas.vendor_bank_' || replace(NEW.id::text, '-', '');
+    v_kept TEXT := coalesce(current_setting(v_key, true), '');
+BEGIN
+    IF v_kept = '' THEN
+        RETURN NULL;
+    END IF;
+    PERFORM set_config(v_key, '', true);
+    PERFORM file_vendor_bank_change(NEW.society_id, NEW.id, NEW.name,
+        ARRAY(SELECT x #>> '{}' FROM jsonb_array_elements(v_kept::jsonb) WITH ORDINALITY AS t(x, n) ORDER BY n));
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.vendor_bank_request() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_vendor_bank_request ON vendors;
+CREATE TRIGGER trg_vendor_bank_request AFTER INSERT ON vendors
+    FOR EACH ROW EXECUTE FUNCTION public.vendor_bank_request();
 
 -- The committee approves or rejects a pending change; whoever asked for it cannot decide it (unless they are the
 -- society's only committee member, as with bills: an approval cannot get stuck). Approving writes the details and
@@ -2494,16 +2541,19 @@ DECLARE
     v_reason TEXT := nullif(trim(regexp_replace(coalesce(p_reason, ''), '\s+', ' ', 'g')), '');
     v_status TEXT := CASE WHEN p_approve THEN 'approved' ELSE 'rejected' END;
 BEGIN
-    -- the vendor is locked first, as an edit (and so trg_vendor_bank_guard) does
-    SELECT v.* INTO v_vendor FROM vendors v WHERE v.id = (SELECT vendor_id FROM vendor_bank_changes WHERE id = p_change_id)
-    FOR UPDATE;
-    SELECT * INTO v_c FROM vendor_bank_changes WHERE id = p_change_id FOR UPDATE;
+    SELECT * INTO v_c FROM vendor_bank_changes WHERE id = p_change_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Bank detail change not found';
     END IF;
     IF NOT is_society_approver(v_c.society_id) THEN
         RAISE EXCEPTION 'Only the society committee can approve bank details';
     END IF;
+    -- the vendor (of the change's own society) is locked before the change, as an edit (trg_vendor_bank_guard) does
+    SELECT * INTO v_vendor FROM vendors WHERE id = v_c.vendor_id AND society_id = v_c.society_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Vendor not found';
+    END IF;
+    SELECT * INTO v_c FROM vendor_bank_changes WHERE id = p_change_id FOR UPDATE;
     IF p_approve IS NULL THEN
         RAISE EXCEPTION 'Choose approve or reject';
     END IF;
@@ -2521,7 +2571,7 @@ BEGIN
         PERFORM set_config('sahvaas.vendor_bank_apply', 'on', true);
         UPDATE vendors SET bank_name = v_c.bank_name, account_number = v_c.account_number, ifsc = v_c.ifsc,
             bank_changed_at = now(), bank_changed_by = v_c.requested_by
-        WHERE id = v_c.vendor_id;
+        WHERE id = v_c.vendor_id AND society_id = v_c.society_id;
         PERFORM set_config('sahvaas.vendor_bank_apply', 'off', true);
     END IF;
     UPDATE vendor_bank_changes SET status = v_status, decided_by = auth.uid(), decided_at = now(), reason = v_reason
