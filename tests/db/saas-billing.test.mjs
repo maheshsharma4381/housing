@@ -63,7 +63,7 @@ test('every new society starts on a 30-day trial with all features and no ads', 
   assert.equal(plan.plan_code, 'trial');
   assert.equal(plan.in_trial, true);
   assert.equal(plan.show_ads, false);
-  assert.equal(plan.features.length, 6);
+  assert.equal(plan.features.length, 7); // 052: the trial lists the Manager too
   await assert.rejects(q(ids.resident, 'SELECT public.society_plan($1)', [ids.A.id]), /Only the society committee/);
 });
 
