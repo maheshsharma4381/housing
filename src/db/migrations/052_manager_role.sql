@@ -164,11 +164,48 @@ CREATE TRIGGER trg_member_invite_manager_plan
     BEFORE INSERT OR UPDATE OF role, status ON member_invites
     FOR EACH ROW EXECUTE FUNCTION public.trg_member_invite_manager_plan();
 
+-- Only the committee roles may invite themselves (e.g. "Add own flat"). A Manager or a ticked member who could
+-- would get a resident row that outlives their access, and become a flat's owner without the committee.
+CREATE OR REPLACE FUNCTION public.trg_member_invite_not_self()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_email TEXT;
+    v_mobile TEXT;
+BEGIN
+    IF auth.uid() IS NULL OR NEW.status <> 'pending' OR is_platform_admin() OR is_society_approver(NEW.society_id) THEN
+        RETURN NEW;
+    END IF;
+    SELECT lower(email) INTO v_email FROM auth.users WHERE id = auth.uid();
+    v_mobile := normalize_mobile(current_verified_phone());
+    IF (v_email IS NOT NULL AND lower(NEW.email) = v_email)
+       OR (v_mobile IS NOT NULL AND normalize_mobile(NEW.mobile) = v_mobile) THEN
+        RAISE EXCEPTION 'Ask the committee to add you to a flat.';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_member_invite_not_self() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_member_invite_not_self ON member_invites;
+CREATE TRIGGER trg_member_invite_not_self
+    BEFORE INSERT OR UPDATE ON member_invites
+    FOR EACH ROW EXECUTE FUNCTION public.trg_member_invite_not_self();
+
 -- from 031_joining_link.sql; + the membership takes the invite's access-until date (claim_my_invites and
--- respond_to_invite both accept through here)
+-- respond_to_invite both accept through here); + an invite someone sent themselves is accepted only while they
+-- are on the committee (rows from before trg_member_invite_not_self)
 CREATE OR REPLACE FUNCTION public.accept_member_invite_row(p_invite member_invites, p_uid UUID)
 RETURNS VOID AS $$
 BEGIN
+    IF p_invite.invited_by = p_uid AND NOT EXISTS (
+        SELECT 1 FROM society_memberships m
+        JOIN societies s ON s.id = m.society_id AND s.is_active = true
+        WHERE m.society_id = p_invite.society_id AND m.user_id = p_uid AND m.is_active = true
+          AND m.role IN ('society_admin', 'secretary', 'chairman', 'treasurer')
+    ) THEN
+        RAISE EXCEPTION 'Ask the committee to add you to a flat.';
+    END IF;
+
     IF EXISTS (
         SELECT 1 FROM society_memberships
         WHERE society_id = p_invite.society_id AND user_id = p_uid
