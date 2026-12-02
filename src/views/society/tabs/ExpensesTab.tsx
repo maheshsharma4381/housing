@@ -6,11 +6,12 @@ import { formatINR } from '../../../lib/inr';
 import { deleteSocietyFile, openSocietyFile, uploadSocietyFile } from '../../../lib/storage';
 import { assetTypeLabel } from '../../../lib/tds';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/banks';
+import { rejectedBillPatch } from '../../../lib/rejected-bill';
 import { Banner } from '../../../components/Banner';
 import { EmptyState } from '../../../components/EmptyState';
 import { ExpenseBillForm } from './ExpenseBillForm';
 import { VendorList } from '../../../components/VendorList';
-import { BillType, Expense, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
+import { BillType, Expense, TdsSuggestion, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
 import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning, Store, X, Pencil, Send } from 'lucide-react';
 import { promptDialog } from '../../../components/ui/feedback';
 
@@ -70,7 +71,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const [challan, setChallan] = useState<{ number: string; amount: number; date: string; month: string; section: string; bank: string } | null>(null);
   const [banks, setBanks] = useState<BankLedger[]>([]);
   const [attaching, setAttaching] = useState<{ id: string; file: File | null; invoiceNumber: string; date: string } | null>(null);
-  const [fixing, setFixing] = useState<{ id: string; title: string; invoiceNumber: string; invoiceDate: string; subtotal: number; gst: number; tds: number } | null>(null);
+  const [fixing, setFixing] = useState<{ id: string; title: string; invoiceNumber: string; invoiceDate: string; subtotal: number; gst: number; tds: number; tdsReason: string; tdsTouched: boolean; bill: Expense } | null>(null);
+  const [fixSuggestion, setFixSuggestion] = useState<TdsSuggestion | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -155,16 +157,35 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const startFix = (exp: Expense) => setFixing(fixing?.id === exp.id ? null : {
     id: exp.id, title: exp.title, invoiceNumber: exp.invoice_number ?? '', invoiceDate: exp.invoice_date ?? '',
     subtotal: Number(exp.subtotal), gst: Number(exp.gst_amount), tds: Number(exp.tds_amount),
+    tdsReason: exp.tds_override_reason ?? '', tdsTouched: false, bill: exp,
   });
+
+  // TDS is worked out again for the corrected amount, like when the bill was first made
+  const fixId = fixing?.id; const fixSubtotal = fixing?.subtotal; const fixDate = fixing?.invoiceDate; const fixBill = fixing?.bill;
+  useEffect(() => {
+    setFixSuggestion(null);
+    if (!supabase || !fixId || !fixBill || !fixSubtotal || fixSubtotal <= 0) return;
+    const client = supabase;
+    const timer = setTimeout(async () => {
+      const { data, error: rpcErr } = await client.rpc('suggest_tds', {
+        p_society_id: societyId, p_vendor_id: fixBill.vendor_id || null, p_category: fixBill.category, p_taxable: fixSubtotal,
+        p_invoice_date: fixDate || null, p_tds_nature: fixBill.category === 'other' ? fixBill.tds_nature || null : null,
+      });
+      if (rpcErr) return;
+      const sug = data as TdsSuggestion;
+      setFixSuggestion(sug);
+      setFixing(f => (f && f.id === fixId && !f.tdsTouched ? { ...f, tds: Number(sug.amount) || 0 } : f));
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [societyId, fixId, fixSubtotal, fixDate, fixBill]);
 
   const saveFix = async (exp: Expense) => {
     if (!supabase || !fixing) return;
-    if (fixing.title.trim().length < 3 || fixing.subtotal <= 0) return setError('Add what the bill is for and the amount.');
+    const r = rejectedBillPatch(exp, fixing, fixSuggestion);
+    if ('error' in r) return setError(r.error);
+    setError(null);
     setBusy(exp.id);
-    const { data, error: updErr } = await supabase.from('expenses').update({
-      title: fixing.title.trim(), invoice_number: fixing.invoiceNumber.trim() || null, invoice_date: fixing.invoiceDate || null,
-      subtotal: fixing.subtotal, gst_amount: fixing.gst, tds_amount: fixing.tds,
-    }).eq('id', exp.id).select('id');
+    const { data, error: updErr } = await supabase.from('expenses').update(r.patch).eq('id', exp.id).select('id');
     setBusy(null);
     if (updErr) return setError(updErr.message);
     if (!data?.length) return setError('You cannot change this bill.');
@@ -495,7 +516,11 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       <label className="space-y-1"><span className="text-fg-muted">GST (₹)</span>
                         <input type="number" min={0} step="0.01" value={fixing.gst || ''} onChange={e => setFixing({ ...fixing, gst: Number(e.target.value) })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">TDS (₹)</span>
-                        <input type="number" min={0} step="1" value={fixing.tds || ''} onChange={e => setFixing({ ...fixing, tds: Number(e.target.value) })} className={inputClass} /></label>
+                        <input type="number" min={0} step="1" value={fixing.tds || ''} onChange={e => setFixing({ ...fixing, tds: Number(e.target.value), tdsTouched: true })} className={inputClass} /></label>
+                      {fixSuggestion && fixing.tds !== Number(fixSuggestion.amount) && (
+                        <label className="col-span-2 sm:col-span-3 space-y-1"><span className="text-fg-muted">Why is TDS different? (worked out: {formatINR(Number(fixSuggestion.amount))})</span>
+                          <input value={fixing.tdsReason} onChange={e => setFixing({ ...fixing, tdsReason: e.target.value })} className={inputClass} /></label>
+                      )}
                     </div>
                     <div className="flex gap-2">
                       <button onClick={() => saveFix(exp)} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save changes</button>
