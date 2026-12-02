@@ -23,11 +23,24 @@ export function findInboxItem(items: InboxItem[], refId: string): InboxItem | un
   return items.find(i => i.id === refId);
 }
 
-/** A notification can belong to another society than the one on screen: stay, switch to it, or (no access there) just open the tab. */
-export function societyRoute(notificationSociety: string | null | undefined, activeSociety: string | undefined, memberOf: string[]): 'here' | 'switch' | 'no-access' {
+/**
+ * A notification can belong to another society than the one on screen.
+ * here: stay. switch: a committee or Manager seat there, open that society's dashboard. resident: only a flat there, go to the resident page.
+ * no-access: no membership there, just open the tab in the current society.
+ */
+export function societyRoute(
+  notificationSociety: string | null | undefined, activeSociety: string | undefined,
+  memberships: { society_id: string; committee: boolean }[],
+): 'here' | 'switch' | 'resident' | 'no-access' {
   if (!notificationSociety || notificationSociety === activeSociety) return 'here';
-  return memberOf.includes(notificationSociety) ? 'switch' : 'no-access';
+  const mine = memberships.filter(m => m.society_id === notificationSociety);
+  if (mine.length === 0) return 'no-access';
+  return mine.some(m => m.committee) ? 'switch' : 'resident';
 }
+
+/** A queued notification may be routed only when that society is the active one and its mode (worker / plan) has been read for it. */
+export const queuedReady = (queuedSociety: string, activeSociety: string | undefined, modeSociety: string | null) =>
+  queuedSociety === activeSociety && modeSociety === queuedSociety;
 
 /** Only a bill (or a bank change) always has its id in the inbox while waiting, so only there a miss means "already done". */
 export const missMeansDone = (link: string) => link === 'expenses';

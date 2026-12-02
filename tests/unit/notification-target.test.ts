@@ -25,12 +25,22 @@ test('findInboxItem matches by id and misses a decided item', () => {
   assert.equal(findInboxItem(items, 'zz'), undefined);
 });
 
-test('a notification from another society switches to it only when the user belongs there', async () => {
+test('societyRoute: here, switch, resident, no-access', async () => {
   const { societyRoute } = await import('../../src/lib/notification-target.ts');
-  assert.equal(societyRoute('s1', 's1', ['s1', 's2']), 'here');
-  assert.equal(societyRoute(null, 's1', ['s1']), 'here');
-  assert.equal(societyRoute('s2', 's1', ['s1', 's2']), 'switch');
-  assert.equal(societyRoute('s3', 's1', ['s1', 's2']), 'no-access');
+  const mine = [{ society_id: 's1', committee: true }, { society_id: 's2', committee: true }, { society_id: 's4', committee: false }];
+  assert.equal(societyRoute('s1', 's1', mine), 'here');
+  assert.equal(societyRoute(null, 's1', mine), 'here');
+  assert.equal(societyRoute('s2', 's1', mine), 'switch');
+  assert.equal(societyRoute('s4', 's1', mine), 'resident');
+  assert.equal(societyRoute('s3', 's1', mine), 'no-access');
+});
+
+test('queuedReady waits for the society and its mode', async () => {
+  const { queuedReady } = await import('../../src/lib/notification-target.ts');
+  assert.equal(queuedReady('s2', 's2', 's2'), true);
+  assert.equal(queuedReady('s2', 's1', 's1'), false);
+  assert.equal(queuedReady('s2', 's2', null), false);
+  assert.equal(queuedReady('s2', 's2', 's1'), false);
 });
 
 test('only a bill miss means already done', async () => {

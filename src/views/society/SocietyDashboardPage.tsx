@@ -33,7 +33,7 @@ import { canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, 
 import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
 import { toast } from '../../components/ui/feedback';
-import { targetFor, societyRoute, missMeansDone } from '../../lib/notification-target';
+import { targetFor, societyRoute, queuedReady, missMeansDone } from '../../lib/notification-target';
 import { CommitteeHome } from '../../components/committee/CommitteeHome';
 import { PollsList } from '../../components/PollsList';
 import { StaffRegister } from '../../components/StaffRegister';
@@ -171,16 +171,19 @@ export const SocietyDashboardPage: React.FC = () => {
   // is_valid_manager; society_has_worker raises for a Manager, so only committee roles call it.
   const [hasWorker, setHasWorker] = useState<boolean | null>(null);
   const [managerValid, setManagerValid] = useState<boolean | null>(null);
+  // the society the two answers above belong to (they are reset in an effect, so for one render they can be the last society's)
+  const [modeSociety, setModeSociety] = useState<string | null>(null);
   useEffect(() => {
     setHasWorker(null);
     setManagerValid(null);
+    setModeSociety(null);
     if (!supabase || !societyId || !role) return;
     let live = true;
     if (role === 'manager') {
-      if (managerEnded) { setManagerValid(false); return; }
-      supabase.rpc('is_valid_manager', { p_society_id: societyId }).then(({ data }) => { if (live) setManagerValid(data === true); });
+      if (managerEnded) { setManagerValid(false); setModeSociety(societyId); return; }
+      supabase.rpc('is_valid_manager', { p_society_id: societyId }).then(({ data }) => { if (live) { setManagerValid(data === true); setModeSociety(societyId); } });
     } else {
-      supabase.rpc('society_has_worker', { p_society_id: societyId }).then(({ data }) => { if (live) setHasWorker(data === true); });
+      supabase.rpc('society_has_worker', { p_society_id: societyId }).then(({ data }) => { if (live) { setHasWorker(data === true); setModeSociety(societyId); } });
     }
     return () => { live = false; };
   }, [societyId, role, managerEnded]);
@@ -305,28 +308,37 @@ export const SocietyDashboardPage: React.FC = () => {
     if (NAV_ITEMS.some(item => item.id === tab)) goTo(tab);
   };
   // A notification about one item: the approver's Home opens it, a bill in Vendor bills is shown and highlighted
-  const approverHome = Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && workPick === 'work');
+  const homeFor = (pick: WorkMode) => Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && pick === 'work');
   const [pendingOpen, setPendingOpen] = useState<{ link: string; refId: string } | null>(null);
   const [focusBill, setFocusBill] = useState<string | null>(null);
-  const [queued, setQueued] = useState<{ link: string; refId?: string | null } | null>(null);
+  const [queued, setQueued] = useState<{ link: string; refId?: string | null; society: string } | null>(null);
   const openFromNotification = (link: string, refId?: string | null, notificationSociety?: string | null) => {
-    const where = societyRoute(notificationSociety, societyId, societyMemberships.filter(m => m.is_active).map(m => m.society_id));
+    const where = societyRoute(notificationSociety, societyId,
+      societyMemberships.filter(m => m.is_active && !m.ended).map(m => ({ society_id: m.society_id, committee: COMMITTEE_ROLES.includes(m.role) })));
     if (where === 'switch' && notificationSociety) {
-      // the other society loads first; the same routing then runs there
-      setQueued({ link, refId });
+      // the other society loads first; the same routing then runs there, once its mode is read
+      setQueued({ link, refId, society: notificationSociety });
       selectSociety(notificationSociety);
       return;
     }
-    routeNotification(link, refId);
+    if (where === 'resident' && notificationSociety) {
+      selectSociety(notificationSociety);
+      navigate('/resident');
+      return;
+    }
+    // no access there: the tab in this society, never an inbox lookup
+    if (where === 'no-access') return openTabFor(link);
+    routeNotification(link, refId, workPick);
   };
   useEffect(() => {
-    if (!queued || !role) return;
+    if (!queued || !queuedReady(queued.society, societyId, modeSociety)) return;
     setQueued(null);
-    routeNotification(queued.link, queued.refId);
+    // the pick is read from storage for that society: the state still holds the last society's until the next render
+    routeNotification(queued.link, queued.refId, readWorkMode(queued.society));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queued, societyId, role]);
-  const routeNotification = (link: string, refId?: string | null) => {
-    const target = targetFor(link, refId, approverHome);
+  }, [queued, societyId, modeSociety]);
+  const routeNotification = (link: string, refId: string | null | undefined, pick: WorkMode) => {
+    const target = targetFor(link, refId, homeFor(pick));
     if (target.to === 'inbox') {
       setSeeAll(false);
       setActiveTab('home');
