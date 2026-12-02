@@ -9,7 +9,7 @@ import { assetTypeOptions, type AssetTypeRow } from '../../../lib/asset-types';
 import type { ExtractedInvoice } from '../../../lib/invoice-extract';
 import { AssetAccountCode, BillType, TdsSuggestion, Vendor } from '../../../types/database';
 import { Banner } from '../../../components/Banner';
-import { FileUp, Loader2, ReceiptIndianRupee as Receipt, Sparkles, Store, Camera } from 'lucide-react';
+import { FileUp, Loader2, ReceiptIndianRupee as Receipt, Sparkles, Store, Camera, X } from 'lucide-react';
 
 type Mode = 'invoice' | 'pending' | 'none';
 type Source = 'invoice' | 'rule' | 'you';
@@ -312,8 +312,10 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
                 <option value="">No vendor</option>
                 {vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
               </select>
-              <button type="button" onClick={() => setNewVendor(v => v ? null : { name: '', phone: '', gstin: '', pan: '' })} title="Add vendor"
-                className="px-2.5 rounded-xl bg-surface-muted text-fg hover:text-fg cursor-pointer"><Store className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setNewVendor(v => v ? null : { name: '', phone: '', gstin: '', pan: '' })}
+                className="shrink-0 px-3 rounded-xl bg-surface-muted hover:bg-border text-fg text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+                {newVendor ? <X className="w-4 h-4" /> : <Store className="w-4 h-4" />} {newVendor ? 'Close' : 'Add vendor'}
+              </button>
             </div>
             {vendor && (
               <div className="text-fg-subtle">
