@@ -10,7 +10,10 @@ import { OwnerContactEdit, OwnerPaste } from '../../../components/OwnerContacts'
 import { formatMobile } from '../../../lib/mobile';
 import { Unit } from '../../../types/database';
 import { AddFlatForm } from '../../../components/AddFlatForm';
+import { EditFlatForm, DeleteFlat } from '../../../components/EditFlat';
 import { Building2, Upload, FileDown, AlertCircle, CheckCircle2, Loader2, X, ClipboardPaste, Plus } from 'lucide-react';
+
+type PanelKind = 'owners' | 'change' | 'contact' | 'edit' | 'delete';
 
 interface UnitsTabProps {
   societyId: string;
@@ -23,8 +26,8 @@ interface UnitsTabProps {
 }
 
 export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, units, loading, onChanged, canManage = false }) => {
-  const [panel, setPanel] = useState<{ unitId: string; kind: 'owners' | 'change' | 'contact' } | null>(null);
-  const toggle = (unitId: string, kind: 'owners' | 'change' | 'contact') =>
+  const [panel, setPanel] = useState<{ unitId: string; kind: PanelKind } | null>(null);
+  const toggle = (unitId: string, kind: PanelKind) =>
     setPanel(p => (p && p.unitId === unitId && p.kind === kind ? null : { unitId, kind }));
   const [showImport, setShowImport] = useState(false);
   const [showPaste, setShowPaste] = useState(false);
@@ -218,7 +221,17 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
                   <button onClick={() => toggle(u.id, 'owners')} className="text-brand hover:underline cursor-pointer">Owners</button>
                   {canManage && <button onClick={() => toggle(u.id, 'contact')} className="text-brand hover:underline cursor-pointer">Owner mobile</button>}
                   {canManage && <button onClick={() => toggle(u.id, 'change')} className="text-brand hover:underline cursor-pointer">Owner change</button>}
+                  {canManage && <button onClick={() => toggle(u.id, 'edit')} className="text-brand hover:underline cursor-pointer">Edit</button>}
+                  {canManage && <button onClick={() => toggle(u.id, 'delete')} className="text-danger hover:underline cursor-pointer">Delete</button>}
                 </div>
+                {panel?.unitId === u.id && panel.kind === 'edit' && (
+                  <EditFlatForm flat={u} units={units} onCancel={() => setPanel(null)}
+                    onSaved={msg => { setPanel(null); setRpcError(null); setResult(msg); onChanged(); }} />
+                )}
+                {panel?.unitId === u.id && panel.kind === 'delete' && (
+                  <DeleteFlat flat={u} onCancel={() => setPanel(null)}
+                    onDeleted={msg => { setPanel(null); setRpcError(null); setResult(msg); onChanged(); }} />
+                )}
                 {panel?.unitId === u.id && panel.kind === 'owners' && <OwnerHistory societyId={societyId} unitId={u.id} />}
                 {panel?.unitId === u.id && panel.kind === 'contact' && (
                   <OwnerContactEdit
