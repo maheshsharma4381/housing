@@ -1,0 +1,148 @@
+// 052: a Manager (society staff or an agency) does the society's work; the committee approves.
+// A Manager needs the Basic or Pro plan and stops working when their access date passes.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDb, createUser, asUser } from './harness.mjs';
+
+let db;
+let ids;
+
+const q = async (user, sql, params = []) => (await asUser(db, user, (tx) => tx.query(sql, params))).rows;
+const val = async (user, sql, params = []) => Object.values((await q(user, sql, params))[0])[0];
+
+const setPlan = (societyId, code) => db.query(
+  `UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = $2), status = 'active',
+     trial_ends_on = current_date - 1, current_period_start = current_date - 1,
+     current_period_end = CASE WHEN $2 = 'free' THEN NULL ELSE current_date + 300 END
+   WHERE society_id = $1`, [societyId, code]);
+
+const inviteManager = (by, societyId, email, until = null) => q(by,
+  `INSERT INTO member_invites (society_id,email,role,invited_by,access_until) VALUES ($1,$2,'manager',$3,$4)`,
+  [societyId, email, by, until]);
+
+const newSociety = async (secretary, email, name) => asUser(db, secretary, async (tx) => {
+  const id = (await tx.query(`SELECT public.create_society($1,'Road','Pune','Maharashtra','411001',$2,'9876543210') AS id`,
+    [name, email])).rows[0].id;
+  await tx.query('SELECT public.bulk_upsert_units($1,$2)', [id, JSON.stringify([{ unit_number: '101' }])]);
+  return id;
+});
+
+before(async () => {
+  db = await createDb();
+  const secretary = await createUser(db, 'sec@mgr.test');
+  const societyId = await newSociety(secretary, 'sec@mgr.test', 'Manager Heights');
+  await asUser(db, secretary, async (tx) => {
+    await tx.query(`INSERT INTO member_invites (society_id,email,role,unit_id,invited_by)
+      SELECT $1,'res@mgr.test','resident_owner',id,$2 FROM units WHERE society_id=$1 AND unit_number='101'`, [societyId, secretary]);
+    await tx.query(`INSERT INTO member_invites (society_id,email,role,invited_by) VALUES ($1,'tre@mgr.test','treasurer',$2)`,
+      [societyId, secretary]);
+  });
+  const resident = await createUser(db, 'res@mgr.test');
+  const treasurer = await createUser(db, 'tre@mgr.test');
+  for (const u of [resident, treasurer]) await asUser(db, u, (tx) => tx.query('SELECT public.claim_my_invites()'));
+  const u101 = (await db.query(`SELECT id FROM units WHERE society_id=$1 AND unit_number='101'`, [societyId])).rows[0].id;
+  await setPlan(societyId, 'free');
+  ids = { societyId, secretary, resident, treasurer, u101 };
+});
+
+test('a Manager can only be invited on Basic or Pro, by the committee', async () => {
+  await assert.rejects(inviteManager(ids.secretary, ids.societyId, 'mgr@mgr.test'), /Basic or Pro/);
+
+  await setPlan(ids.societyId, 'basic');
+  await inviteManager(ids.secretary, ids.societyId, 'mgr@mgr.test', '2099-12-31');
+  ids.manager = await createUser(db, 'mgr@mgr.test');
+  assert.equal(await val(ids.manager, 'SELECT public.claim_my_invites()'), 1);
+  const m = (await db.query(`SELECT role, access_until::text FROM society_memberships WHERE society_id=$1 AND user_id=$2`,
+    [ids.societyId, ids.manager])).rows[0];
+  assert.deepEqual(m, { role: 'manager', access_until: '2099-12-31' });
+
+  // the Manager cannot bring in another Manager, and a resident cannot either
+  await assert.rejects(inviteManager(ids.manager, ids.societyId, 'mgr2@mgr.test'), /row-level security/);
+  await assert.rejects(inviteManager(ids.resident, ids.societyId, 'mgr2@mgr.test'), /row-level security/);
+  // the Treasurer is committee: may invite a Manager
+  await inviteManager(ids.treasurer, ids.societyId, 'mgr3@mgr.test');
+  assert.equal(await val(ids.manager, 'SELECT public.can_invite_role($1,$2)', [ids.societyId, 'manager']), false);
+  assert.equal(await val(ids.treasurer, 'SELECT public.can_invite_role($1,$2)', [ids.societyId, 'manager']), true);
+});
+
+test('a Manager does the work: flats, vendor bills, payment verify, ledgers', async () => {
+  assert.equal(await val(ids.manager, 'SELECT public.is_society_admin($1)', [ids.societyId]), true);
+  assert.equal(await val(ids.manager, 'SELECT public.is_committee_viewer($1)', [ids.societyId]), true);
+  assert.equal(await val(ids.manager, 'SELECT public.is_society_approver($1)', [ids.societyId]), false);
+  // the committee keeps its rights while a Manager exists
+  assert.equal(await val(ids.secretary, 'SELECT public.is_society_admin($1)', [ids.societyId]), true);
+  assert.equal(await val(ids.secretary, 'SELECT public.is_society_approver($1)', [ids.societyId]), true);
+  assert.equal(await val(ids.resident, 'SELECT public.is_society_admin($1)', [ids.societyId]), false);
+
+  await q(ids.manager, 'SELECT public.bulk_upsert_units($1,$2)', [ids.societyId, JSON.stringify([{ unit_number: '102' }])]);
+  assert.equal((await q(ids.manager, 'SELECT id FROM units WHERE society_id=$1', [ids.societyId])).length, 2);
+
+  await q(ids.manager, `INSERT INTO expenses (society_id, category, title, subtotal) VALUES ($1,'security','Guards',10000)`,
+    [ids.societyId]);
+
+  const pay = (await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, status)
+    VALUES ($1,$2,$3,'PAY-MGR00001',500,'412345678901','pending_verification') RETURNING id`,
+  [ids.societyId, ids.u101, ids.resident])).rows[0].id;
+  assert.equal((await val(ids.manager, 'SELECT public.verify_payment($1, true)', [pay])).status, 'verified');
+
+  assert.equal(await val(ids.manager, 'SELECT public.can_manage_accounts($1)', [ids.societyId]), true);
+});
+
+test('a Manager whose access ended, or whose society left Basic/Pro, can do nothing', async () => {
+  const cannot = async () => {
+    assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), false);
+    assert.equal(await val(ids.manager, 'SELECT public.is_society_admin($1)', [ids.societyId]), false);
+    assert.equal(await val(ids.manager, 'SELECT public.is_committee_viewer($1)', [ids.societyId]), false);
+    assert.equal(await val(ids.manager, 'SELECT public.can_manage_accounts($1)', [ids.societyId]), false);
+    assert.equal((await q(ids.manager, 'SELECT id FROM units WHERE society_id=$1', [ids.societyId])).length, 0);
+    await assert.rejects(q(ids.manager, `INSERT INTO expenses (society_id, category, title, subtotal) VALUES ($1,'security','Guards',1)`,
+      [ids.societyId]), /row-level security/);
+  };
+  const setUntil = (until) => db.query(`UPDATE society_memberships SET access_until = ${until} WHERE society_id=$1 AND user_id=$2`,
+    [ids.societyId, ids.manager]);
+
+  // access runs through its last day
+  await setUntil('current_date');
+  assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
+  await setUntil('current_date - 1');
+  await cannot();
+
+  await setUntil('NULL');
+  assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
+  await setPlan(ids.societyId, 'free');
+  await cannot();
+  // the committee keeps its work rights on Free
+  assert.equal(await val(ids.secretary, 'SELECT public.is_society_admin($1)', [ids.societyId]), true);
+
+  await setPlan(ids.societyId, 'pro');
+  assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
+});
+
+test('society_has_worker is false until a Manager or a ticked member exists', async () => {
+  const sec = await createUser(db, 'sec@worker.test');
+  const sid = await newSociety(sec, 'sec@worker.test', 'Worker Heights');
+  await setPlan(sid, 'basic');
+  const worker = () => val(sec, 'SELECT public.society_has_worker($1)', [sid]);
+
+  assert.equal(await worker(), false);
+  await assert.rejects(val(ids.resident, 'SELECT public.society_has_worker($1)', [sid]), /committee/);
+
+  // the Secretary ticks "Does the society's work" for themself
+  await q(sec, 'SELECT public.set_accountant($1,$2,true)', [sid, sec]);
+  assert.equal(await worker(), true);
+  await q(sec, 'SELECT public.set_accountant($1,$2,false)', [sid, sec]);
+  assert.equal(await worker(), false);
+
+  await inviteManager(sec, sid, 'agency@worker.test');
+  const agency = await createUser(db, 'agency@worker.test');
+  await q(agency, 'SELECT public.claim_my_invites()');
+  assert.equal(await worker(), true);
+  // the Manager asks too (they are a committee viewer)
+  assert.equal(await val(agency, 'SELECT public.society_has_worker($1)', [sid]), true);
+
+  await db.query(`UPDATE society_memberships SET access_until = current_date - 1 WHERE society_id=$1 AND user_id=$2`, [sid, agency]);
+  assert.equal(await worker(), false);
+  await db.query(`UPDATE society_memberships SET access_until = NULL WHERE society_id=$1 AND user_id=$2`, [sid, agency]);
+  await setPlan(sid, 'free');
+  assert.equal(await worker(), false);
+});

@@ -127,18 +127,20 @@ test('NEFT payments are marked by the platform admin; free months extend the per
   assert.equal((await sub(ids.B.id)).tier_code, 'basic');
 });
 
-test('plans: Free and Basic differ only in ads; Pro unchanged', async () => {
+test('plans: Free and Basic differ only in ads and the Manager; Pro has the Manager too', async () => {
   const rows = Object.fromEntries((await db.query(
     `SELECT tier_code, feature_keys, features_included, description, show_ads FROM subscription_plans WHERE tier_code IN ('free','basic','pro')`
   )).rows.map((p) => [p.tier_code, p]));
   assert.deepEqual(rows.free.feature_keys, ['ca_portal', 'asset_register']);
-  assert.deepEqual(rows.basic.feature_keys, ['ca_portal', 'asset_register']);
+  // 052: a Manager is a Basic / Pro feature
+  assert.deepEqual(rows.basic.feature_keys, ['ca_portal', 'asset_register', 'manager']);
   assert.deepEqual([rows.free.show_ads, rows.basic.show_ads], [true, false]);
   assert.deepEqual(rows.free.features_included, ['Billing & UPI collection', 'Receipts', 'Notices & tickets', 'Double-entry books', 'CA & auditor portal', 'Asset register & depreciation']);
   assert.equal(rows.free.description, 'Everything to run the society, including the CA portal. Residents see a few local offers.');
   assert.deepEqual(rows.basic.features_included, ['Everything in Free', 'No ads']);
   assert.equal(rows.basic.description, 'Everything in Free, without ads.');
-  assert.equal(rows.pro.feature_keys.length, 6);
+  assert.equal(rows.pro.feature_keys.length, 7);
+  assert.ok(rows.pro.feature_keys.includes('manager'));
   assert.equal(rows.pro.features_included[0], 'Everything in Basic');
 });
 
