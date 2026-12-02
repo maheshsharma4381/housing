@@ -69,6 +69,8 @@ test('a Manager cannot pass any decision, payment or governance function', async
       period_start, period_end, billable_units, rate, months_charged, gross, taxable, gst_rate, gst_amount, total, seller, bill_to, due_on)
     SELECT 'SV-T0001', $1, id, 'pro', 'annual', 'upgrade', current_date, current_date + 300, 2, 10, 12, 240, 240, 18, 43.2, 283.2,
            '{}', '{}', current_date + 15 FROM subscription_plans WHERE tier_code = 'pro' RETURNING id`, [s])).rows[0].id;
+  const shifting = (await db.query(`INSERT INTO shiftings (society_id, unit_id, direction, shift_date, shift_time, deposit_amount, deposit_status)
+    VALUES ($1,$2,'in',current_date,'10:00',1000,'held') RETURNING id`, [s, ids.u101])).rows[0].id;
   const treasurerRow = (await db.query(`SELECT id FROM society_memberships WHERE society_id=$1 AND user_id=$2`,
     [s, ids.treasurer])).rows[0].id;
 
@@ -94,7 +96,8 @@ test('a Manager cannot pass any decision, payment or governance function', async
     ['transfer_flat_owner', `SELECT public.transfer_flat_owner($1,'New Owner','new@appr.test',NULL,current_date)`, [ids.u101]],
     ['set_transfer_settings', `SELECT public.set_transfer_settings($1,'{"transfer_fee":100}')`, [s]],
     ['set_shifting_settings', `SELECT public.set_shifting_settings($1,'{"move_in_charge":100}')`, [s]],
-    ['set_reminder_schedule', 'SELECT public.set_reminder_schedule($1,3,7)', [s]],
+    ['refund_shifting_deposit', 'SELECT public.refund_shifting_deposit($1,0,NULL)', [shifting]],
+    ['set_reminder_schedule','SELECT public.set_reminder_schedule($1,3,7)', [s]],
     ['new_join_code', 'SELECT public.new_join_code($1)', [s]],
   ];
   const letThrough = [];
