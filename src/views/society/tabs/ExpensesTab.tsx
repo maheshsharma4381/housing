@@ -6,7 +6,7 @@ import { formatINR } from '../../../lib/inr';
 import { deleteSocietyFile, openSocietyFile, uploadSocietyFile } from '../../../lib/storage';
 import { assetTypeLabel } from '../../../lib/tds';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/banks';
-import { rejectedBillPatch } from '../../../lib/rejected-bill';
+import { currentSuggestion, rejectedBillPatch, taxBasisChanged, type KeyedSuggestion } from '../../../lib/rejected-bill';
 import { Banner } from '../../../components/Banner';
 import { EmptyState } from '../../../components/EmptyState';
 import { ExpenseBillForm } from './ExpenseBillForm';
@@ -72,7 +72,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const [banks, setBanks] = useState<BankLedger[]>([]);
   const [attaching, setAttaching] = useState<{ id: string; file: File | null; invoiceNumber: string; date: string } | null>(null);
   const [fixing, setFixing] = useState<{ id: string; title: string; invoiceNumber: string; invoiceDate: string; subtotal: number; gst: number; tds: number; tdsReason: string; tdsTouched: boolean; bill: Expense } | null>(null);
-  const [fixSuggestion, setFixSuggestion] = useState<TdsSuggestion | null>(null);
+  const [fixSuggestion, setFixSuggestion] = useState<KeyedSuggestion | null>(null);
+  const [fixTdsFailed, setFixTdsFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -164,19 +165,22 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const fixId = fixing?.id; const fixSubtotal = fixing?.subtotal; const fixDate = fixing?.invoiceDate; const fixBill = fixing?.bill;
   useEffect(() => {
     setFixSuggestion(null);
+    setFixTdsFailed(false);
     if (!supabase || !fixId || !fixBill || !fixSubtotal || fixSubtotal <= 0) return;
     const client = supabase;
+    let cancelled = false; // a late answer for an older amount is dropped
     const timer = setTimeout(async () => {
       const { data, error: rpcErr } = await client.rpc('suggest_tds', {
         p_society_id: societyId, p_vendor_id: fixBill.vendor_id || null, p_category: fixBill.category, p_taxable: fixSubtotal,
         p_invoice_date: fixDate || null, p_tds_nature: fixBill.category === 'other' ? fixBill.tds_nature || null : null,
       });
-      if (rpcErr) return;
+      if (cancelled) return;
+      if (rpcErr) return setFixTdsFailed(true);
       const sug = data as TdsSuggestion;
-      setFixSuggestion(sug);
+      setFixSuggestion({ subtotal: fixSubtotal, invoiceDate: fixDate ?? '', suggestion: sug });
       setFixing(f => (f && f.id === fixId && !f.tdsTouched ? { ...f, tds: Number(sug.amount) || 0 } : f));
     }, 350);
-    return () => clearTimeout(timer);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [societyId, fixId, fixSubtotal, fixDate, fixBill]);
 
   const saveFix = async (exp: Expense) => {
@@ -517,13 +521,18 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                         <input type="number" min={0} step="0.01" value={fixing.gst || ''} onChange={e => setFixing({ ...fixing, gst: Number(e.target.value) })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">TDS (₹)</span>
                         <input type="number" min={0} step="1" value={fixing.tds || ''} onChange={e => setFixing({ ...fixing, tds: Number(e.target.value), tdsTouched: true })} className={inputClass} /></label>
-                      {fixSuggestion && fixing.tds !== Number(fixSuggestion.amount) && (
-                        <label className="col-span-2 sm:col-span-3 space-y-1"><span className="text-fg-muted">Why is TDS different? (worked out: {formatINR(Number(fixSuggestion.amount))})</span>
+                      {currentSuggestion(fixing, fixSuggestion) && fixing.tds !== Number(currentSuggestion(fixing, fixSuggestion)!.amount) && (
+                        <label className="col-span-2 sm:col-span-3 space-y-1"><span className="text-fg-muted">Why is TDS different? (worked out: {formatINR(Number(currentSuggestion(fixing, fixSuggestion)!.amount))})</span>
                           <input value={fixing.tdsReason} onChange={e => setFixing({ ...fixing, tdsReason: e.target.value })} className={inputClass} /></label>
                       )}
                     </div>
+                    {taxBasisChanged(exp, fixing) && !currentSuggestion(fixing, fixSuggestion) && (
+                      fixTdsFailed
+                        ? <div className="text-danger">Could not work out TDS — try again.</div>
+                        : <div className="text-fg-muted">Working out TDS…</div>
+                    )}
                     <div className="flex gap-2">
-                      <button onClick={() => saveFix(exp)} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save changes</button>
+                      <button onClick={() => saveFix(exp)} disabled={busy !== null || (taxBasisChanged(exp, fixing) && !currentSuggestion(fixing, fixSuggestion))} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save changes</button>
                       <button onClick={() => setFixing(null)} className="px-3 py-2 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
                     </div>
                   </div>
