@@ -70,3 +70,8 @@ export function vendorPatch(form: VendorForm, vendor: VendorNow | null, others: 
   }
   return { patch };
 }
+
+/** True when a saved patch touches the bank details (the database then keeps the old ones until the committee approves). */
+export function hasBankChange(patch: VendorPatch): boolean {
+  return 'bank_name' in patch || 'account_number' in patch || 'ifsc' in patch;
+}

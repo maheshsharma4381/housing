@@ -1,12 +1,12 @@
 'use client';
 // Vendor bills → Vendors: every vendor with its bills, and Add / Edit (no delete: bills, the TDS register
 // and the vendor ledger point at a vendor).
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Pencil, Plus, Save, X } from 'lucide-react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { vendorPan, panEntity } from '../lib/tds';
-import { vendorForm, vendorPatch, type VendorForm } from '../lib/vendor-edit';
+import { hasBankChange, vendorForm, vendorPatch, type VendorForm } from '../lib/vendor-edit';
 import { Banner } from './Banner';
 import { fieldClass } from './ui/Field';
 import type { Expense, Vendor } from '../types/database';
@@ -35,7 +35,9 @@ const VendorEdit: React.FC<{
     setBusy(false);
     if (err) return setError(err.message);
     if (!data?.length) return setError('You cannot change vendors.');
-    onSaved(`${form.name.trim()} ${vendor ? 'saved' : 'added'}.`);
+    onSaved(hasBankChange(r.patch)
+      ? 'Saved. The committee must approve the new bank details.'
+      : `${form.name.trim()} ${vendor ? 'saved' : 'added'}.`);
   };
 
   return (
@@ -78,6 +80,13 @@ export const VendorList: React.FC<{
   societyId: string; vendors: Vendor[]; expenses: Expense[]; canEdit: boolean; onChanged: (msg: string) => void;
 }> = ({ societyId, vendors, expenses, canEdit, onChanged }) => {
   const [editing, setEditing] = useState<string | 'new' | null>(null);
+  // vendors whose new bank details wait for a committee member (the vendor row keeps the old ones until then)
+  const [waiting, setWaiting] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.from('vendor_bank_changes').select('vendor_id').eq('society_id', societyId).eq('status', 'pending')
+      .then(({ data }) => setWaiting(new Set((data ?? []).map(r => r.vendor_id as string))));
+  }, [societyId, vendors]);
   const use = useMemo(() => {
     const m = new Map<string, { bills: number; total: number }>();
     for (const e of expenses) {
@@ -116,6 +125,7 @@ export const VendorList: React.FC<{
                     {[v.contact_person, v.phone, pan ? `PAN ${pan}${panEntity(pan) === 'individual' ? ' (individual / HUF)' : ''}` : 'No PAN — TDS at 20%', v.gstin && `GSTIN ${v.gstin}`]
                       .filter(Boolean).join(' · ')}
                   </div>
+                  {waiting.has(v.id) && <div className="text-xs font-semibold text-warning">Bank details waiting for approval</div>}
                   {v.tds_override_rate != null && (
                     <div className="text-xs text-fg-muted">Lower TDS {v.tds_override_rate}% (certificate {v.tds_certificate_no}, till {v.tds_override_valid_till})</div>
                   )}

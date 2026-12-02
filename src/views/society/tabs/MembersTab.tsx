@@ -25,7 +25,7 @@ const ROLE_OPTIONS: { value: SocietyRole; label: string }[] = [
   { value: 'society_admin', label: 'Society admin' },
 ];
 
-const roleLabel = (role: string) => ROLE_OPTIONS.find(r => r.value === role)?.label ?? role;
+const roleLabel = (role: string) => (role === 'manager' ? 'Manager' : ROLE_OPTIONS.find(r => r.value === role)?.label ?? role);
 
 interface MemberRow {
   id: string;
@@ -34,6 +34,7 @@ interface MemberRow {
   user_id: string;
   is_active: boolean;
   is_accountant: boolean;
+  access_until?: string | null;
   profiles: { full_name: string; email: string; phone?: string | null } | null;
 }
 
@@ -50,6 +51,8 @@ interface MembersTabProps {
   canChangeRoles?: boolean;
   /** the join code and who does the society's work: approver roles only */
   canGovern?: boolean;
+  /** open the Plan page (a Manager needs the Basic or Pro plan) */
+  onGoPlan?: () => void;
   /** called after an Accountant switch or a role change, so the menu can refresh */
   onAccountantChanged?: (userId: string) => void;
 }
@@ -78,6 +81,8 @@ interface Person {
   profile: MemberRow['profiles'];
   rows: MemberRow[];
   committee: MemberRow | undefined;
+  /** the society's Manager row (staff or an agency); no posts, no flats */
+  manager: MemberRow | undefined;
   flats: { unit_id: string; tenant: boolean }[];
 }
 
@@ -87,15 +92,16 @@ function groupPeople(members: MemberRow[]): Person[] {
   for (const m of members) byUser.set(m.user_id, [...(byUser.get(m.user_id) ?? []), m]);
   const people = [...byUser.entries()].map(([user_id, rows]): Person => {
     const committee = rows.find(r => COMMITTEE_ROLES.includes(r.role));
+    const manager = rows.find(r => r.role === 'manager');
     const flats = [...new Map(rows.filter(r => r.unit_id).map(r => [r.unit_id as string, { unit_id: r.unit_id as string, tenant: r.role === 'resident_tenant' }])).values()];
     const profile = rows.find(r => r.profiles)?.profiles ?? null;
-    return { user_id, name: profile?.full_name || profile?.email || 'Unknown', profile, rows, committee, flats };
+    return { user_id, name: profile?.full_name || profile?.email || 'Unknown', profile, rows, committee, manager, flats };
   });
   const rank = (p: Person) => (p.committee ? POST_ORDER.indexOf(p.committee.role) : POST_ORDER.length);
   return people.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, canGovern = false, onAccountantChanged }) => {
+export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, canGovern = false, onGoPlan, onAccountantChanged }) => {
   const [history, setHistory] = useState<Term[] | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -118,6 +124,13 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
   // the invite form opens on demand; one person's "More" panel at a time
   const [showInvite, setShowInvite] = useState(false);
   const [moreFor, setMoreFor] = useState<string | null>(null);
+  // Invite a Manager (052): the committee's approvers only, and only on a plan that has the feature
+  const [planHasManager, setPlanHasManager] = useState<boolean | null>(null);
+  const [showManager, setShowManager] = useState(false);
+  const [mgrEmail, setMgrEmail] = useState('');
+  const [mgrName, setMgrName] = useState('');
+  const [mgrUntil, setMgrUntil] = useState('');
+  const [mgrBusy, setMgrBusy] = useState(false);
 
   const unitLabel = (id: string | null | undefined) => units.find(u => u.id === id)?.unit_number ?? '—';
   const isResidentRole = role === 'resident_owner' || role === 'resident_tenant';
@@ -128,7 +141,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     const [mRes, iRes] = await Promise.all([
       supabase
         .from('society_memberships')
-        .select('id, role, unit_id, user_id, is_active, is_accountant, profiles:user_id (full_name, email, phone)')
+        .select('id, role, unit_id, user_id, is_active, is_accountant, access_until, profiles:user_id (full_name, email, phone)')
         .eq('society_id', societyId)
         .eq('is_active', true),
       supabase
@@ -147,6 +160,11 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!supabase || !canGovern) return;
+    supabase.rpc('society_has_feature', { p_society_id: societyId, p_key: 'manager' }).then(({ data }) => setPlanHasManager(data === true));
+  }, [societyId, canGovern]);
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -209,6 +227,30 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     load();
   };
 
+  const inviteManager = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || !currentUserId) return;
+    setError(null);
+    setNotice(null);
+    const to = mgrEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return setError('Enter their email — they log in with it.');
+    if (mgrUntil && mgrUntil < new Date().toISOString().slice(0, 10)) return setError('Pick an end date that is not in the past, or leave it empty.');
+    setMgrBusy(true);
+    const { data: created, error: insertError } = await supabase.from('member_invites').insert({
+      society_id: societyId, email: to, full_name: mgrName.trim() || null, role: 'manager',
+      access_until: mgrUntil || null, invited_by: currentUserId,
+    }).select('id').single();
+    if (insertError) {
+      setMgrBusy(false);
+      return setError(insertError.code === '23505' ? 'This person already has a pending invite.' : insertError.message);
+    }
+    const emailed = await notify('member_invite', created.id);
+    setMgrBusy(false);
+    setNotice(`Manager invite saved for ${to}.${describeNotify(emailed, 'person')} They sign up at Sahvaas with this email, verify it and tap Accept on the invitation.`);
+    setMgrEmail(''); setMgrName(''); setMgrUntil(''); setShowManager(false);
+    load();
+  };
+
   const openOwnFlat = (m: MemberRow) => {
     setOwnFlatFor(ownFlatFor === m.id ? null : m.id);
     setOwnFlatUnit('');
@@ -253,7 +295,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     const { error: rpcErr } = await supabase.rpc('set_accountant', { p_society_id: societyId, p_user_id: m.user_id, p_on: on });
     if (rpcErr) return setError(rpcErr.message);
     setError(null);
-    setNotice(on ? `${m.profiles?.full_name ?? 'The member'} now keeps the books in Sahvaas.` : `${m.profiles?.full_name ?? 'The member'} no longer keeps the books.`);
+    setNotice(on ? `${m.profiles?.full_name ?? 'The member'} now does the society's work in Sahvaas.` : `${m.profiles?.full_name ?? 'The member'} no longer does the society's work.`);
     await load();
     onAccountantChanged?.(m.user_id);
   };
@@ -383,6 +425,41 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
       </form>
       )}
 
+      {/* Invite a Manager (052): approvers only */}
+      {canGovern && (
+        planHasManager === false ? (
+          <div className="p-3 rounded-xl bg-surface border border-border flex flex-wrap items-center justify-between gap-2">
+            <span className="text-fg-muted">A Manager needs the Basic or Pro plan.</span>
+            {onGoPlan && <button type="button" onClick={onGoPlan} className="text-brand font-semibold hover:underline cursor-pointer">See plans</button>}
+          </div>
+        ) : planHasManager === true && (
+          showManager ? (
+            <form onSubmit={inviteManager} className="p-5 rounded-xl bg-surface border border-border space-y-4">
+              <div className="flex items-center gap-2 font-semibold text-fg"><UserPlus className="w-4 h-4 text-brand" /> Invite a Manager</div>
+              <p className="text-fg-muted">Society staff or an agency. They do the day-to-day work; the committee approves what they make.</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1"><span className="block text-fg-muted font-medium">Email *</span>
+                  <input type="email" value={mgrEmail} onChange={e => setMgrEmail(e.target.value)} placeholder="manager@gmail.com" className={inputClass} /></label>
+                <label className="space-y-1"><span className="block text-fg-muted font-medium">Name</span>
+                  <input value={mgrName} onChange={e => setMgrName(e.target.value)} placeholder="Optional" className={inputClass} /></label>
+                <label className="space-y-1"><span className="block text-fg-muted font-medium">Access until</span>
+                  <input type="date" value={mgrUntil} onChange={e => setMgrUntil(e.target.value)} className={inputClass} /></label>
+              </div>
+              <div className="flex gap-2">
+                <button type="submit" disabled={mgrBusy} className="px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50">
+                  {mgrBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />} Save invite
+                </button>
+                <button type="button" onClick={() => setShowManager(false)} className="px-3 py-2.5 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
+              </div>
+            </form>
+          ) : (
+            <button type="button" onClick={() => setShowManager(true)} className="flex items-center gap-1.5 text-brand font-semibold hover:underline cursor-pointer">
+              <UserPlus className="w-4 h-4" /> Invite a Manager
+            </button>
+          )
+        )
+      )}
+
       {/* Members: one row per person, with a tick for each post */}
       <div className="space-y-2">
         {people.length === 0 && !loading ? (
@@ -398,6 +475,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
               const post = person.committee?.role;
               const name = person.name;
               const open = moreFor === person.user_id;
+              const managerOnly = Boolean(person.manager) && !person.committee;
               const residentRows = person.rows.filter(r => !COMMITTEE_ROLES.includes(r.role));
               const hasMore = (person.committee && (canChooseAccountant || (canManage && units.length > 0)))
                 || (canManage && person.user_id !== currentUserId && residentRows.length > 0);
@@ -408,7 +486,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                       <div className="font-semibold text-fg truncate flex items-center gap-2">
                         {name}
                         {post === 'society_admin' && <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-brand-soft text-brand-ink">Admin</span>}
-                        {person.committee?.is_accountant && <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-warning-soft text-warning">Keeps the books</span>}
+                        {person.committee?.is_accountant && <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-warning-soft text-warning">Does the society&apos;s work</span>}
+                        {person.manager && <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-brand-soft text-brand-ink">Manager · {person.manager.access_until ? `until ${fmtDay(person.manager.access_until)}` : 'no end date'}</span>}
                       </div>
                       <div className="text-fg-muted truncate">{contactLine(person.profile)}</div>
                     </div>
@@ -420,7 +499,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                     <div className="md:hidden text-right text-fg-muted">
                       {person.flats.map(f => unitLabel(f.unit_id)).join(', ') || '—'}
                     </div>
-                    {POSTS.map(p => {
+                    {managerOnly ? POSTS.map(p => <span key={p.value} className="hidden md:block" />) : POSTS.map(p => {
                       const on = post === p.value;
                       return (
                         <label key={p.value} className="hidden md:flex justify-center">
@@ -432,6 +511,10 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                       );
                     })}
                     <div className="hidden md:flex justify-end">
+                      {canGovern && person.manager && (
+                        <button type="button" onClick={() => deactivateMember(person.manager!)} aria-label={`Remove Manager ${name}`}
+                          className="p-1.5 rounded-lg text-danger hover:bg-danger-soft cursor-pointer"><XCircle className="w-4 h-4" /></button>
+                      )}
                       {hasMore && (
                         <button type="button" onClick={() => setMoreFor(open ? null : person.user_id)} aria-expanded={open}
                           aria-label={`More for ${name}`} className="p-1.5 rounded-lg text-fg-muted hover:bg-surface-muted cursor-pointer">
@@ -443,7 +526,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
 
                   {/* phone: the posts as a row of ticks, then More */}
                   <div className="md:hidden flex flex-wrap items-center gap-x-4 gap-y-2">
-                    {POSTS.map(p => {
+                    {!managerOnly && POSTS.map(p => {
                       const on = post === p.value;
                       return (
                         <label key={p.value} className="flex items-center gap-1.5 text-fg">
@@ -454,6 +537,11 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                         </label>
                       );
                     })}
+                    {canGovern && person.manager && (
+                      <button type="button" onClick={() => deactivateMember(person.manager!)} className="flex items-center gap-1 text-danger hover:underline cursor-pointer">
+                        <XCircle className="w-3.5 h-3.5" /> Remove Manager
+                      </button>
+                    )}
                     {hasMore && (
                       <button type="button" onClick={() => setMoreFor(open ? null : person.user_id)} className="ml-auto text-brand cursor-pointer">
                         {open ? 'Less' : 'More'}
@@ -467,8 +555,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                         <label className="flex items-start gap-2 text-fg cursor-pointer">
                           <input type="checkbox" className="mt-0.5" checked={person.committee.is_accountant}
                             onChange={e => setAccountant(person.committee!, e.target.checked)} />
-                          <span><span className="font-medium">Keeps the books</span>
-                            <span className="block text-fg-muted">They get the books screens (ledgers, bill types, opening balance, assets, bank match and year close). An outside CA or accountant is invited from CA &amp; auditor instead.</span></span>
+                          <span><span className="font-medium">Does the society&apos;s work</span>
+                            <span className="block text-fg-muted">Gets the Manager&apos;s screens. What they make, the other committee members approve.</span></span>
                         </label>
                       )}
                       {person.committee && canManage && units.length > 0 && (
@@ -520,7 +608,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
             <div key={inv.id} className="p-3 rounded-xl bg-surface border border-border flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-fg truncate">{inv.full_name || inv.email || formatMobile(inv.mobile)}</div>
-                <div className="text-fg-muted truncate">{[inv.mobile ? formatMobile(inv.mobile) : null, inv.email].filter(Boolean).join(' · ')} • {roleLabel(inv.role)} • Flat {unitLabel(inv.unit_id)}</div>
+                <div className="text-fg-muted truncate">{[inv.mobile ? formatMobile(inv.mobile) : null, inv.email].filter(Boolean).join(' · ')} • {roleLabel(inv.role)}{inv.role === 'manager' ? (inv.access_until ? ` • until ${fmtDay(inv.access_until)}` : '') : ` • Flat ${unitLabel(inv.unit_id)}`}</div>
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 <a

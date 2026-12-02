@@ -211,6 +211,8 @@ export interface MemberInvite {
   full_name?: string;
   role: SocietyRole;
   unit_id?: string | null;
+  /** a Manager invite: access ends on this date (null: no end) */
+  access_until?: string | null;
   invited_by: string;
   status: MemberInviteStatus;
   accepted_user_id?: string | null;

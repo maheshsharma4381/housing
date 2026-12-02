@@ -11,7 +11,7 @@ import { EmptyState } from '../../../components/EmptyState';
 import { ExpenseBillForm } from './ExpenseBillForm';
 import { VendorList } from '../../../components/VendorList';
 import { BillType, Expense, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
-import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning, Store, X } from 'lucide-react';
+import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning, Store, X, Pencil, Send } from 'lucide-react';
 import { promptDialog } from '../../../components/ui/feedback';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {
@@ -70,6 +70,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const [challan, setChallan] = useState<{ number: string; amount: number; date: string; month: string; section: string; bank: string } | null>(null);
   const [banks, setBanks] = useState<BankLedger[]>([]);
   const [attaching, setAttaching] = useState<{ id: string; file: File | null; invoiceNumber: string; date: string } | null>(null);
+  const [fixing, setFixing] = useState<{ id: string; title: string; invoiceNumber: string; invoiceDate: string; subtotal: number; gst: number; tds: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -148,6 +149,37 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         : r.status === 'rejected' ? `${exp.expense_number} rejected.`
         : `Approval recorded (${r.approvals}/${r.required}).`
     );
+  };
+
+  // A rejected bill is corrected here (Edit) and put back for approval (Send again); it is not entered twice
+  const startFix = (exp: Expense) => setFixing(fixing?.id === exp.id ? null : {
+    id: exp.id, title: exp.title, invoiceNumber: exp.invoice_number ?? '', invoiceDate: exp.invoice_date ?? '',
+    subtotal: Number(exp.subtotal), gst: Number(exp.gst_amount), tds: Number(exp.tds_amount),
+  });
+
+  const saveFix = async (exp: Expense) => {
+    if (!supabase || !fixing) return;
+    if (fixing.title.trim().length < 3 || fixing.subtotal <= 0) return setError('Add what the bill is for and the amount.');
+    setBusy(exp.id);
+    const { data, error: updErr } = await supabase.from('expenses').update({
+      title: fixing.title.trim(), invoice_number: fixing.invoiceNumber.trim() || null, invoice_date: fixing.invoiceDate || null,
+      subtotal: fixing.subtotal, gst_amount: fixing.gst, tds_amount: fixing.tds,
+    }).eq('id', exp.id).select('id');
+    setBusy(null);
+    if (updErr) return setError(updErr.message);
+    if (!data?.length) return setError('You cannot change this bill.');
+    setFixing(null);
+    done(`${exp.expense_number} saved. Tap Send again to put it back for approval.`);
+  };
+
+  const sendAgain = async (exp: Expense) => {
+    if (!supabase) return;
+    setBusy(exp.id);
+    const { error: rpcErr } = await supabase.rpc('resubmit_expense', { p_expense_id: exp.id });
+    setBusy(null);
+    if (rpcErr) return setError(rpcErr.message);
+    setFixing(null);
+    done(`${exp.expense_number} sent again for approval.`);
   };
 
   const startPayment = (exp: Expense) => {
@@ -415,6 +447,16 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       </button>
                     </>
                   )}
+                  {exp.status === 'rejected' && canManage && (
+                    <>
+                      <button onClick={() => startFix(exp)} disabled={busy !== null} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-muted text-fg font-semibold cursor-pointer disabled:opacity-50">
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </button>
+                      <button onClick={() => sendAgain(exp)} disabled={busy !== null} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                        {busy === exp.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Send again
+                      </button>
+                    </>
+                  )}
                   {exp.status === 'approved' && canGovern && (
                     <button onClick={() => startPayment(exp)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
                       <Banknote className="w-3.5 h-3.5" /> Record payment
@@ -432,6 +474,35 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                     </button>
                   )}
                 </div>
+
+                {exp.status === 'rejected' && (
+                  <div className="text-danger font-medium">
+                    Rejected{list.find(a => a.decision === 'rejected')?.notes ? `: ${list.find(a => a.decision === 'rejected')!.notes}` : '.'}
+                  </div>
+                )}
+
+                {fixing?.id === exp.id && (
+                  <div className="p-3 rounded-xl bg-canvas border border-border space-y-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <label className="col-span-2 sm:col-span-3 space-y-1"><span className="text-fg-muted">What the bill is for</span>
+                        <input value={fixing.title} onChange={e => setFixing({ ...fixing, title: e.target.value })} className={inputClass} /></label>
+                      <label className="space-y-1"><span className="text-fg-muted">Invoice no.</span>
+                        <input value={fixing.invoiceNumber} onChange={e => setFixing({ ...fixing, invoiceNumber: e.target.value })} className={inputClass} /></label>
+                      <label className="space-y-1"><span className="text-fg-muted">Invoice date</span>
+                        <input type="date" value={fixing.invoiceDate} onChange={e => setFixing({ ...fixing, invoiceDate: e.target.value })} className={inputClass} /></label>
+                      <label className="space-y-1"><span className="text-fg-muted">Amount before GST (₹)</span>
+                        <input type="number" min={0} step="0.01" value={fixing.subtotal || ''} onChange={e => setFixing({ ...fixing, subtotal: Number(e.target.value) })} className={inputClass} /></label>
+                      <label className="space-y-1"><span className="text-fg-muted">GST (₹)</span>
+                        <input type="number" min={0} step="0.01" value={fixing.gst || ''} onChange={e => setFixing({ ...fixing, gst: Number(e.target.value) })} className={inputClass} /></label>
+                      <label className="space-y-1"><span className="text-fg-muted">TDS (₹)</span>
+                        <input type="number" min={0} step="1" value={fixing.tds || ''} onChange={e => setFixing({ ...fixing, tds: Number(e.target.value) })} className={inputClass} /></label>
+                    </div>
+                    <div className="flex gap-2">
+                      <button onClick={() => saveFix(exp)} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save changes</button>
+                      <button onClick={() => setFixing(null)} className="px-3 py-2 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
+                    </div>
+                  </div>
+                )}
 
                 {rejecting?.id === exp.id && (
                   <div className="flex gap-2">

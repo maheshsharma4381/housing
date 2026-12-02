@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { vendorForm, vendorPatch, type VendorForm } from '../../src/lib/vendor-edit.ts';
+import { hasBankChange, vendorForm, vendorPatch, type VendorForm } from '../../src/lib/vendor-edit.ts';
 
 const vendor = {
   id: 'v1', name: 'S Securities', phone: '9876543210', pan: 'AWAPS3214H', gstin: null, contact_person: null, email: null,
@@ -40,4 +40,13 @@ test('wrong details are refused with a clear message', () => {
 test('a lower-TDS certificate is saved with its number and date', () => {
   assert.deepEqual(vendorPatch(form({ tdsRate: '0.5', tdsCertificateNo: ' LDC123 ', tdsValidTill: '2027-03-31' }), vendor, others),
     { patch: { tds_override_rate: 0.5, tds_certificate_no: 'LDC123', tds_override_valid_till: '2027-03-31' } });
+});
+
+test('a patch that touches the bank details is reported', () => {
+  const patch = (over: Partial<VendorForm>) => (vendorPatch(form(over), vendor, others) as { patch: object }).patch;
+  assert.equal(hasBankChange(patch({ ifsc: 'HDFC0001234' })), true);
+  assert.equal(hasBankChange(patch({ accountNumber: '50100123456789' })), true);
+  assert.equal(hasBankChange(patch({ bankName: 'HDFC Bank' })), true);
+  assert.equal(hasBankChange(patch({ email: 'ravi@guards.in' })), false);
+  assert.equal(hasBankChange({}), false);
 });
