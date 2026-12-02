@@ -40,6 +40,9 @@ export function committeeMode({ role, ticked, societyHasWorker, planHasManager }
   return { landing: 'dashboard', canWork: false, canApprove: false, showSwitch: false, viewOnly: true };
 }
 
+/** Governance (approve, pay, plan, settings, committee roles) follows the role, never the Approve / Work switch. */
+export const canGovern = (role: SocietyRole | undefined | null): boolean => Boolean(role && APPROVER_ROLES.includes(role));
+
 const COMMITTEE_SIDE: SocietyRole[] = [...APPROVER_ROLES, 'committee_member', 'manager'];
 
 /** The person's committee-side row in this society: a Secretary who also owns a flat has two rows. */

@@ -5,7 +5,14 @@ export type MembershipRow = SocietyMembership & { societies: Society | null };
 
 /** Every field the app reads, including the Accountant switch (Phase 2D) */
 export function toMembership(m: MembershipRow): SocietyMembership & { society: Society } {
+  // An ended Manager can no longer read the society (has_society_membership is false), so the join comes back
+  // empty: keep the row, marked ended, so the app can show "Plan ended" instead of sending them to onboarding.
+  const ended = !m.societies && m.role === 'manager';
+  const society = ended
+    ? ({ id: m.society_id, name: 'Society', is_active: true } as Society)
+    : (m.societies as Society);
   return {
+    ended,
     id: m.id,
     society_id: m.society_id,
     user_id: m.user_id,
@@ -18,6 +25,6 @@ export function toMembership(m: MembershipRow): SocietyMembership & { society: S
     joined_date: m.joined_date,
     created_at: m.created_at,
     updated_at: m.updated_at,
-    society: m.societies as Society,
+    society,
   };
 }

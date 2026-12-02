@@ -42,6 +42,8 @@ interface ExpensesTabProps {
   onChanged: () => void;
   /** the committee (not a read-only viewer) may add and edit vendors */
   canManage?: boolean;
+  /** approve, reject, pay, void and record TDS challans: the Secretary, Chairman, Treasurer or Society Admin only */
+  canGovern?: boolean;
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -49,7 +51,7 @@ const gross = (e: Expense) => Number(e.subtotal) + Number(e.gst_amount);
 const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled ?? 0), 0);
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
 
-export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false }) => {
+export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false, canGovern = false }) => {
   const [showVendors, setShowVendors] = useState(false);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [categories, setCategories] = useState<BillType[]>([]); // bill types: the society's own row for a key, else the default
@@ -259,8 +261,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         <div className="p-4 rounded-xl bg-surface border border-border">
           <div className="text-fg-muted">TDS to deposit</div>
           <div className="text-xl font-semibold text-fg">{formatINR(tdsPayable)}</div>
-          <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: today(), month: today().slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
-            className="mt-1 text-brand hover:underline cursor-pointer">Record challan (due by the 7th of next month)</button>
+          {canGovern && <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: today(), month: today().slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
+            className="mt-1 text-brand hover:underline cursor-pointer">Record challan (due by the 7th of next month)</button>}
         </div>
         {invoicePending.length > 0 && (
           // Only older bills saved with "invoice comes later"; new bills no longer use it (the invoice file is optional)
@@ -321,7 +323,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
             const approvedCount = list.filter(a => a.decision === 'approved').length;
             const iDecided = list.some(a => a.approver_id === currentUserId);
             const iCreated = exp.created_by === currentUserId;
-            const canDecide = exp.status === 'pending_approval' && (!iCreated || soleAdmin) && !iDecided;
+            const canDecide = exp.status === 'pending_approval' && (!iCreated || soleAdmin) && !iDecided && canGovern;
             const due = outstanding(exp);
             const vps = paymentsFor(exp.id);
             const settledPct = gross(exp) > 0 ? Math.min(100, (Number(exp.amount_settled) / gross(exp)) * 100) : 0;
@@ -391,7 +393,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       </button>
                     </>
                   )}
-                  {exp.status === 'approved' && (
+                  {exp.status === 'approved' && canGovern && (
                     <button onClick={() => startPayment(exp)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
                       <Banknote className="w-3.5 h-3.5" /> Record payment
                     </button>
@@ -402,7 +404,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       <FileWarning className="w-3.5 h-3.5" /> Attach invoice{exp.invoice_due_by ? ` (due ${exp.invoice_due_by})` : ''}
                     </button>
                   )}
-                  {(exp.status === 'approved' || exp.status === 'paid') && (
+                  {(exp.status === 'approved' || exp.status === 'paid') && canGovern && (
                     <button onClick={() => voidExpense(exp)} disabled={busy !== null} className="text-fg-subtle hover:text-danger cursor-pointer disabled:opacity-50" title="Void and reverse the ledger entries">
                       Void
                     </button>

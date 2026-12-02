@@ -62,3 +62,23 @@ test('the menu hides approvals, settings, CA & auditor and plan in Work mode', (
   assert.ok(ids('work').includes('audittrail'));
   assert.ok(ids('work').includes('billing'));
 });
+
+test('governance follows the role, not the Work switch', async () => {
+  const { canGovern } = await import('../../src/lib/committee-mode.ts');
+  for (const r of ['society_admin', 'secretary', 'chairman', 'treasurer'] as const) assert.equal(canGovern(r), true);
+  for (const r of ['manager', 'committee_member', 'resident_owner'] as const) assert.equal(canGovern(r), false);
+  assert.equal(canGovern(undefined), false);
+});
+
+test('an ended Manager keeps a row (marked ended); other rows without a society are dropped', async () => {
+  const { toMembership } = await import('../../src/lib/memberships.ts');
+  const row = (role: string, societies: unknown) => ({ id: 'm', society_id: 's1', user_id: 'u', role, societies, is_primary_contact: false, is_active: true, joined_date: '', created_at: '', updated_at: '' }) as never;
+  const ended = toMembership(row('manager', null));
+  assert.equal(ended.ended, true);
+  assert.equal(ended.society.id, 's1');
+  assert.equal(ended.society.is_active, true);
+  const live = toMembership(row('manager', { id: 's1', name: 'ABC', is_active: true }));
+  assert.equal(live.ended, false);
+  assert.equal(live.society.name, 'ABC');
+  assert.equal(toMembership(row('secretary', null)).society, null);
+});

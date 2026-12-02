@@ -192,6 +192,8 @@ export interface SocietyMembership {
   is_accountant?: boolean;
   /** a Manager's access ends on this date (null: no end) */
   access_until?: string | null;
+  /** a Manager whose access ended: the society is no longer readable */
+  ended?: boolean;
   is_active: boolean;
   joined_date: string;
   created_at: string;
