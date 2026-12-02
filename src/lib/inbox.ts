@@ -85,5 +85,13 @@ export function collectedPercent(collected: number, billed: number): number | nu
 
 /** Which existing screen takes a decision that needs more than approve or reject. */
 export const REVIEW_TAB: Partial<Record<InboxKind, 'approvals' | 'requests'>> = {
-  join_request: 'approvals', opening_balance: 'approvals', books_import: 'approvals', flat_request: 'requests',
+  join_request: 'approvals', adjustment: 'approvals', opening_balance: 'approvals', books_import: 'approvals', flat_request: 'requests',
 };
+
+/** The Indian financial year (April to March) a bill date falls in, as [start, end) dates; same rule as suggest_tds. */
+export function fyRange(date: string): { start: string; end: string } {
+  const y = Number(date.slice(0, 4));
+  const m = Number(date.slice(5, 7));
+  const from = m < 4 ? y - 1 : y;
+  return { start: `${from}-04-01`, end: `${from + 1}-04-01` };
+}

@@ -55,22 +55,22 @@ export interface ItemActionsProps {
 export const ItemActions: React.FC<ItemActionsProps> = ({ item, approved, onApprove, onReject, onUndo, onReview }) => {
   if (item.kind === 'to_pay') {
     // wired to the "I have paid" sheet in the next task
-    return <Button className="w-full min-h-11" disabled>Pay &amp; mark paid</Button>;
+    return <Button className="w-full min-h-11 text-base" disabled>Pay &amp; mark paid</Button>;
   }
   const reviewTab = REVIEW_TAB[item.kind];
-  if (reviewTab) return <Button className="w-full min-h-11" onClick={() => onReview(reviewTab)}>Review</Button>;
+  if (reviewTab) return <Button className="w-full min-h-11 text-base" onClick={() => onReview(reviewTab)}>Review</Button>;
   if (approved) {
     return (
       <div role="status" className="flex items-center justify-between gap-3 rounded-lg bg-success-soft text-success px-3 min-h-11">
-        <span className="font-semibold">Approved</span>
-        <button type="button" onClick={onUndo} className="font-semibold underline min-h-11 px-2 cursor-pointer">Undo</button>
+        <span className="font-semibold text-base">Approved</span>
+        <button type="button" onClick={onUndo} className="text-base font-semibold underline min-h-11 px-2 cursor-pointer">Undo</button>
       </div>
     );
   }
   return (
     <div className="flex gap-2">
-      <Button className="flex-1 min-h-11 bg-success hover:bg-success text-on-brand" onClick={onApprove}>Approve</Button>
-      <Button variant="secondary" className="flex-1 min-h-11 text-danger" onClick={onReject}>Reject</Button>
+      <Button className="flex-1 min-h-11 text-base bg-success hover:bg-success text-on-brand" onClick={onApprove}>Approve</Button>
+      <Button variant="secondary" className="flex-1 min-h-11 text-base text-danger" onClick={onReject}>Reject</Button>
     </div>
   );
 };
@@ -97,12 +97,12 @@ export const InboxItemCard: React.FC<ItemActionsProps & { onOpen: () => void }> 
         <Thumb item={item} />
         <span className="flex-1 min-w-0 space-y-0.5">
           <span className="flex items-center gap-2">
-            <Badge tone={toPay ? 'info' : 'warning'}>{label.tag}</Badge>
+            <Badge tone={toPay ? 'info' : 'warning'} className="text-sm">{label.tag}</Badge>
             <span className="font-semibold text-base text-fg truncate">{label.title}</span>
           </span>
           {label.line && <span className="block text-fg-muted">{label.line}</span>}
           {item.amount != null && <span className="block text-fg font-semibold tabular-nums">{formatINR(item.amount)}</span>}
-          <span className="block text-[13px] text-fg-muted">
+          <span className="block text-base text-fg-muted">
             {item.made_by ? `By ${item.made_by}` : ''}{item.made_by && showProgress ? ' · ' : ''}{showProgress ? progressText(item.approvals, item.required) : ''}
           </span>
         </span>

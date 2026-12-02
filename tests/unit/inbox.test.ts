@@ -52,3 +52,17 @@ test('flush sends every waiting approval at once, once', async () => {
   await q.flush();
   assert.equal(sent.length, 2);
 });
+
+import { fyRange, REVIEW_TAB } from '../../src/lib/inbox.ts';
+
+test('fyRange gives the April to March year of a bill date', () => {
+  assert.deepEqual(fyRange('2026-12-02'), { start: '2026-04-01', end: '2027-04-01' });
+  assert.deepEqual(fyRange('2027-03-31'), { start: '2026-04-01', end: '2027-04-01' });
+  assert.deepEqual(fyRange('2026-04-01'), { start: '2026-04-01', end: '2027-04-01' });
+});
+
+test('adjustments go to a review screen, bills and bank changes decide inline', () => {
+  assert.equal(REVIEW_TAB.adjustment, 'approvals');
+  assert.equal(REVIEW_TAB.expense, undefined);
+  assert.equal(REVIEW_TAB.vendor_bank, undefined);
+});

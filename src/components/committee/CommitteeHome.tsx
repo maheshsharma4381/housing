@@ -29,9 +29,7 @@ async function sendDecision(item: InboxItem, approve: boolean, reason: string | 
     ? supabase.rpc('decide_expense', { p_expense_id: item.id, p_approve: approve, p_notes: reason })
     : item.kind === 'vendor_bank'
       ? supabase.rpc('decide_vendor_bank_change', { p_change_id: item.id, p_approve: approve, p_reason: reason })
-      : item.kind === 'adjustment'
-        ? supabase.rpc('decide_adjustment', { p_proposal_id: item.id, p_approve: approve, p_note: reason })
-        : null;
+      : null;
   if (!call) throw new Error('This needs a full review');
   const { error } = await call;
   if (error) throw new Error(error.message);
@@ -136,12 +134,12 @@ export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll
 
       <div className="grid grid-cols-2 gap-3">
         <div className="rounded-xl bg-surface border border-border p-3">
-          <div className="text-[13px] text-fg-muted">Collected in {month}</div>
+          <div className="text-base text-fg-muted">Collected in {month}</div>
           <div className="text-xl font-semibold tabular-nums">{s ? formatINR(s.collected_month) : '—'}</div>
-          {pct != null && <div className="text-[13px] text-fg-muted">{pct}% of bills</div>}
+          {pct != null && <div className="text-base text-fg-muted">{pct}% of bills</div>}
         </div>
         <div className="rounded-xl bg-surface border border-border p-3">
-          <div className="text-[13px] text-fg-muted">In bank</div>
+          <div className="text-base text-fg-muted">In bank</div>
           <div className="text-xl font-semibold tabular-nums">{s ? formatINR(s.bank_balance) : '—'}</div>
         </div>
       </div>
