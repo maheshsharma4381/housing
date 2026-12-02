@@ -533,7 +533,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* TAB 4: EXPENSES */}
         {activeTab === 'expenses' && activeSociety && (
-          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} />
+          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!readOnly} />
         )}
 
         {activeTab === 'assets' && activeSociety && (

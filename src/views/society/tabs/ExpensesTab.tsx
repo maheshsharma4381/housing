@@ -9,8 +9,9 @@ import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/b
 import { Banner } from '../../../components/Banner';
 import { EmptyState } from '../../../components/EmptyState';
 import { ExpenseBillForm } from './ExpenseBillForm';
+import { VendorList } from '../../../components/VendorList';
 import { BillType, Expense, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
-import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning } from 'lucide-react';
+import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning, Store, X } from 'lucide-react';
 import { promptDialog } from '../../../components/ui/feedback';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {
@@ -39,6 +40,8 @@ interface ExpensesTabProps {
   currentUserId?: string;
   expenses: Expense[];
   onChanged: () => void;
+  /** the committee (not a read-only viewer) may add and edit vendors */
+  canManage?: boolean;
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -46,7 +49,8 @@ const gross = (e: Expense) => Number(e.subtotal) + Number(e.gst_amount);
 const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled ?? 0), 0);
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
 
-export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged }) => {
+export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false }) => {
+  const [showVendors, setShowVendors] = useState(false);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [categories, setCategories] = useState<BillType[]>([]); // bill types: the society's own row for a key, else the default
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
@@ -226,7 +230,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
 
   return (
     <div className="space-y-6 text-sm">
-      <div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0 flex-1">
         <h2 className="text-2xl font-semibold tracking-tight text-fg">Vendor bills</h2>
         <p className="text-fg-muted">
           Upload the vendor&apos;s invoice and we fill the bill.{' '}
@@ -236,8 +241,14 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
           Approval books it as payable (or as an asset); payments are recorded as you pay from the society&apos;s bank.
         </p>
       </div>
+        <button onClick={() => setShowVendors(v => !v)}
+          className="shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-muted hover:bg-border text-fg text-xs font-semibold cursor-pointer">
+          {showVendors ? <X className="w-3.5 h-3.5" /> : <Store className="w-3.5 h-3.5" />} {showVendors ? 'Close vendors' : `Vendors (${vendors.length})`}
+        </button>
+      </div>
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{notice}</Banner>
+      {showVendors && <VendorList societyId={societyId} vendors={vendors} expenses={expenses} canEdit={canManage} onChanged={done} />}
 
       <div className={`grid grid-cols-1 gap-3 ${invoicePending.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
         <button onClick={() => setFilter('to_pay')} className="p-4 rounded-xl bg-surface border border-border text-left cursor-pointer hover:border-brand">
