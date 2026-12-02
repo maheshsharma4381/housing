@@ -77,7 +77,9 @@ export interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const COMMITTEE_ROLES: SocietyRole[] = ['society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member'];
+export const COMMITTEE_ROLES: SocietyRole[] = ['society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member', 'manager'];
+/** Who approves and pays (the Manager and a plain member do not) */
+export { APPROVER_ROLES } from '../lib/committee-mode';
 
 type GrantRow = SocietyProfessionalAccess & { societies: Society | null };
 
@@ -212,7 +214,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const { data: membershipsData } = await supabase
         .from('society_memberships')
         .select(`
-          id, society_id, user_id, role, unit_id, is_primary_contact, is_accountant, is_active, joined_date, created_at, updated_at,
+          id, society_id, user_id, role, unit_id, is_primary_contact, is_accountant, access_until, is_active, joined_date, created_at, updated_at,
           societies:society_id (*)
         `)
         .eq('user_id', sbUser.id)

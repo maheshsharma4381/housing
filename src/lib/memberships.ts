@@ -13,6 +13,7 @@ export function toMembership(m: MembershipRow): SocietyMembership & { society: S
     unit_id: m.unit_id,
     is_primary_contact: m.is_primary_contact,
     is_accountant: Boolean(m.is_accountant),
+    access_until: m.access_until ?? null,
     is_active: m.is_active,
     joined_date: m.joined_date,
     created_at: m.created_at,

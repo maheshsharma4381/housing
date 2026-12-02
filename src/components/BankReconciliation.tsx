@@ -47,9 +47,11 @@ interface BankReconciliationProps {
   canManage: boolean;
   /** verify residents' payments (and record a credit as a payment): the committee only; defaults to canManage */
   canVerify?: boolean;
+  /** add a bank account or point it at another ledger: the committee only (a Manager keeps matching) */
+  canSetupAccounts?: boolean;
 }
 
-export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyId, canManage, canVerify = canManage }) => {
+export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyId, canManage, canVerify = canManage, canSetupAccounts = true }) => {
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [accountId, setAccountId] = useState('');
   const [newAccount, setNewAccount] = useState<typeof ACCOUNT_BLANK | null>(null);
@@ -275,7 +277,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
               {accounts.map(a => <option key={a.id} value={a.id}>{a.bank_name} ··{a.account_number.slice(-4)} · {bankName(a.ledger_id)}</option>)}
             </select>
           )}
-          {account && (canManage && banks.length > 1 ? (
+          {account && (canManage && canSetupAccounts && banks.length > 1 ? (
             <label className="flex items-center gap-1 text-fg-muted">
               In the books as
               <select value={account.ledger_id} disabled={busy !== null} onChange={e => repoint(e.target.value)} className={`${inputClass} w-auto`}>
@@ -285,7 +287,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
           ) : (
             <span className="text-fg-muted">In the books as {bankName(account.ledger_id)}</span>
           ))}
-          {canManage && !newAccount && (
+          {canManage && canSetupAccounts && !newAccount && (
             <button onClick={() => setNewAccount({ ...ACCOUNT_BLANK, ledger_id: unusedBank() })} className="flex items-center gap-1 px-3 py-2 rounded-lg bg-surface-muted hover:bg-border text-fg font-semibold cursor-pointer">
               <Plus className="w-3.5 h-3.5" /> Bank account
             </button>

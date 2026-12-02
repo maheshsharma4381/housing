@@ -11,6 +11,7 @@ export type SocietyRole =
   | 'chairman'
   | 'treasurer'
   | 'committee_member'
+  | 'manager'
   | 'resident_owner'
   | 'resident_tenant';
 
@@ -189,6 +190,8 @@ export interface SocietyMembership {
   is_primary_contact: boolean;
   /** Phase 2D: a committee member who keeps the books (the CA's powers) */
   is_accountant?: boolean;
+  /** a Manager's access ends on this date (null: no end) */
+  access_until?: string | null;
   is_active: boolean;
   joined_date: string;
   created_at: string;

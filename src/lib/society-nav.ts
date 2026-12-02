@@ -44,8 +44,13 @@ const ACCOUNTS: NavItem[] = [
 /** Phone: Home · Bills · Payments · Complaints, then More */
 export const PHONE_BAR: SocietyTab[] = ['home', 'billing', 'payments', 'complaints'];
 
-export function societyNav({ isAccountant }: { isAccountant: boolean }): NavItem[] {
-  return isAccountant ? [...MAIN, ...ACCOUNTS] : MAIN;
+/** In Work mode (the Manager, or a ticked member who chose Work) the committee-only screens are gone. */
+const COMMITTEE_ONLY: SocietyTab[] = ['approvals', 'settings', 'professionals', 'plan'];
+
+/** `mode` 'approve' (default): the committee's menu; Home there is the committee's inbox. */
+export function societyNav({ isAccountant, mode = 'approve' }: { isAccountant: boolean; mode?: 'approve' | 'work' }): NavItem[] {
+  const main = mode === 'work' ? MAIN.filter(i => !COMMITTEE_ONLY.includes(i.id)) : MAIN;
+  return isAccountant ? [...main, ...ACCOUNTS] : main;
 }
 
 const ALIASES: Record<string, SocietyTab> = { members: 'flats', bills: 'billing', units: 'flats', vendor_bills: 'expenses' };

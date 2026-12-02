@@ -29,6 +29,7 @@ import { OpeningBalanceEditor } from '../../components/OpeningBalanceEditor';
 import { ChartOfAccounts } from '../../components/ChartOfAccounts';
 import { PartyLedgers } from '../../components/PartyLedgers';
 import { BillTypes } from '../../components/BillTypes';
+import { committeeMode, committeeRow, readWorkMode, saveWorkMode, type WorkMode } from '../../lib/committee-mode';
 import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
 import { PollsList } from '../../components/PollsList';
@@ -153,14 +154,46 @@ export const SocietyDashboardPage: React.FC = () => {
   const manyWorkspaces = new Set(societyMemberships.map(m => m.society_id)).size + professionalGrants.length > 1;
 
   // A secretary who also owns a flat has two memberships: show the committee one here
-  const committeeMembership = societyMemberships.find(m => activeSociety && m.society_id === activeSociety.id && COMMITTEE_ROLES.includes(m.role));
-  const roleName = committeeMembership?.role?.replace('_', ' ') || 'Member';
-  const readOnly = committeeMembership?.role === 'committee_member';
-  // Phase 2D: the Accountant keeps the books, so the accounting screens appear only for them
-  const isAccountant = Boolean(committeeMembership?.is_accountant);
+  const committeeMembership = committeeRow(societyMemberships, activeSociety?.id);
+  const societyId = activeSociety?.id;
+  const role = committeeMembership?.role;
+  const isManager = role === 'manager';
+  const roleName = role?.replace('_', ' ') || 'Member';
+  // Phase 2D: the Accountant keeps the books, so the accounting screens appear only for them (and the Manager)
+  const isAccountant = Boolean(committeeMembership?.is_accountant) || isManager;
+
+  // What this person may do here (migration 052): asked once per society. A Manager is checked with
+  // is_valid_manager; society_has_worker raises for a Manager, so only committee roles call it.
+  const [hasWorker, setHasWorker] = useState<boolean | null>(null);
+  const [managerValid, setManagerValid] = useState<boolean | null>(null);
+  useEffect(() => {
+    setHasWorker(null);
+    setManagerValid(null);
+    if (!supabase || !societyId || !role) return;
+    let live = true;
+    if (role === 'manager') {
+      supabase.rpc('is_valid_manager', { p_society_id: societyId }).then(({ data }) => { if (live) setManagerValid(data === true); });
+    } else {
+      supabase.rpc('society_has_worker', { p_society_id: societyId }).then(({ data }) => { if (live) setHasWorker(data === true); });
+    }
+    return () => { live = false; };
+  }, [societyId, role]);
+  const modeReady = !role || (isManager ? managerValid !== null : hasWorker !== null);
+  const mode = committeeMode({ role: role ?? 'resident_owner', ticked: Boolean(committeeMembership?.is_accountant), societyHasWorker: hasWorker === true, planHasManager: managerValid === true });
+  // Approve (the committee's side) or Work: remembered per society, Approve by default
+  const [workPick, setWorkPick] = useState<WorkMode>('approve');
+  useEffect(() => { if (societyId) setWorkPick(readWorkMode(societyId)); }, [societyId]);
+  const chooseMode = (m: WorkMode) => { setWorkPick(m); if (societyId) saveWorkMode(societyId, m); };
+  // no committee row (the platform owner looking in): today's full view
+  const canDoWork = !role || (mode.showSwitch ? workPick === 'work' : mode.canWork);
+  const viewOnly = !canDoWork;
+  const canDecide = !role || mode.canApprove;
+  const navMode: WorkMode = role && canDoWork ? 'work' : 'approve';
+  // a Manager whose access ended or whose society is not on Basic / Pro sees only "Plan ended"
+  const planEnded = isManager && managerValid === false;
   // A committee member who also lives in a flat can jump to their own flat's page
   const hasFlat = societyMemberships.some(m => activeSociety && m.society_id === activeSociety.id && m.is_active && m.unit_id);
-  const NAV_ITEMS = societyNav({ isAccountant }).map(item => ({ ...item, icon: ICONS[item.id] }));
+  const NAV_ITEMS = societyNav({ isAccountant, mode: navMode }).map(item => ({ ...item, icon: ICONS[item.id] }));
 
   const [activeTab, setActiveTab] = useState<Tab>('home');
   const greeting = useGreeting();
@@ -180,7 +213,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
   // Fetch real records for the active society
   const loadSocietyData = useCallback(async () => {
-    if (!activeSociety || !supabase) {
+    if (!activeSociety || !supabase || !modeReady || planEnded) {
       setLoading(false);
       return;
     }
@@ -213,17 +246,17 @@ export const SocietyDashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [activeSociety]);
+  }, [activeSociety, modeReady, planEnded]);
 
   useEffect(() => {
     loadSocietyData();
   }, [loadSocietyData]);
 
   const loadPlan = useCallback(async () => {
-    if (!supabase || !activeSociety) return setPlan(null);
+    if (!supabase || !activeSociety || !modeReady || planEnded) return setPlan(null);
     const { data } = await supabase.rpc('society_plan', { p_society_id: activeSociety.id });
     setPlan((data as SocietyPlan | null) ?? null);
-  }, [activeSociety]);
+  }, [activeSociety, modeReady, planEnded]);
 
   useEffect(() => {
     loadPlan();
@@ -263,7 +296,7 @@ export const SocietyDashboardPage: React.FC = () => {
   useEffect(() => {
     if (!NAV_ITEMS.some(item => item.id === activeTab)) setActiveTab('home');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAccountant, activeTab]);
+  }, [isAccountant, activeTab, navMode]);
 
   // A link such as /society?tab=members (from the setup wizard) opens that screen
   useEffect(() => {
@@ -276,13 +309,13 @@ export const SocietyDashboardPage: React.FC = () => {
   // What the setup wizard still has to do (034): the same rule the wizard resumes by
   const [setupNext, setSetupNext] = useState<string | null>(null);
   useEffect(() => {
-    if (!supabase || !activeSociety || readOnly) return;
+    if (!supabase || !activeSociety || viewOnly || isManager || !modeReady) return;
     supabase.rpc('setup_status', { p_society_id: activeSociety.id }).then(({ data }) => {
       if (!data) return;
       const next = nextSetupStep(data as SetupStatus);
       setSetupNext(next === 'done' ? null : next);
     });
-  }, [activeSociety, readOnly, units.length]);
+  }, [activeSociety, viewOnly, isManager, modeReady, units.length]);
 
   const pendingApprovalCount = summary?.pending_expenses ?? expenses.filter(e => e.status === 'pending_approval').length;
   const pendingPayments = summary?.pending_payments ?? 0;
@@ -298,9 +331,35 @@ export const SocietyDashboardPage: React.FC = () => {
   useEffect(() => {
     if (wrongSociety && committeeSocietyId) selectSociety(committeeSocietyId);
   }, [wrongSociety, committeeSocietyId, selectSociety]);
-  if (wrongSociety) {
+  if (wrongSociety || !modeReady) {
     return <div className="min-h-screen bg-canvas" />;
   }
+  if (planEnded) {
+    return (
+      <div className="min-h-screen bg-canvas text-fg flex flex-col items-center justify-center gap-5 p-6 text-center">
+        <LogoMark size={40} />
+        <div className="text-[15px] font-semibold">{activeSociety?.name}</div>
+        <p role="status" className="text-base">Plan ended — ask the committee</p>
+        <div className="flex items-center gap-2">
+          {manyWorkspaces && <WorkspaceSelector />}
+          <SignOutMenu />
+        </div>
+      </div>
+    );
+  }
+
+  const modeSwitch = mode.showSwitch ? (
+    <div role="group" aria-label="Approve or Work" className="inline-flex rounded-lg bg-surface-muted p-0.5 text-xs">
+      {(['approve', 'work'] as const).map(m => (
+        <button key={m} type="button" aria-pressed={workPick === m} onClick={() => chooseMode(m)}
+          className={cn('px-3 h-7 rounded-md font-medium cursor-pointer transition duration-150',
+            workPick === m ? 'bg-surface text-fg shadow-card' : 'text-fg-muted hover:text-fg')}>
+          {m === 'approve' ? 'Approve' : 'Work'}
+        </button>
+      ))}
+    </div>
+  ) : null;
+
 
   return (
     <div className="min-h-screen bg-canvas text-fg flex flex-col md:flex-row pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 text-sm">
@@ -315,6 +374,7 @@ export const SocietyDashboardPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-1.5">
           {/* the installable app (spec: the PWA is the mobile app) */}
+          {modeSwitch}
           <PWAInstallButton />
           <NotificationBell onOpen={openFromNotification} />
           {/* the society name is already on the left: with one workspace the chip only shows from tablet width */}
@@ -396,6 +456,7 @@ export const SocietyDashboardPage: React.FC = () => {
             <span className="text-fg font-medium truncate">{activeLabel}</span>
           </div>
           <div className="flex items-center gap-2">
+            {modeSwitch}
             <PWAInstallButton />
             <NotificationBell onOpen={openFromNotification} />
           </div>
@@ -403,10 +464,15 @@ export const SocietyDashboardPage: React.FC = () => {
 
       {/* Main Content Workspace */}
       <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 py-5 md:px-6 md:py-6 lg:px-8 lg:py-8">
-        {readOnly && (
+        {viewOnly && role === 'committee_member' && (
           <div role="note" className="mb-4 p-3 rounded-xl bg-warning-soft border border-warning/20 text-[13px] text-warning">
             <strong>Read-only committee access.</strong> As a Committee Member you can view everything, but issuing bills, verifying payments,
             approving expenses and publishing notices need the Secretary, Treasurer, Chairman or Society Admin.
+          </div>
+        )}
+        {viewOnly && role !== undefined && role !== 'committee_member' && !mode.showSwitch && (
+          <div role="note" className="mb-4 p-3 rounded-xl bg-warning-soft border border-warning/20 text-[13px] text-warning">
+            <strong>View only.</strong> The society&apos;s Manager does the work here. You approve and pay; everything else is for viewing.
           </div>
         )}
         {planBanner && activeTab !== 'plan' && (
@@ -429,8 +495,8 @@ export const SocietyDashboardPage: React.FC = () => {
                   <IconButton label="Refresh" onClick={loadSocietyData}>
                     <RefreshCw className={cn('w-4 h-4', loading && 'animate-spin')} />
                   </IconButton>
-                  {!readOnly && <Button variant="secondary" onClick={() => goTo('payments')}>Verify payments</Button>}
-                  {!readOnly && <Button onClick={() => goTo('billing')} leftIcon={<Plus className="w-4 h-4" />}>Issue bills</Button>}
+                  {!viewOnly && <Button variant="secondary" onClick={() => goTo('payments')}>Verify payments</Button>}
+                  {!viewOnly && <Button onClick={() => goTo('billing')} leftIcon={<Plus className="w-4 h-4" />}>Issue bills</Button>}
                 </>
               }
             />
@@ -439,7 +505,7 @@ export const SocietyDashboardPage: React.FC = () => {
             {activeSociety && (
               <HomeCards
                 societyId={activeSociety.id}
-                canManage={!readOnly}
+                canManage={!viewOnly}
                 onOpen={goTo}
                 aside={!loading && setupNext ? (
                   <Card className="p-5 space-y-3">
@@ -472,8 +538,8 @@ export const SocietyDashboardPage: React.FC = () => {
                   icon={FileText}
                   title="No notices yet"
                   description="Residents see notices on their phone and get a notification. Post the first one, like the water tank cleaning date."
-                  actionText={readOnly ? undefined : 'Post a notice'}
-                  onAction={readOnly ? undefined : () => goTo('notices')}
+                  actionText={viewOnly ? undefined : 'Post a notice'}
+                  onAction={viewOnly ? undefined : () => goTo('notices')}
                   bare
                 />
               )}
@@ -500,12 +566,12 @@ export const SocietyDashboardPage: React.FC = () => {
                 units={units}
                 loading={loading}
                 onChanged={loadSocietyData}
-                canManage={!readOnly}
+                canManage={!viewOnly}
               />
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}
-                canChooseAccountant={!readOnly} canManage={!readOnly}
-                canChangeRoles={['society_admin', 'secretary', 'chairman'].includes(committeeMembership?.role ?? '')} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
+                canChooseAccountant={!viewOnly} canManage={!viewOnly}
+                canChangeRoles={navMode === 'approve' && ['society_admin', 'secretary', 'chairman'].includes(role ?? '')} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
             )}
           </div>
         )}
@@ -528,22 +594,22 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* PAYMENTS */}
         {activeTab === 'payments' && activeSociety && (
-          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={units} onChanged={loadSocietyData} canVerify={!readOnly || isAccountant} />
+          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={units} onChanged={loadSocietyData} canVerify={!viewOnly || isAccountant} />
         )}
 
         {/* TAB 4: EXPENSES */}
         {activeTab === 'expenses' && activeSociety && (
-          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!readOnly} />
+          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} />
         )}
 
         {activeTab === 'assets' && activeSociety && (
           <FeatureGate plan={plan} feature="asset_register" label="The asset register" planName={featurePlan('asset_register')} onUpgrade={() => goTo('plan')}>
-            <AssetRegister societyId={activeSociety.id} canManage={isAccountant || !readOnly} />
+            <AssetRegister societyId={activeSociety.id} canManage={isAccountant || !viewOnly} />
           </FeatureGate>
         )}
 
         {activeTab === 'plan' && activeSociety && (
-          <PlanBilling societyId={activeSociety.id} canManage={!readOnly} onPlanChanged={() => { loadPlan(); loadSocietyData(); }} />
+          <PlanBilling societyId={activeSociety.id} canManage={!viewOnly && !isManager} onPlanChanged={() => { loadPlan(); loadSocietyData(); }} />
         )}
 
         {/* TAB 5: COMPLAINTS */}
@@ -558,17 +624,17 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* POLLS (Phase 10) */}
         {activeTab === 'polls' && activeSociety && (
-          <PollsList societyId={activeSociety.id} isCommittee canManage={!readOnly} />
+          <PollsList societyId={activeSociety.id} isCommittee canManage={!viewOnly} />
         )}
 
         {/* STAFF (Phase 10) */}
         {activeTab === 'staff' && activeSociety && (
-          <StaffRegister societyId={activeSociety.id} isCommittee canManage={!readOnly} myUnitIds={[]} />
+          <StaffRegister societyId={activeSociety.id} isCommittee canManage={!viewOnly} myUnitIds={[]} />
         )}
 
         {/* REQUESTS & NOCs (Phase 11A) */}
         {activeTab === 'requests' && activeSociety && (
-          <FlatRequests societyId={activeSociety.id} canManage={!readOnly} />
+          <FlatRequests societyId={activeSociety.id} canManage={!viewOnly} />
         )}
 
         {/* DOCUMENTS */}
@@ -585,19 +651,19 @@ export const SocietyDashboardPage: React.FC = () => {
           <div className="space-y-6">
             <PageHeader title="Approvals" description="Everything that waits for a committee decision, in one place." />
             <RequestsWaiting societyId={activeSociety.id} onOpen={() => goTo('requests')} />
-            <PendingVendorBills societyId={activeSociety.id} currentUserId={user?.id} canDecide={!readOnly} onDecided={loadSocietyData} />
-            <JoinRequests societyId={activeSociety.id} units={units} canDecide={!readOnly} onDecided={loadSocietyData} />
-            <OpeningBalanceReview societyId={activeSociety.id} canDecide={!readOnly} onDecided={loadSocietyData} />
-            <BooksImportReview societyId={activeSociety.id} canDecide={!readOnly} onDecided={loadSocietyData} />
-            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={!readOnly} canPropose={false} />
+            <PendingVendorBills societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide} onDecided={loadSocietyData} />
+            <JoinRequests societyId={activeSociety.id} units={units} canDecide={canDecide} onDecided={loadSocietyData} />
+            <OpeningBalanceReview societyId={activeSociety.id} canDecide={canDecide} onDecided={loadSocietyData} />
+            <BooksImportReview societyId={activeSociety.id} canDecide={canDecide} onDecided={loadSocietyData} />
+            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide} canPropose={false} />
           </div>
         )}
 
         {activeTab === 'audit' && activeSociety && (
           <div className="space-y-8">
-            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={!readOnly} canPropose={isAccountant || !readOnly} />
-            <YearLockPanel societyId={activeSociety.id} canLock={isAccountant || !readOnly} />
-            <PriorYearEditor societyId={activeSociety.id} canEdit={isAccountant || !readOnly} />
+            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={isAccountant || !viewOnly} />
+            <YearLockPanel societyId={activeSociety.id} canLock={isAccountant || !viewOnly} />
+            <PriorYearEditor societyId={activeSociety.id} canEdit={isAccountant || !viewOnly} />
           </div>
         )}
 
@@ -613,7 +679,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {activeTab === 'bank' && activeSociety && (
           <FeatureGate plan={plan} feature="bank_match" label="Bank statement match" planName={featurePlan('bank_match')} onUpgrade={() => goTo('plan')}>
-            <BankReconciliation societyId={activeSociety.id} canManage={isAccountant || !readOnly} canVerify={!readOnly || isAccountant} />
+            <BankReconciliation societyId={activeSociety.id} canManage={isAccountant || !viewOnly} canVerify={!viewOnly || isAccountant} canSetupAccounts={!isManager && navMode === 'approve'} />
           </FeatureGate>
         )}
 

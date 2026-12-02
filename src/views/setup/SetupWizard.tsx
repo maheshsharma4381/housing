@@ -48,6 +48,12 @@ export const SetupWizard: React.FC<{ startNew?: boolean }> = ({ startNew = false
 
   useEffect(() => setCreating(startNew), [startNew]);
 
+  // A Manager has no society to set up (the committee does that): show the dashboard instead
+  const onlyManager = !startNew && societyMemberships.some(m => m.role === 'manager') && !societyMemberships.some(m => ADMIN_ROLES.includes(m.role));
+  useEffect(() => {
+    if (onlyManager) navigate('/society', { replace: true });
+  }, [onlyManager, navigate]);
+
   const loadStatus = useCallback(async (pickStep: boolean) => {
     if (!supabase || !societyId) return;
     const { data, error: err } = await supabase.rpc('setup_status', { p_society_id: societyId });
