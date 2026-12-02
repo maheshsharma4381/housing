@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itemLabel, progressText, createUndoQueue, type InboxItem } from '../../src/lib/inbox.ts';
+import { itemLabel, progressText, createUndoQueue, bankWarning, type InboxItem } from '../../src/lib/inbox.ts';
 
 const item = (over: Partial<InboxItem>): InboxItem => ({
   kind: 'expense', id: 'a', title: 'Lift repair', subtitle: 'EXP-1 · Otis', amount: 1180, made_by: 'Ravi',
@@ -65,4 +65,29 @@ test('adjustments go to a review screen, bills and bank changes decide inline', 
   assert.equal(REVIEW_TAB.adjustment, 'approvals');
   assert.equal(REVIEW_TAB.expense, undefined);
   assert.equal(REVIEW_TAB.vendor_bank, undefined);
+});
+
+const pay = (over: Partial<NonNullable<InboxItem['pay']>>) => ({
+  net: 1000, vendor: 'Otis', bank_name: 'HDFC', account_number: '123', ifsc: 'HDFC0001', bank_pending: false,
+  bank_changed_at: null, bank_changed_by: null, ...over,
+});
+const now = new Date('2026-12-02T12:00:00Z');
+
+test('bankWarning: waiting for approval hides the details', () => {
+  assert.deepEqual(bankWarning(pay({ bank_pending: true }), now), { pending: true, text: 'Bank details waiting for approval' });
+});
+
+test('bankWarning: a change in the last 30 days names the days and the person', () => {
+  const p = pay({ bank_changed_at: '2026-11-29T12:00:00Z', bank_changed_by: 'Ravi' });
+  assert.deepEqual(bankWarning(p, now), { pending: false, text: 'Bank details changed 3 days ago by Ravi' });
+});
+
+test('bankWarning: no name when the platform made the change, singular for one day', () => {
+  assert.equal(bankWarning(pay({ bank_changed_at: '2026-11-29T12:00:00Z' }), now).text, 'Bank details changed 3 days ago');
+  assert.equal(bankWarning(pay({ bank_changed_at: '2026-12-01T12:00:00Z' }), now).text, 'Bank details changed 1 day ago');
+});
+
+test('bankWarning: an old change or none shows nothing', () => {
+  assert.deepEqual(bankWarning(pay({ bank_changed_at: '2026-11-01T12:00:00Z', bank_changed_by: 'Ravi' }), now), { pending: false, text: null });
+  assert.deepEqual(bankWarning(pay({}), now), { pending: false, text: null });
 });

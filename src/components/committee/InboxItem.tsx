@@ -49,13 +49,14 @@ export interface ItemActionsProps {
   onReject: () => void;
   onUndo: () => void;
   onReview: (tab: 'approvals' | 'requests') => void;
+  /** open the pay sheet of a bill to pay */
+  onPay: () => void;
 }
 
-/** The big labelled buttons of one item: Approve / Reject, Review, or the To pay placeholder. */
-export const ItemActions: React.FC<ItemActionsProps> = ({ item, approved, onApprove, onReject, onUndo, onReview }) => {
+/** The big labelled buttons of one item: Approve / Reject, Review, or Pay & mark paid. */
+export const ItemActions: React.FC<ItemActionsProps> = ({ item, approved, onApprove, onReject, onUndo, onReview, onPay }) => {
   if (item.kind === 'to_pay') {
-    // wired to the "I have paid" sheet in the next task
-    return <Button className="w-full min-h-11 text-base" disabled>Pay &amp; mark paid</Button>;
+    return <Button className="w-full min-h-11 text-base" onClick={onPay}>Pay &amp; mark paid</Button>;
   }
   const reviewTab = REVIEW_TAB[item.kind];
   if (reviewTab) return <Button className="w-full min-h-11 text-base" onClick={() => onReview(reviewTab)}>Review</Button>;

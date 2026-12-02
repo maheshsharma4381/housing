@@ -95,3 +95,13 @@ export function fyRange(date: string): { start: string; end: string } {
   const from = m < 4 ? y - 1 : y;
   return { start: `${from}-04-01`, end: `${from + 1}-04-01` };
 }
+
+/** The warning above a bill to pay: new bank details still waiting, or changed within the last 30 days. */
+export function bankWarning(pay: ToPayInfo, now: Date): { pending: boolean; text: string | null } {
+  if (pay.bank_pending) return { pending: true, text: 'Bank details waiting for approval' };
+  if (!pay.bank_changed_at) return { pending: false, text: null };
+  const days = Math.floor((now.getTime() - new Date(pay.bank_changed_at).getTime()) / 86_400_000);
+  if (days > 30) return { pending: false, text: null };
+  const when = days <= 0 ? 'today' : `${days} ${days === 1 ? 'day' : 'days'} ago`;
+  return { pending: false, text: `Bank details changed ${when}${pay.bank_changed_by ? ` by ${pay.bank_changed_by}` : ''}` };
+}

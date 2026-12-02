@@ -9,6 +9,7 @@ import { Banner } from '../Banner';
 import { promptDialog, toast } from '../ui/feedback';
 import { InboxItemCard, itemKey } from './InboxItem';
 import { ItemDetail } from './ItemDetail';
+import { PaySheet } from './PaySheet';
 
 interface Props {
   societyId: string;
@@ -41,6 +42,7 @@ export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll
   const [loading, setLoading] = useState(true);
   const [approved, setApproved] = useState<Set<string>>(new Set());
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [payKey, setPayKey] = useState<string | null>(null);
   const itemsRef = useRef<InboxItem[]>([]);
 
   const load = useCallback(async () => {
@@ -123,10 +125,15 @@ export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll
 
   const actionsFor = (item: InboxItem) => ({
     item, approved: approved.has(itemKey(item)),
-    onApprove: () => approve(item), onReject: () => void reject(item), onUndo: () => undo(item), onReview,
+    onApprove: () => approve(item), onReject: () => void reject(item), onUndo: () => undo(item), onReview, onPay: () => setPayKey(itemKey(item)),
   });
 
-  if (open) return <ItemDetail {...actionsFor(open)} onBack={() => setOpenKey(null)} />;
+  const paying = payKey ? items.find(i => itemKey(i) === payKey) : undefined;
+  const sheet = paying && (
+    <PaySheet societyId={societyId} item={paying} onClose={() => setPayKey(null)} onPaid={() => { setOpenKey(null); onDecided?.(); void load(); }} />
+  );
+
+  if (open) return <><ItemDetail {...actionsFor(open)} onBack={() => setOpenKey(null)} />{sheet}</>;
 
   return (
     <div className="max-w-xl mx-auto space-y-5 text-base">
@@ -168,6 +175,7 @@ export const CommitteeHome: React.FC<Props> = ({ societyId, showSwitch, onSeeAll
       <button type="button" onClick={onSeeAll} className="block w-full text-center text-fg-muted min-h-11 cursor-pointer hover:text-fg">
         See the whole society (view only) →
       </button>
+      {sheet}
     </div>
   );
 };
