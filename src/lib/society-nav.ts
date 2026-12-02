@@ -4,7 +4,7 @@
 
 export type SocietyTab = 'home' | 'approvals' | 'members' | 'flats' | 'billing' | 'payments' | 'expenses' | 'documents' | 'notices'
   | 'complaints' | 'polls' | 'staff' | 'requests' | 'professionals' | 'reports' | 'settings' | 'plan'
-  | 'ledgers' | 'billtypes' | 'opening' | 'assets' | 'bank' | 'audit';
+  | 'ledgers' | 'billtypes' | 'opening' | 'assets' | 'bank' | 'audit' | 'audittrail';
 
 export type NavGroup = 'top' | 'money' | 'society' | 'settings' | 'accounts';
 export interface NavItem { id: SocietyTab; label: string; group: NavGroup }
@@ -28,6 +28,7 @@ const MAIN: NavItem[] = [
   { id: 'documents', label: 'Documents', group: 'society' },
   { id: 'settings', label: 'Society settings', group: 'settings' },
   { id: 'professionals', label: 'CA & auditor', group: 'settings' },
+  { id: 'audittrail', label: 'Audit trail', group: 'settings' },
   { id: 'plan', label: 'Plan & billing', group: 'settings' },
 ];
 

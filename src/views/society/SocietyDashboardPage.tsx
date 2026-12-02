@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth, COMMITTEE_ROLES } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase/client';
 import { contactText } from '../../lib/mobile';
+import { AuditTrail } from '../../components/AuditTrail';
 import { WorkspaceSelector } from '../../components/WorkspaceSelector';
 import { EmptyState } from '../../components/EmptyState';
 import { UnitsTab } from './tabs/UnitsTab';
@@ -75,6 +76,7 @@ import {
   IdCard,
   FileSignature,
   Plus,
+  ScrollText,
 } from 'lucide-react';
 import { Link } from '../../router/RouterContext';
 import { SignOutMenu, LogoutEverywhereButton } from '../../components/SignOutMenu';
@@ -93,7 +95,7 @@ const ICONS: Record<SocietyTab, React.ComponentType<{ className?: string }>> = {
   home: Home, approvals: ListChecks, flats: Building2, members: Users, billing: CreditCard, payments: QrCode,
   expenses: Receipt, documents: FolderLock, notices: FileText, polls: Vote, staff: IdCard, requests: FileSignature, complaints: MessageSquare, professionals: Briefcase,
   reports: BarChart3, settings: Settings, plan: Gem,
-  ledgers: ListTree, billtypes: Tags, opening: BookOpen, assets: Boxes, bank: Landmark, audit: Scale,
+  ledgers: ListTree, billtypes: Tags, opening: BookOpen, assets: Boxes, bank: Landmark, audit: Scale, audittrail: ScrollText,
 };
 
 // List screens fetch the latest N rows; totals come from society_summary() (no API row cap)
@@ -598,6 +600,9 @@ export const SocietyDashboardPage: React.FC = () => {
             <PriorYearEditor societyId={activeSociety.id} canEdit={isAccountant || !readOnly} />
           </div>
         )}
+
+        {/* AUDIT TRAIL (051) */}
+        {activeTab === 'audittrail' && activeSociety && <AuditTrail societyId={activeSociety.id} />}
 
         {/* PROFESSIONALS */}
         {activeTab === 'professionals' && activeSociety && (

@@ -14,6 +14,7 @@ import { DocumentsVault } from '../../components/DocumentsVault';
 import { RemarksPanel } from '../../components/RemarksPanel';
 import { AssetRegister } from '../../components/AssetRegister';
 import { AdjustmentsPanel } from '../../components/AdjustmentsPanel';
+import { AuditTrail } from '../../components/AuditTrail';
 import { PriorYearEditor } from '../../components/PriorYearEditor';
 import { ChartOfAccounts } from '../../components/ChartOfAccounts';
 import { BillTypes } from '../../components/BillTypes';
@@ -23,14 +24,14 @@ import { BankReconciliation } from '../../components/BankReconciliation';
 import { PaymentsTab } from '../society/tabs/PaymentsTab';
 import { YearLockPanel } from '../../components/YearLockPanel';
 import { Expense, Unit } from '../../types/database';
-import { Briefcase, FileSpreadsheet, Landmark, Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3, Wallet } from 'lucide-react';
+import { Briefcase, FileSpreadsheet, Landmark, Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3, Wallet, ScrollText } from 'lucide-react';
 import { LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { Logo } from '../../components/ui/Logo';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../components/ui/cn';
 
-type Tab = 'payments' | 'gst' | 'financials' | 'ledgers' | 'billtypes' | 'opening' | 'expenses' | 'assets' | 'bank' | 'adjustments' | 'documents' | 'remarks' | 'my_societies';
+type Tab = 'payments' | 'gst' | 'financials' | 'ledgers' | 'billtypes' | 'opening' | 'expenses' | 'assets' | 'bank' | 'adjustments' | 'documents' | 'remarks' | 'audit_trail' | 'my_societies';
 
 export const ProfessionalDashboardPage: React.FC = () => {
   const { user, profile, professionalGrants, activeSociety, logout } = useAuth();
@@ -52,6 +53,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
     adjustments: permissions.includes('view_reports') || permissions.includes('view_ledger'),
     documents: permissions.includes('view_documents'),
     remarks: Boolean(currentGrant),
+    audit_trail: permissions.includes('view_audit_logs'),
     my_societies: true,
   };
 
@@ -106,6 +108,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
     { id: 'adjustments', label: 'Audit & Year Close', icon: Scale },
     { id: 'documents', label: 'Audit Vault', icon: FolderLock },
     { id: 'remarks', label: 'Audit Remarks', icon: ShieldCheck },
+    { id: 'audit_trail', label: 'Audit trail', icon: ScrollText },
     { id: 'my_societies', label: 'My client societies', icon: Briefcase },
   ];
 
@@ -201,6 +204,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
           </div>
         )}
         {activeTab === 'documents' && activeSociety && allowed.documents && <DocumentsVault societyId={activeSociety.id} canManage={false} />}
+        {activeTab === 'audit_trail' && activeSociety && allowed.audit_trail && <AuditTrail societyId={activeSociety.id} />}
         {activeTab === 'remarks' && activeSociety && currentGrant && (
           <RemarksPanel societyId={activeSociety.id} currentUserId={user?.id} mode="professional" />
         )}
