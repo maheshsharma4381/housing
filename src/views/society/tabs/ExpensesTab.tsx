@@ -30,6 +30,7 @@ interface ApprovalRow {
   approver_id: string;
   decision: 'approved' | 'rejected';
   notes: string | null;
+  superseded_at: string | null;
   profiles: { full_name: string } | null;
 }
 
@@ -81,7 +82,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
     const [vRes, cRes, aRes, pRes, tRes, sRes] = await Promise.all([
       supabase.from('vendors').select('*').eq('society_id', societyId).order('name'),
       supabase.rpc('bill_types', { p_society_id: societyId }),
-      supabase.from('expense_approvals').select('expense_id, approver_id, decision, notes, profiles:approver_id (full_name)').eq('society_id', societyId),
+      supabase.from('expense_approvals').select('expense_id, approver_id, decision, notes, superseded_at, profiles:approver_id (full_name)').eq('society_id', societyId),
       supabase.from('vendor_payments').select('*').eq('society_id', societyId).order('paid_on', { ascending: false }),
       supabase.from('tds_challans').select('amount').eq('society_id', societyId),
       supabase.from('society_settings').select('require_two_step_expense_approval').eq('society_id', societyId).maybeSingle(),
@@ -319,7 +320,10 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
       ) : (
         <div className="space-y-2">
           {shown.map(exp => {
-            const list = approvalsFor(exp.id);
+            const all = approvalsFor(exp.id);
+            // only the current round counts; the rounds before a re-send are history
+            const list = all.filter(a => !a.superseded_at);
+            const earlier = all.filter(a => a.superseded_at);
             const approvedCount = list.filter(a => a.decision === 'approved').length;
             const iDecided = list.some(a => a.approver_id === currentUserId);
             const iCreated = exp.created_by === currentUserId;
@@ -373,6 +377,11 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       </span>
                     ))}
                     {exp.status === 'pending_approval' && <span>({approvedCount}/{requiredApprovals})</span>}
+                  </div>
+                )}
+                {earlier.length > 0 && (
+                  <div className="text-xs text-fg-subtle">
+                    Earlier round: {earlier.map(a => `${a.decision === 'approved' ? 'approved' : 'rejected'} by ${a.profiles?.full_name ?? 'Committee'}${a.notes ? ` (${a.notes})` : ''}`).join('; ')}
                   </div>
                 )}
 

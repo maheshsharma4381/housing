@@ -32,6 +32,7 @@ import { BillTypes } from '../../components/BillTypes';
 import { canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, saveWorkMode, type WorkMode } from '../../lib/committee-mode';
 import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
+import { CommitteeHome } from '../../components/committee/CommitteeHome';
 import { PollsList } from '../../components/PollsList';
 import { StaffRegister } from '../../components/StaffRegister';
 import { FlatRequests, RequestsWaiting } from '../../components/FlatRequests';
@@ -186,13 +187,18 @@ export const SocietyDashboardPage: React.FC = () => {
   // Approve (the committee's side) or Work: remembered per society, Approve by default
   const [workPick, setWorkPick] = useState<WorkMode>('approve');
   useEffect(() => { if (societyId) setWorkPick(readWorkMode(societyId)); }, [societyId]);
-  const chooseMode = (m: WorkMode) => { setWorkPick(m); if (societyId) saveWorkMode(societyId, m); };
+  // "See the whole society" on the committee Home opens today's dashboard, view only
+  const [seeAll, setSeeAll] = useState(false);
+  useEffect(() => { setSeeAll(false); }, [societyId]);
+  const chooseMode = (m: WorkMode) => { setSeeAll(false); setWorkPick(m); if (societyId) saveWorkMode(societyId, m); };
   // no committee row (the platform owner looking in): today's full view
   const canDoWork = !role || (mode.showSwitch ? workPick === 'work' : mode.canWork);
   const viewOnly = !canDoWork;
   const canDecide = !role || mode.canApprove;
   // plan, settings, approvals and payments follow the role, not the Approve / Work switch
   const canGovern = !role || roleCanGovern(role);
+  // the committee's simple Home: Secretary, Chairman, Treasurer and Society Admin, unless they chose Work or the whole society
+  const showCommitteeHome = Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && workPick === 'work') && !seeAll;
   const navMode: WorkMode = role && canDoWork ? 'work' : 'approve';
   // a Manager whose access ended or whose society is not on Basic / Pro sees only "Plan ended"
   const planEnded = isManager && managerValid === false;
@@ -496,8 +502,15 @@ export const SocietyDashboardPage: React.FC = () => {
         )}
 
         {/* HOME */}
-        {activeTab === 'home' && (
+        {activeTab === 'home' && showCommitteeHome && activeSociety && (
+          <CommitteeHome key={activeSociety.id} societyId={activeSociety.id} showSwitch={mode.showSwitch}
+            onSeeAll={() => setSeeAll(true)} onReview={goTo} onDecided={loadSocietyData} />
+        )}
+        {activeTab === 'home' && !showCommitteeHome && (
           <div className="space-y-6">
+            {seeAll && mode.landing === 'inbox' && (
+              <button type="button" onClick={() => setSeeAll(false)} className="min-h-11 text-brand font-semibold cursor-pointer print:hidden">← Back to what is waiting for you</button>
+            )}
             <PageHeader
               title={greeting.hello}
               description={[activeSociety?.name, greeting.today].filter(Boolean).join(' · ')}

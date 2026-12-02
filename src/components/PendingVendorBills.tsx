@@ -15,7 +15,7 @@ interface Row {
   tds_amount: number; net_payable: number; created_by: string | null; invoice_date: string | null; document_url: string | null;
   vendors: { name: string } | { name: string }[] | null;
 }
-interface Approval { expense_id: string; approver_id: string; decision: string; profiles: { full_name: string } | { full_name: string }[] | null }
+interface Approval { expense_id: string; approver_id: string; decision: string; superseded_at: string | null; profiles: { full_name: string } | { full_name: string }[] | null }
 
 const one = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? v[0] ?? null : v);
 
@@ -38,7 +38,7 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
       supabase.from('expenses')
         .select('id, expense_number, title, payee_name, subtotal, gst_amount, tds_amount, net_payable, created_by, invoice_date, document_url, vendors:vendor_id (name)')
         .eq('society_id', societyId).eq('status', 'pending_approval').order('created_at'),
-      supabase.from('expense_approvals').select('expense_id, approver_id, decision, profiles:approver_id (full_name)').eq('society_id', societyId),
+      supabase.from('expense_approvals').select('expense_id, approver_id, decision, superseded_at, profiles:approver_id (full_name)').eq('society_id', societyId),
       supabase.rpc('sole_committee_admin', { p_society_id: societyId }),
       supabase.from('society_settings').select('require_two_step_expense_approval').eq('society_id', societyId).maybeSingle(),
     ]);
@@ -90,8 +90,11 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
       <ul className="divide-y divide-border">
         {rows.map(r => {
           const mine = r.created_by === currentUserId;
-          const approvedBy = approvals.filter(a => a.expense_id === r.id && a.decision === 'approved');
-          const iDecided = approvals.some(a => a.expense_id === r.id && a.approver_id === currentUserId);
+          // only the current round counts; earlier rounds (before a re-send) are history
+          const current = approvals.filter(a => a.expense_id === r.id && !a.superseded_at);
+          const earlier = approvals.filter(a => a.expense_id === r.id && a.superseded_at);
+          const approvedBy = current.filter(a => a.decision === 'approved');
+          const iDecided = current.some(a => a.approver_id === currentUserId);
           const can = canDecide && (!mine || sole) && !iDecided;
           const vendor = one(r.vendors)?.name ?? r.payee_name ?? 'Vendor';
           return (
@@ -120,6 +123,11 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
                   </span>
                 )}
               </div>
+              {earlier.length > 0 && (
+                <p className="text-xs text-fg-subtle">
+                  Earlier round: {earlier.map(a => `${a.decision === 'approved' ? 'approved' : 'rejected'} by ${one(a.profiles)?.full_name ?? 'a member'}`).join('; ')}
+                </p>
+              )}
               {can ? (
                 <div className="flex gap-2">
                   <Button variant="secondary" className="flex-1 sm:flex-none text-danger hover:text-danger" onClick={() => reject(r)} disabled={busy === r.id}>Reject</Button>
