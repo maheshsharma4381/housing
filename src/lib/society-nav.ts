@@ -61,7 +61,10 @@ const GOVERN_ONLY: SocietyTab[] = ['settings', 'professionals', 'plan'];
 export function societyNav({ isAccountant, mode = 'approve', canGovern = true }: { isAccountant: boolean; mode?: 'approve' | 'work'; canGovern?: boolean }): NavItem[] {
   let main = mode === 'work' ? MAIN.filter(i => !COMMITTEE_ONLY.includes(i.id)) : MAIN;
   if (!canGovern) main = main.filter(i => !GOVERN_ONLY.includes(i.id));
-  return isAccountant ? [...main, ...ACCOUNTS] : main;
+  if (isAccountant) return [...main, ...ACCOUNTS];
+  // the committee's menu always has Audit & Year Close, so the Secretary can let go and mark
+  if (mode === 'approve') return [...main, ACCOUNTS.find(i => i.id === 'audit')!];
+  return main;
 }
 
 const ALIASES: Record<string, SocietyTab> = { members: 'flats', bills: 'billing', units: 'flats', vendor_bills: 'expenses' };

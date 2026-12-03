@@ -9,7 +9,7 @@ test('the secretary menu: Home and Approvals, then Money, Society and Settings (
   assert.deepEqual(by('money'), ['Maintenance bills', 'Payments received', 'Vendor bills', 'Reports']);
   assert.deepEqual(by('society'), ['Flats & residents', 'Notices', 'Polls', 'Staff', 'Requests & NOCs', 'Complaints', 'Documents']);
   assert.deepEqual(by('settings'), ['Society settings', 'CA & auditor', 'Audit trail', 'Plan & billing']);
-  for (const moved of ['assets', 'bank', 'audit', 'ledgers', 'billtypes', 'opening', 'members']) assert.ok(!nav.some(i => i.id === moved), moved);
+  for (const moved of ['assets', 'bank', 'ledgers', 'billtypes', 'opening', 'members']) assert.ok(!nav.some(i => i.id === moved), moved);
 });
 
 test('the accountant sees the Accounts group last', () => {
@@ -45,4 +45,10 @@ test('a plain committee member (cannot govern) has no settings, CA & auditor or 
   assert.ok(plain.includes('approvals') && plain.includes('audittrail'));
   assert.ok(ids(societyNav({ isAccountant: false })).includes('settings'), 'default keeps them');
   assert.ok(ids(societyNav({ isAccountant: true, canGovern: false })).includes('audit'), 'Accounts group stays');
+});
+
+test('the committee sees Audit & Year Close without the accountant tick', () => {
+  assert.ok(societyNav({ isAccountant: false, mode: 'approve' }).some(i => i.id === 'audit'));
+  assert.ok(!societyNav({ isAccountant: false, mode: 'work' }).some(i => i.id === 'audit'));
+  assert.equal(societyNav({ isAccountant: true }).filter(i => i.id === 'audit').length, 1);
 });

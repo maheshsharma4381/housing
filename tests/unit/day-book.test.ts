@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dayBookRow, dayBookTotals, sortDayBook, voucherType } from '../../src/lib/day-book.ts';
+import { dayBookRow, dayBookTotals, sortDayBook, voucherType, isPriorPeriod } from '../../src/lib/day-book.ts';
 
 test('voucher types', () => {
   assert.equal(voucherType('bill.issued'), 'Bill');
@@ -37,4 +37,11 @@ test('sortDayBook: date, then entry number numeric-aware, then id', () => {
   const rows = [r('z', '2026-04-02', 'JV-2'), r('b', '2026-04-01', 'JV-10'), r('a', '2026-04-01', 'JV-9'), r('y', '2026-04-01', 'JV-9')];
   assert.deepEqual(sortDayBook(rows).map(x => x.id), ['a', 'y', 'b', 'z']);
   assert.deepEqual(rows.map(x => x.id), ['z', 'b', 'a', 'y'], 'does not mutate its input');
+});
+
+test('a prior period entry is a Journal with the chip', () => {
+  assert.equal(voucherType('adjustment.prior_period'), 'Journal');
+  assert.equal(isPriorPeriod('adjustment.prior_period'), true);
+  assert.equal(isPriorPeriod('adjustment.approved'), false);
+  assert.equal(isPriorPeriod(null), false);
 });

@@ -21,6 +21,11 @@ export interface DayBookRow {
   credit: number;
 }
 
+/** A correction of an earlier, locked year, posted into this one (shown with a Prior period chip). */
+export function isPriorPeriod(eventType: string | null | undefined): boolean {
+  return eventType === 'adjustment.prior_period';
+}
+
 export function voucherType(eventType: string | null | undefined): VoucherType {
   const e = eventType ?? '';
   if (e.startsWith('bill.')) return 'Bill';
