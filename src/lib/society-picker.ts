@@ -1,7 +1,6 @@
 // "Choose a society": one row per society for a person who works in several (Manager, Accountant, CA grants).
 // Pure: no React, no database.
-import type { SocietyRole } from '../types/database';
-import { APPROVER_ROLES } from './committee-mode.ts';
+import { isCommitteeSide } from './committee-mode.ts';
 
 export interface PickerEntry {
   societyId: string;
@@ -21,9 +20,6 @@ export type PickerMembership = {
 export type PickerGrant = { society_id: string; society: { name: string } };
 
 export const ENDED_LABEL = 'Plan ended — ask the committee';
-
-const isCommitteeSide = (role: string) =>
-  APPROVER_ROLES.includes(role as SocietyRole) || role === 'committee_member' || role === 'manager';
 
 const byName = (a: PickerEntry, b: PickerEntry) =>
   a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.societyId.localeCompare(b.societyId);

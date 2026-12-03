@@ -49,3 +49,21 @@ test('an ended Manager row does not hide a live CA grant for the same society: t
   const g = [{ society_id: 'A', society: { name: 'Green Valley CHS' } }];
   assert.deepEqual(pickerEntries(m, g).map(e => [e.societyId, e.name, e.portal, e.ended]), [['A', 'Green Valley CHS', '/professional', false]]);
 });
+
+test('filterEntries keeps ended rows last, also after a search', () => {
+  const e = (societyId: string, name: string, ended: boolean) => ({ societyId, name, portal: '/society' as const, ended });
+  const entries = [e('A', 'Alpha Heights', false), e('B', 'Plan ended — ask the committee', true), e('C', 'Alpha Court', false)];
+  assert.deepEqual(filterEntries(entries, '').map(x => x.societyId), ['A', 'C', 'B']);
+  assert.deepEqual(filterEntries([entries[1], entries[0], entries[2]], 'a').map(x => x.societyId), ['A', 'C', 'B']);
+  assert.deepEqual(filterEntries(entries, 'court').map(x => x.societyId), ['C']);
+});
+
+test('needsPicker with an ended Manager row and a resident row', () => {
+  const m = [
+    { society_id: 'A', role: 'manager', is_active: true, ended: true, society: { name: 'A' } },
+    { society_id: 'B', role: 'resident_owner', is_active: true, ended: false, society: { name: 'B' } },
+  ];
+  // two societies and a Manager row (even an ended one) keep the list so the ended society stays visible
+  assert.equal(needsPicker(m, []), true);
+  assert.equal(needsPicker([m[1]], []), false);
+});

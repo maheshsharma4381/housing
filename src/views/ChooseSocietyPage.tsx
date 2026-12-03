@@ -85,7 +85,7 @@ export const ChooseSocietyPage: React.FC = () => {
                 )}
               >
                 <span className="truncate">{entry.name}</span>
-                <span className="text-fg-subtle" aria-hidden="true">›</span>
+                <span className={i === highlight ? 'text-fg-subtle md:text-brand-ink' : 'text-fg-subtle'} aria-hidden="true">›</span>
               </button>
             </li>
           ))}

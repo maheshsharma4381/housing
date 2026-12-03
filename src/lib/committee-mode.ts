@@ -45,6 +45,9 @@ export const canGovern = (role: SocietyRole | undefined | null): boolean => Bool
 
 const COMMITTEE_SIDE: SocietyRole[] = [...APPROVER_ROLES, 'committee_member', 'manager'];
 
+/** Any role that works on the committee side: approvers, a committee member or the Manager. */
+export const isCommitteeSide = (role: string): boolean => COMMITTEE_SIDE.includes(role as SocietyRole);
+
 /** The person's committee-side row in this society: a Secretary who also owns a flat has two rows. */
 export function committeeRow<T extends { society_id: string; role: SocietyRole; is_active?: boolean }>(
   memberships: T[], societyId: string | null | undefined,
