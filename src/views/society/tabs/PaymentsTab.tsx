@@ -13,6 +13,9 @@ import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/b
 import { QrCode, CheckCircle2, XCircle, ReceiptIndianRupee as Receipt, MessageCircle, Plus, X } from 'lucide-react';
 import { useAuth, COMMITTEE_ROLES } from '../../../context/AuthContext';
 import { useEntryGuard } from '../../../context/useEntryGuard';
+import { usePeriodOptional } from '../../../context/PeriodContext';
+import { fetchAll } from '../../../lib/fetch-all';
+import { isPendingPayment, mergePeriodAndPending } from '../../../lib/pending';
 import { PaymentDetailsForm } from '../../../components/PaymentDetailsForm';
 import {
   emptyPaymentForm, lateFeeRemovedNote, methodLine, paymentDetails, paymentFormProblem, paymentStatusLabel, todayIST, verifiableFromRecord,
@@ -27,7 +30,7 @@ import { Field, fieldClass } from '../../../components/ui/Field';
 import { cn } from '../../../components/ui/cn';
 import { promptDialog, toast } from '../../../components/ui/feedback';
 
-type PaymentRow = Payment & { profiles: { full_name: string; email: string; phone?: string | null } | null };
+type PaymentRow = Payment & { profiles: { full_name: string; email: string; phone?: string | null } | null; yearTag?: string };
 
 interface PaymentsTabProps {
   societyId: string;
@@ -42,6 +45,11 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
   const { user, societyMemberships } = useAuth();
   // Cash is recorded only by a committee member (a CA or platform admin records cheques)
   const isCommittee = societyMemberships.some(m => m.society_id === societyId && COMMITTEE_ROLES.includes(m.role));
+  const periodState = usePeriodOptional();
+  const from = periodState?.period.from ?? null;
+  const to = periodState?.period.to ?? null;
+  // read-only period: Record payment is hidden (an old unpaid bill is paid from the current year)
+  const readOnly = !!periodState?.readOnly;
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -66,21 +74,36 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
   const load = useCallback(async () => {
     if (!supabase) return;
     setLoading(true);
-    const { data, error: loadErr } = await supabase
-      .from('payments')
-      .select('*, profiles:user_id (full_name, email, phone)')
-      .eq('society_id', societyId)
-      .order('created_at', { ascending: false })
-      .limit(200);
+    const select = '*, profiles:user_id (full_name, email, phone)';
+    let rows: PaymentRow[];
+    let loadErr: { message: string } | null;
+    if (from && to) {
+      // the period's payments, then older ones still waiting (to verify, or a cheque not cleared)
+      const db = supabase;
+      const [inRes, oldRes] = await Promise.all([
+        fetchAll<PaymentRow>(async (a, b) => (await db.from('payments').select(select).eq('society_id', societyId)
+          .gte('payment_date', from).lte('payment_date', to).order('created_at', { ascending: false }).order('id').range(a, b)) as never),
+        fetchAll<PaymentRow>(async (a, b) => (await db.from('payments').select(select).eq('society_id', societyId).lt('payment_date', from)
+          .or('status.eq.pending_verification,and(payment_method.eq.cheque,cleared_at.is.null,status.not.in.(rejected,refunded))')
+          .order('created_at', { ascending: false }).order('id').range(a, b)) as never),
+      ]);
+      loadErr = inRes.error ?? oldRes.error;
+      rows = mergePeriodAndPending(inRes.data ?? [], (oldRes.data ?? []).filter(isPendingPayment), p => p.payment_date, { from, to });
+    } else {
+      const { data, error: e } = await supabase.from('payments').select(select).eq('society_id', societyId)
+        .order('created_at', { ascending: false }).limit(200);
+      loadErr = e;
+      rows = ((data ?? []) as unknown) as PaymentRow[];
+    }
     if (loadErr) setError(loadErr.message);
-    setPayments(((data ?? []) as unknown) as PaymentRow[]);
+    setPayments(rows);
     setLoading(false);
     // Lines matched in Bank statement match (Pro); empty on other plans
     const { data: lines } = await supabase.from('bank_transactions').select('reconciled_payment_id, transaction_date')
       .eq('society_id', societyId).not('reconciled_payment_id', 'is', null).limit(1000);
     setInBank(new Map((lines ?? []).map(l => [l.reconciled_payment_id as string, l.transaction_date as string])));
     setBanks(await fetchBankLedgers(supabase, societyId).catch(() => []));
-  }, [societyId]);
+  }, [societyId, from, to]);
 
   // Only when the society has more than one bank, and the bank statement has not already decided
   const asksBank = (p: PaymentRow) => banks.length > 1 && p.payment_method !== 'cash' && !inBank.has(p.id);
@@ -206,7 +229,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
       <PageHeader
         title="Payments received"
         description="Match each UTR with your bank statement or UPI app, then verify. A verified payment settles the flat's oldest dues first and issues a receipt."
-        actions={canVerify ? <Button onClick={openRecord} leftIcon={<Plus className="w-4 h-4" />}>Record payment</Button> : undefined}
+        actions={canVerify && !readOnly ? <Button onClick={openRecord} leftIcon={<Plus className="w-4 h-4" />}>Record payment</Button> : undefined}
       />
 
       <Banner tone="error">{error}</Banner>
@@ -227,7 +250,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
                   </div>
                   {who(p) && <div className="text-[13px] text-fg-muted truncate">{who(p)}</div>}
                   <div className="text-[13px] text-fg-muted">
-                    <span className="text-fg">{methodLine(p)}</span> · {fmtDate(p.payment_date)}
+                    <span className="text-fg">{methodLine(p)}</span> · {fmtDate(p.payment_date)}{p.yearTag && <> <Badge tone="warning">{p.yearTag}</Badge></>}
                   </div>
                   {inBank.has(p.id) && (
                     <div className="text-[13px] text-success flex items-center gap-1">
@@ -254,7 +277,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
 
       {history.length > 0 && (
         <Card>
-          <CardHeader title="History" description="Latest 200 payments" />
+          <CardHeader title="History" description={from ? undefined : 'Latest 200 payments'} />
           <ul className="divide-y divide-border">
             {history.map(p => (
               <li key={p.id} className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3">
@@ -264,7 +287,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
                     {p.profiles?.full_name && <span className="text-fg-muted font-normal"> · {p.profiles.full_name}</span>}
                   </div>
                   <div className="text-[13px] text-fg-muted truncate">
-                    {methodLine(p)} · {fmtDate(p.payment_date)}
+                    {methodLine(p)} · {fmtDate(p.payment_date)}{p.yearTag && <> <Badge tone="warning">{p.yearTag}</Badge></>}
                     {p.status === 'rejected' && p.verification_notes && <> · <span className="text-danger">{p.verification_notes}</span></>}
                   </div>
                 </div>

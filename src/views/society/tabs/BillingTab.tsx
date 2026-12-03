@@ -19,6 +19,9 @@ import { cn } from '../../../components/ui/cn';
 import { confirmDialog, promptDialog, toast } from '../../../components/ui/feedback';
 import { useEntryGuard } from '../../../context/useEntryGuard';
 import { todayIST } from '../../../lib/payment-details';
+import { usePeriodOptional } from '../../../context/PeriodContext';
+import { fetchAll } from '../../../lib/fetch-all';
+import { isPendingBill, mergePeriodAndPending } from '../../../lib/pending';
 
 interface BillingTabProps {
   societyId: string;
@@ -55,7 +58,7 @@ function monthBounds(month: string) {
   return { start, end: `${month}-${String(lastDay).padStart(2, '0')}` };
 }
 
-export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totalsOverride, units, loading, onChanged }) => {
+export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBills, totalsOverride, units, loading: allLoading, onChanged }) => {
   const [rules, setRules] = useState<BillingRule[]>([]);
   const [draft, setDraft] = useState<RuleDraft>(EMPTY_RULE);
   const [savingRule, setSavingRule] = useState(false);
@@ -73,6 +76,39 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
   const [search, setSearch] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Inside a period the list is the period's bills plus older unpaid ones; without one, today's list
+  const periodState = usePeriodOptional();
+  const period = periodState?.period ?? null;
+  const from = period?.from ?? null;
+  const to = period?.to ?? null;
+  const [periodBills, setPeriodBills] = useState<(Bill & { yearTag?: string })[] | null>(null);
+  const [periodLoading, setPeriodLoading] = useState(false);
+  useEffect(() => {
+    if (!supabase || !from || !to) return;
+    const db = supabase;
+    let cancelled = false;
+    setPeriodLoading(true);
+    (async () => {
+      const [inRes, oldRes] = await Promise.all([
+        fetchAll<Bill>(async (a, b) => await db.from('bills').select('*').eq('society_id', societyId)
+          .gte('bill_date', from).lte('bill_date', to).order('bill_date', { ascending: false }).order('id').range(a, b)),
+        fetchAll<Bill>(async (a, b) => await db.from('bills').select('*').eq('society_id', societyId)
+          .in('status', ['issued', 'partially_paid', 'overdue']).lt('bill_date', from).order('bill_date', { ascending: false }).order('id').range(a, b)),
+      ]);
+      if (cancelled) return;
+      if (inRes.error || oldRes.error) setError((inRes.error ?? oldRes.error)?.message ?? 'Could not load bills');
+      setPeriodBills(mergePeriodAndPending(inRes.data ?? [], (oldRes.data ?? []).filter(isPendingBill), b => b.bill_date, { from, to }));
+      setPeriodLoading(false);
+    })();
+    return () => { cancelled = true; };
+  // allBills changes whenever the dashboard reloads after a change, which reloads this list too
+  }, [societyId, from, to, allBills]);
+  const usingPeriod = !!period && periodBills !== null;
+  const bills: (Bill & { yearTag?: string })[] = usingPeriod ? periodBills : allBills;
+  const loading = period ? periodLoading || periodBills === null : allLoading;
+  // read-only period: nothing new, and no cancelling inside locked dates
+  const readOnly = !!periodState?.readOnly;
+  const lockedRow = (b: Bill) => readOnly && !!periodState?.isLockedDate(b.bill_date);
   // success goes to a toast; errors stay on the page
   const setNotice = (msg: string | null) => { if (msg) toast.success(msg); };
 
@@ -225,11 +261,13 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
 
   // ----- Bills summary -----
   const filteredBills = statusFilter === 'all' ? bills : bills.filter(b => b.status === statusFilter);
-  const listTotals = bills.filter(b => b.status !== 'cancelled').reduce(
+  const totalRows = usingPeriod && period ? bills.filter(b => !b.yearTag) : bills;
+  const listTotals = totalRows.filter(b => b.status !== 'cancelled').reduce(
     (acc, b) => ({ billed: acc.billed + Number(b.total_amount), collected: acc.collected + Number(b.amount_paid), due: acc.due + Number(b.balance_due) }),
     { billed: 0, collected: 0, due: 0 }
   );
-  const totals = totalsOverride ?? listTotals;
+  // society-wide totals only when there is no period: inside one, the numbers are the period's bills
+  const totals = usingPeriod ? listTotals : (totalsOverride ?? listTotals);
 
   const activeRules = rules.filter(r => r.is_active);
   const ruleLine = (r: BillingRule) => [
@@ -248,7 +286,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
     { id: 'overdue', label: 'Overdue', n: countOf('overdue') },
     { id: 'paid', label: 'Paid', n: countOf('paid') },
   ];
-  const canCancel = (b: Bill) => Number(b.amount_paid) === 0 && !b.is_opening_balance && (b.status === 'issued' || b.status === 'overdue');
+  const canCancel = (b: Bill) => !lockedRow(b) && Number(b.amount_paid) === 0 && !b.is_opening_balance && (b.status === 'issued' || b.status === 'overdue');
   const step = preview ? 2 : 1;
 
   return (
@@ -265,7 +303,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-        <StatCard label="Total billed" value={formatINR(totals.billed)} sub={`${bills.filter(b => b.status !== 'cancelled').length} bills`} />
+        <StatCard label="Total billed" value={formatINR(totals.billed)} sub={`${totalRows.filter(b => b.status !== 'cancelled').length} bills`} />
         <StatCard label="Collected" value={formatINR(totals.collected)} tone="success" />
         <StatCard label="Outstanding" value={formatINR(totals.due)} tone={totals.due > 0 ? 'warning' : 'default'} />
       </div>
@@ -274,6 +312,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
 
       <div className="grid gap-4 lg:grid-cols-5 items-start">
         {/* Issue bills: month → check → issue (brief J2) */}
+        {!readOnly && (
         <Card className="lg:col-span-3">
           <div className="px-4 sm:px-5 py-4 border-b border-border space-y-3">
             <h2 className="text-base font-semibold">Issue monthly bills</h2>
@@ -369,9 +408,10 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
             )}
           </CardFooter>
         </Card>
+        )}
 
         {/* Charges (billing rules) */}
-        <Card className="lg:col-span-2">
+        <Card className={readOnly ? 'lg:col-span-5' : 'lg:col-span-2'}>
           <CardHeader title="Charges" description="What every flat pays each month"
             actions={<Button variant="secondary" size="sm" onClick={() => setShowAdd(v => !v)} leftIcon={showAdd ? undefined : <Plus className="w-4 h-4" />}>{showAdd ? 'Close' : 'Add charge'}</Button>} />
           {rules.length === 0 && !showAdd && (
@@ -486,7 +526,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
                   <div className="min-w-0">
                     <div className="font-semibold">{unitNumber(b.unit_id)}</div>
                     <a href={`/bill/${b.id}`} className="text-[13px] text-brand">{b.bill_number}</a>
-                    <div className="text-[13px] text-fg-muted">Due {fmtDate(b.due_date)}</div>
+                    <div className="text-[13px] text-fg-muted">Due {fmtDate(b.due_date)} {b.yearTag && <Badge tone="warning">{b.yearTag}</Badge>}</div>
                   </div>
                   <div className="text-right space-y-1">
                     <div className="font-semibold tabular-nums">{formatINR(b.balance_due)}</div>
@@ -515,7 +555,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
                     <tr key={b.id} className="hover:bg-canvas">
                       <td className="px-5 py-3 font-semibold">{unitNumber(b.unit_id)}</td>
                       <td className="px-3 py-3"><a href={`/bill/${b.id}`} className="text-brand hover:underline">{b.bill_number}</a></td>
-                      <td className="px-3 py-3 text-fg-muted whitespace-nowrap">{fmtDate(b.due_date)}</td>
+                      <td className="px-3 py-3 text-fg-muted whitespace-nowrap">{fmtDate(b.due_date)}{b.yearTag && <> <Badge tone="warning">{b.yearTag}</Badge></>}</td>
                       <td className="px-3 py-3 text-right text-fg-muted">
                         {formatINR(b.total_amount)}
                         {Number(b.interest_or_late_fee) > 0 && <div className="text-xs text-fg-subtle">incl. late fee {formatINR(b.interest_or_late_fee)}</div>}
