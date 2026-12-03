@@ -11,10 +11,10 @@ let ids;
 const q = async (user, sql, params = []) => (await asUser(db, user, (tx) => tx.query(sql, params))).rows;
 const val = async (user, sql, params = []) => Object.values((await q(user, sql, params))[0])[0];
 const lapse = (sid) => db.query("UPDATE subscriptions SET status='lapsed' WHERE society_id=$1", [sid]);
-const activate = (sid) => db.query(
-  `UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = 'basic'), status = 'active',
+const activate = (sid, plan = 'basic') => db.query(
+  `UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = $2), status = 'active',
      trial_ends_on = current_date - 1, current_period_start = current_date - 1, current_period_end = current_date + 300
-   WHERE society_id = $1`, [sid]);
+   WHERE society_id = $1`, [sid, plan]);
 const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
 
 // Platform and log tables: written by the platform or by the system, never refused because of the plan
@@ -187,4 +187,82 @@ test('the platform admin and system jobs still write; un-lapsing opens writes', 
   }
   await q(ids.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [ids.sid, JSON.stringify([{ unit_number: '103' }])]);
   assert.equal(Number((await db.query('SELECT count(*) n FROM units WHERE society_id = $1', [ids.sid])).rows[0].n), 3);
+});
+
+test('a web request without a JWT is not a system call; cron and the service role are', async () => {
+  await lapse(ids.sid);
+  // run `sql` in a transaction set up like the request: an optional SET ROLE and optional JWT claims
+  const asRequest = (role, claims, sql, params) => db.transaction(async (tx) => {
+    if (claims) await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify(claims)]);
+    if (role) await tx.exec(`SET LOCAL ROLE ${role}`);
+    return (await tx.query(sql, params)).rows;
+  });
+  const notice = [`INSERT INTO notices (society_id, title, content, published_by) VALUES ($1,'Web','No JWT',$2)`, [ids.sid, ids.secretary]];
+  const writable = ['SELECT public.society_is_writable($1) AS w', [ids.sid]];
+  try {
+    // an anonymous request with no bearer token has no claims at all
+    await assert.rejects(asRequest('anon', null, ...notice), GUARD, 'anon without claims');
+    await assert.rejects(asRequest('anon', { role: 'anon' }, ...notice), GUARD, 'anon with claims');
+    await assert.rejects(asRequest('authenticated', null, ...notice), GUARD, 'authenticated without claims');
+    assert.equal((await asRequest('authenticated', null, ...writable))[0].w, false);
+    // cron and migrations (the database owner, no claims) and the service role still write
+    assert.equal((await asRequest(null, null, ...writable))[0].w, true, 'cron');
+    assert.equal((await asRequest(null, { role: 'service_role' }, ...writable))[0].w, true, 'service role');
+  } finally {
+    await activate(ids.sid);
+  }
+});
+
+test('a lapsed society cannot upload or replace files in its folders', async () => {
+  const upload = (name) => q(ids.secretary, `INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('society-files',$1,$2)`,
+    [`${ids.sid}/documents/${name}`, ids.secretary]);
+  await lapse(ids.sid);
+  try {
+    await assert.rejects(upload('lapsed.pdf'), /row-level security/);
+  } finally {
+    await activate(ids.sid);
+  }
+  await upload('active.pdf');
+  assert.equal(Number((await db.query(`SELECT count(*) n FROM storage.objects WHERE name LIKE $1`, [`${ids.sid}/documents/%`])).rows[0].n), 1);
+  const policies = (await db.query(`SELECT cmd, permissive FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects'
+    AND policyname LIKE 'society folders: plan guard%' ORDER BY cmd`)).rows;
+  assert.deepEqual(policies, [{ cmd: 'INSERT', permissive: 'RESTRICTIVE' }, { cmd: 'UPDATE', permissive: 'RESTRICTIVE' }]);
+});
+
+test('the year-end checklist of a lapsed Pro society shows the bank item its plan had', async () => {
+  const account = (await db.query(
+    `INSERT INTO bank_accounts (society_id, bank_name, account_number, ifsc_code, branch_name, is_primary, ledger_id)
+     VALUES ($1,'SBI','10000000001','SBIN0000001','Baner',true,(SELECT id FROM accounts WHERE society_id=$1 AND code='1000'))
+     RETURNING id`, [ids.sid])).rows[0].id;
+  await db.query(`INSERT INTO bank_transactions (society_id, bank_account_id, transaction_date, value_date, description, type, amount)
+    VALUES ($1,$2,'2026-01-10','2026-01-10','NEFT','credit',1000)`, [ids.sid, account]);
+  await activate(ids.sid, 'pro');
+  const checklist = () => val(ids.secretary, `SELECT public.year_end_checklist($1,'2026-03-31')`, [ids.sid]);
+  const bank = (c) => c.items.find((i) => i.key === 'bank');
+  try {
+    const active = await checklist();
+    assert.equal(active.bank.statement_match, true);
+    await lapse(ids.sid);
+    const lapsed = await checklist();
+    assert.equal(lapsed.bank.statement_match, true, 'reading follows the last plan');
+    assert.deepEqual([bank(lapsed).state, bank(lapsed).count], [bank(active).state, bank(active).count]);
+    assert.deepEqual([bank(lapsed).state, bank(lapsed).count], ['open', 1], 'one statement line to match');
+  } finally {
+    await activate(ids.sid);
+  }
+});
+
+test('a child table is guarded through its parent: a vote in a lapsed society', async () => {
+  const poll = await val(ids.secretary, `SELECT public.create_poll($1,'Repair the lift?','',ARRAY['Yes','No']::text[], now() + interval '2 days')`, [ids.sid]);
+  await lapse(ids.sid);
+  try {
+    await assert.rejects(q(ids.resident, 'SELECT public.cast_poll_vote($1,$2,0)', [poll, ids.unit]), GUARD);
+    // poll_votes has no society_id: the guard finds it through the poll
+    await assert.rejects(q(ids.resident, 'INSERT INTO poll_votes (poll_id, unit_id, option_index, voted_by) VALUES ($1,$2,0,$3)',
+      [poll, ids.unit, ids.resident]), GUARD);
+  } finally {
+    await activate(ids.sid);
+  }
+  await q(ids.resident, 'SELECT public.cast_poll_vote($1,$2,0)', [poll, ids.unit]);
+  assert.equal(Number((await db.query('SELECT count(*) n FROM poll_votes WHERE poll_id = $1', [poll])).rows[0].n), 1);
 });
