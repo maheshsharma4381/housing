@@ -32079,8 +32079,13 @@ DECLARE
     v_count INT := 0;
 BEGIN
     FOR r IN SELECT id FROM societies WHERE is_active = true AND NOT society_is_lapsed(id) LOOP
-        PERFORM run_late_fees(r.id, p_as_of);
-        v_count := v_count + 1;
+        -- one society's failure must not stop the nightly run for the rest
+        BEGIN
+            PERFORM run_late_fees(r.id, p_as_of);
+            v_count := v_count + 1;
+        EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'late fees skipped for society %: %', r.id, SQLERRM;
+        END;
     END LOOP;
     RETURN v_count;
 END;
@@ -32186,3 +32191,34 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.platform_announce(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.platform_announce(TEXT, TEXT, TEXT, TEXT) TO authenticated;
+
+-- from 041_tenancy.sql; + a lapsed society gets no tenancy reminders (the daily job has no JWT: a system call)
+CREATE OR REPLACE FUNCTION public.tenancy_reminders()
+RETURNS INT AS $$
+DECLARE
+    v_t RECORD;
+    v_count INT := 0;
+    v_today DATE := (now() AT TIME ZONE 'Asia/Kolkata')::date;
+BEGIN
+    FOR v_t IN
+        SELECT t.* FROM tenancies t JOIN societies s ON s.id = t.society_id AND s.is_active
+        WHERE t.status = 'active' AND t.reminded_at IS NULL AND t.end_date <= v_today + 30
+          AND NOT society_is_lapsed(t.society_id)
+        FOR UPDATE OF t
+    LOOP
+        PERFORM notify_users(v_t.society_id, (
+            SELECT array_agg(DISTINCT x) FROM (
+                SELECT unnest(society_managers(v_t.society_id)) AS x
+                UNION SELECT m.user_id FROM society_memberships m
+                WHERE m.unit_id = v_t.unit_id AND m.is_active
+                  AND m.role IN ('resident_owner', 'society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member')
+            ) y WHERE x IS NOT NULL
+        ), 'tenancy', 'Tenancy of flat ' || flat_label(v_t.unit_id) || ' ends on ' || to_char(v_t.end_date, 'DD Mon YYYY'),
+           v_t.tenant_name, 'requests', v_t.id);
+        UPDATE tenancies SET reminded_at = now() WHERE id = v_t.id;
+        v_count := v_count + 1;
+    END LOOP;
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.tenancy_reminders() FROM PUBLIC, anon, authenticated;

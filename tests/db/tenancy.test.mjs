@@ -226,6 +226,22 @@ test('a reminder goes once, 30 days before the end', async () => {
   await db.query('DELETE FROM tenancies');
 });
 
+test('a lapsed society gets no tenancy reminders until a plan is paid (054)', async () => {
+  await db.query('DELETE FROM tenancies');
+  const soon = await addTenancy(ids.u104, { end: isoDays(20) });
+  const prev = (await db.query('SELECT status FROM subscriptions WHERE society_id=$1', [ids.soc])).rows[0].status;
+  await db.query(`UPDATE subscriptions SET status='lapsed' WHERE society_id=$1`, [ids.soc]);
+  try {
+    assert.equal((await db.query('SELECT public.tenancy_reminders() AS n')).rows[0].n, 0);
+    assert.equal((await db.query('SELECT reminded_at FROM tenancies WHERE id=$1', [soon])).rows[0].reminded_at, null);
+    assert.equal((await db.query(`SELECT count(*)::int n FROM notifications WHERE ref_id=$1 AND kind='tenancy'`, [soon])).rows[0].n, 0);
+  } finally {
+    await db.query('UPDATE subscriptions SET status=$2 WHERE society_id=$1', [ids.soc, prev]);
+  }
+  assert.equal((await db.query('SELECT public.tenancy_reminders() AS n')).rows[0].n, 1);
+  await db.query('DELETE FROM tenancies');
+});
+
 const bill = async (unit, start) => (await db.query(
   `SELECT b.id, b.subtotal_amount::numeric AS subtotal, b.total_amount::numeric AS total,
           coalesce(json_agg(json_build_object('d', i.description, 'a', i.amount::numeric, 't', i.tax_amount::numeric) ORDER BY i.description) FILTER (WHERE i.id IS NOT NULL), '[]') AS items

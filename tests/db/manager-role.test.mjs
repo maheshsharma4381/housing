@@ -92,14 +92,14 @@ test('a Manager does the work: flats, vendor bills, payment verify, ledgers', as
 });
 
 test('a Manager whose access ended, or whose society left Basic/Pro, can do nothing', async () => {
-  const cannot = async () => {
+  const cannot = async (denied) => {
     assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), false);
     assert.equal(await val(ids.manager, 'SELECT public.is_society_admin($1)', [ids.societyId]), false);
     assert.equal(await val(ids.manager, 'SELECT public.is_committee_viewer($1)', [ids.societyId]), false);
     assert.equal(await val(ids.manager, 'SELECT public.can_manage_accounts($1)', [ids.societyId]), false);
     assert.equal((await q(ids.manager, 'SELECT id FROM units WHERE society_id=$1', [ids.societyId])).length, 0);
     await assert.rejects(q(ids.manager, `INSERT INTO expenses (society_id, category, title, subtotal) VALUES ($1,'security','Guards',1)`,
-      [ids.societyId]), /row-level security|plan has ended/);
+      [ids.societyId]), denied);
   };
   const setUntil = (until) => db.query(`UPDATE society_memberships SET access_until = ${until} WHERE society_id=$1 AND user_id=$2`,
     [ids.societyId, ids.manager]);
@@ -108,12 +108,12 @@ test('a Manager whose access ended, or whose society left Basic/Pro, can do noth
   await setUntil('current_date');
   assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
   await setUntil('current_date - 1');
-  await cannot();
+  await cannot(/row-level security/);
 
   await setUntil('NULL');
   assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
   await lapse(ids.societyId);
-  await cannot();
+  await cannot(GUARD);
   // the committee keeps its role; the plan guard stops writes
   assert.equal(await val(ids.secretary, 'SELECT public.is_society_admin($1)', [ids.societyId]), true);
   await assert.rejects(q(ids.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [ids.societyId, JSON.stringify([{ unit_number: '199' }])]), GUARD);
