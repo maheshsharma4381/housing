@@ -131,7 +131,7 @@ test('platform owner: overview, suspension cuts access, plan assignment restores
   const s = (await db.query('SELECT is_active, subscription_status FROM societies WHERE id = $1', [ids.societyId])).rows[0];
   assert.deepEqual(s, { is_active: true, subscription_status: 'active' });
   const sub = (await db.query(`SELECT sp.tier_code, s.unit_count FROM subscriptions s JOIN subscription_plans sp ON sp.id = s.plan_id WHERE s.society_id = $1`, [ids.societyId])).rows[0];
-  assert.deepEqual(sub, { tier_code: 'basic', unit_count: 3 }, 'plans are Free / Basic / Pro since 015');
+  assert.deepEqual(sub, { tier_code: 'basic', unit_count: 3 }, 'plans are Basic / Pro since 054');
   const back = await asUser(db, ids.r1, async (tx) => (await tx.query('SELECT count(*)::int AS n FROM units')).rows[0].n);
   assert.equal(back, 3);
 });

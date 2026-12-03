@@ -31970,3 +31970,219 @@ END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.society_plan(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.society_plan(UUID) TO authenticated;
+
+-- ============================================================================
+-- C. SIGN-IN, NIGHTLY JOBS AND THE PLATFORM CONSOLE
+-- ============================================================================
+-- Signing in never fails because a society lapsed: its invites and phone-matched flats stay pending (the plan guard
+-- would refuse the membership / flat writes). The nightly jobs run with no JWT, which the guard counts as a system
+-- call, so a lapsed society is skipped explicitly: no late fee, no reminder, until a plan is paid.
+
+-- from 012_consent_and_roles.sql; + a lapsed society's invite stays pending
+CREATE OR REPLACE FUNCTION public.claim_my_invites()
+RETURNS INT AS $$
+DECLARE
+    v_email TEXT := current_verified_email();
+    v_invite member_invites%ROWTYPE;
+    v_count INT := 0;
+BEGIN
+    IF v_email IS NULL THEN
+        RETURN 0;
+    END IF;
+    FOR v_invite IN
+        SELECT mi.* FROM member_invites mi
+        JOIN societies s ON s.id = mi.society_id AND s.is_active = true
+        WHERE mi.status = 'pending' AND lower(mi.email) = v_email
+          AND NOT society_is_lapsed(mi.society_id)
+        FOR UPDATE OF mi
+    LOOP
+        PERFORM accept_member_invite_row(v_invite, auth.uid());
+        v_count := v_count + 1;
+    END LOOP;
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.claim_my_invites() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.claim_my_invites() TO authenticated;
+
+-- from 012_consent_and_roles.sql; + a lapsed society's invite stays pending (and is not marked expired)
+CREATE OR REPLACE FUNCTION public.claim_professional_invites()
+RETURNS INT AS $$
+DECLARE
+    v_email TEXT := current_verified_email();
+    v_invite professional_invites%ROWTYPE;
+    v_count INT := 0;
+BEGIN
+    IF v_email IS NULL THEN
+        RETURN 0;
+    END IF;
+    UPDATE professional_invites SET status = 'expired'
+    WHERE status = 'pending' AND lower(invited_email) = v_email AND expires_at <= now()
+      AND NOT society_is_lapsed(society_id);
+    FOR v_invite IN
+        SELECT pi.* FROM professional_invites pi
+        JOIN societies s ON s.id = pi.society_id AND s.is_active = true
+        WHERE pi.status = 'pending' AND lower(pi.invited_email) = v_email
+          AND NOT society_is_lapsed(pi.society_id)
+        FOR UPDATE OF pi
+    LOOP
+        PERFORM accept_professional_invite_row(v_invite, auth.uid());
+        v_count := v_count + 1;
+    END LOOP;
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.claim_professional_invites() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.claim_professional_invites() TO authenticated;
+
+-- from 031_joining_link.sql; + flats of a lapsed society are not attached (used by claim_my_flats and the joining link)
+CREATE OR REPLACE FUNCTION public.attach_flats_by_phone(p_society_id UUID, p_uid UUID, p_phone TEXT)
+RETURNS TABLE (society_id UUID, society_name TEXT, flat TEXT) AS $$
+DECLARE
+    v_unit RECORD;
+BEGIN
+    IF p_phone IS NULL OR p_uid IS NULL THEN
+        RETURN;
+    END IF;
+    FOR v_unit IN
+        SELECT u.id, u.society_id, u.unit_number, s.name
+        FROM unit_owner_contacts c
+        JOIN units u ON u.id = c.unit_id
+        JOIN societies s ON s.id = u.society_id AND s.is_active
+        WHERE c.owner_mobile = p_phone
+          AND (p_society_id IS NULL OR u.society_id = p_society_id)
+          AND NOT society_is_lapsed(u.society_id)
+          -- any membership of this person on the flat: already theirs, or the committee removed them (only it brings them back)
+          AND NOT EXISTS (SELECT 1 FROM society_memberships m WHERE m.user_id = p_uid AND m.unit_id = u.id)
+          -- a flat whose owner has already joined is not shared with a second person without the committee
+          AND NOT EXISTS (SELECT 1 FROM society_memberships m WHERE m.unit_id = u.id AND m.role = 'resident_owner' AND m.is_active)
+        ORDER BY s.name, u.unit_number
+    LOOP
+        PERFORM upsert_flat_membership(v_unit.society_id, p_uid, v_unit.id, 'resident_owner');
+        PERFORM attach_flat_owner(v_unit.society_id, v_unit.id, p_uid, NULL);
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+        VALUES (v_unit.society_id, p_uid, 'member.joined_by_mobile', 'unit', v_unit.id::text, jsonb_build_object('flat', v_unit.unit_number));
+        society_id := v_unit.society_id;
+        society_name := v_unit.name;
+        flat := v_unit.unit_number;
+        RETURN NEXT;
+    END LOOP;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.attach_flats_by_phone(UUID, UUID, TEXT) FROM PUBLIC, anon, authenticated;
+
+-- from 010_launch.sql; + a lapsed society gets no late fees
+CREATE OR REPLACE FUNCTION public.apply_late_fees_all(p_as_of DATE DEFAULT current_date)
+RETURNS INT AS $$
+DECLARE
+    r RECORD;
+    v_count INT := 0;
+BEGIN
+    FOR r IN SELECT id FROM societies WHERE is_active = true AND NOT society_is_lapsed(id) LOOP
+        PERFORM run_late_fees(r.id, p_as_of);
+        v_count := v_count + 1;
+    END LOOP;
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.apply_late_fees_all(DATE) FROM PUBLIC, anon, authenticated;
+
+-- from 030_notifications.sql; + a lapsed society's members get no dues reminders
+CREATE OR REPLACE FUNCTION public.send_dues_reminders(p_as_of DATE DEFAULT current_date)
+RETURNS INT AS $$
+DECLARE
+    r RECORD;
+    v_sent INT := 0;
+BEGIN
+    FOR r IN
+        SELECT b.id, b.society_id, b.user_id, b.balance_due, b.due_date, u.unit_number,
+               s.reminder_first_days AS first_days, s.reminder_every_days AS every_days, (p_as_of - b.due_date) AS d
+        FROM bills b
+        JOIN units u ON u.id = b.unit_id
+        JOIN society_settings s ON s.society_id = b.society_id
+        WHERE b.balance_due > 0 AND b.status IN ('issued', 'partially_paid', 'overdue') AND b.due_date < p_as_of
+          AND NOT society_is_lapsed(b.society_id)
+          -- the holder still owns the flat (not a seller who stays in the society)
+          AND EXISTS (SELECT 1 FROM society_memberships m
+                      WHERE m.society_id = b.society_id AND m.unit_id = b.unit_id AND m.user_id = b.user_id
+                        AND m.role = 'resident_owner' AND m.is_active)
+          -- someone paid and the committee has not verified it yet
+          AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.unit_id = b.unit_id AND p.status = 'pending_verification')
+    LOOP
+        CONTINUE WHEN NOT (r.d = r.first_days OR (r.d > r.first_days AND (r.d - r.first_days) % r.every_days = 0));
+        CONTINUE WHEN EXISTS (SELECT 1 FROM notifications n
+                              WHERE n.kind = 'dues_reminder' AND n.ref_id = r.id AND n.ref_date = p_as_of);
+        v_sent := v_sent + notify_users(r.society_id, ARRAY[r.user_id], 'dues_reminder',
+            'Reminder: ' || money_text(r.balance_due) || ' due for Flat ' || r.unit_number,
+            'Due since ' || to_char(r.due_date, 'DD Mon YYYY'), 'bills', r.id, p_as_of);
+    END LOOP;
+    RETURN v_sent;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.send_dues_reminders(DATE) FROM PUBLIC, anon, authenticated;
+
+-- from 037_platform.sql; + the plan key is 'lapsed' / 'trial' / the plan (no 'free'); a lapsed society is not revenue
+CREATE OR REPLACE FUNCTION public.platform_revenue()
+RETURNS JSONB AS $$
+DECLARE
+    v_month_start DATE := date_trunc('month', current_date)::date;
+    v_month_end DATE := (date_trunc('month', current_date) + interval '1 month - 1 day')::date;
+BEGIN
+    IF NOT is_platform_admin() THEN
+        RAISE EXCEPTION 'Only the platform owner can see this';
+    END IF;
+    RETURN (
+        -- active societies only; a complimentary plan (no paid invoice for today) is not revenue
+        WITH b AS (SELECT o.*, society_is_lapsed(o.society_id) AS lapsed
+                   FROM platform_billing_overview() o JOIN societies s ON s.id = o.society_id AND s.is_active)
+        SELECT jsonb_build_object(
+            'plans', coalesce((SELECT jsonb_object_agg(k, c) FROM (
+                SELECT CASE WHEN lapsed THEN 'lapsed' WHEN in_trial THEN 'trial' ELSE plan_code END AS k, count(*) c FROM b GROUP BY 1) p), '{}'::jsonb),
+            'mrr', (SELECT coalesce(sum(monthly_value), 0) FROM b WHERE NOT in_trial AND NOT lapsed
+                      AND EXISTS (SELECT 1 FROM platform_invoices i WHERE i.society_id = b.society_id AND i.status = 'paid'
+                                    AND i.period_start <= current_date AND i.period_end >= current_date)),
+            'trials_ending_this_week', (SELECT count(*) FROM b WHERE in_trial AND trial_ends_on BETWEEN current_date AND current_date + 7),
+            'unpaid_invoices', (SELECT jsonb_build_object('count', count(*), 'total', coalesce(sum(total), 0))
+                                FROM platform_invoices i JOIN societies s ON s.id = i.society_id AND s.is_active WHERE i.status = 'issued'),
+            -- what sponsors pay this month against what login codes cost
+            'ads_this_month', (SELECT coalesce(sum(monthly_price), 0) FROM ad_campaigns
+                               WHERE status = 'live' AND starts_on <= v_month_end AND ends_on >= v_month_start),
+            'otp_cost_this_month', (SELECT coalesce(sum(cost), 0) FROM otp_log WHERE created_at >= v_month_start)
+        )
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.platform_revenue() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.platform_revenue() TO authenticated;
+
+-- from 037_platform.sql; + the plan filter uses the same key: lapsed / trial / the plan (no 'free')
+CREATE OR REPLACE FUNCTION public.platform_announce(p_title TEXT, p_body TEXT, p_plan TEXT DEFAULT NULL, p_state TEXT DEFAULT NULL)
+RETURNS INT AS $$
+DECLARE
+    r RECORD;
+    v_sent INT := 0;
+BEGIN
+    IF NOT is_platform_admin() THEN
+        RAISE EXCEPTION 'Only the platform owner can send announcements';
+    END IF;
+    IF length(trim(coalesce(p_title, ''))) < 3 THEN
+        RAISE EXCEPTION 'Give the announcement a title';
+    END IF;
+    FOR r IN
+        SELECT s.id FROM societies s
+        LEFT JOIN platform_billing_overview() b ON b.society_id = s.id
+        WHERE s.is_active
+          AND (nullif(trim(coalesce(p_state, '')), '') IS NULL OR lower(s.state) = lower(trim(p_state)))
+          AND (nullif(trim(coalesce(p_plan, '')), '') IS NULL
+               OR (CASE WHEN society_is_lapsed(s.id) THEN 'lapsed' WHEN b.in_trial THEN 'trial' ELSE b.plan_code END) = trim(p_plan))
+    LOOP
+        v_sent := v_sent + notify_users(r.id, committee_admin_ids(r.id), 'announcement', trim(p_title), nullif(trim(coalesce(p_body, '')), ''), NULL, NULL);
+    END LOOP;
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (NULL, auth.uid(), 'platform.announcement', 'announcement', 'all',
+            jsonb_build_object('title', p_title, 'plan', p_plan, 'state', p_state, 'sent', v_sent));
+    RETURN v_sent;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.platform_announce(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.platform_announce(TEXT, TEXT, TEXT, TEXT) TO authenticated;

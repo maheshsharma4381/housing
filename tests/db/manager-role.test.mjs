@@ -13,8 +13,11 @@ const val = async (user, sql, params = []) => Object.values((await q(user, sql, 
 const setPlan = (societyId, code) => db.query(
   `UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = $2), status = 'active',
      trial_ends_on = current_date - 1, current_period_start = current_date - 1,
-     current_period_end = CASE WHEN $2 = 'free' THEN NULL ELSE current_date + 300 END
+     current_period_end = current_date + 300
    WHERE society_id = $1`, [societyId, code]);
+
+const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
+const lapse = (societyId) => db.query(`UPDATE subscriptions SET status = 'lapsed' WHERE society_id = $1`, [societyId]);
 
 const inviteManager = (by, societyId, email, until = null) => q(by,
   `INSERT INTO member_invites (society_id,email,role,invited_by,access_until) VALUES ($1,$2,'manager',$3,$4)`,
@@ -41,12 +44,12 @@ before(async () => {
   const treasurer = await createUser(db, 'tre@mgr.test');
   for (const u of [resident, treasurer]) await asUser(db, u, (tx) => tx.query('SELECT public.claim_my_invites()'));
   const u101 = (await db.query(`SELECT id FROM units WHERE society_id=$1 AND unit_number='101'`, [societyId])).rows[0].id;
-  await setPlan(societyId, 'free');
+  await lapse(societyId);
   ids = { societyId, secretary, resident, treasurer, u101 };
 });
 
 test('a Manager can only be invited on Basic or Pro, by the committee', async () => {
-  await assert.rejects(inviteManager(ids.secretary, ids.societyId, 'mgr@mgr.test'), /Basic or Pro/);
+  await assert.rejects(inviteManager(ids.secretary, ids.societyId, 'mgr@mgr.test'), GUARD);
 
   await setPlan(ids.societyId, 'basic');
   await inviteManager(ids.secretary, ids.societyId, 'mgr@mgr.test', '2099-12-31');
@@ -96,7 +99,7 @@ test('a Manager whose access ended, or whose society left Basic/Pro, can do noth
     assert.equal(await val(ids.manager, 'SELECT public.can_manage_accounts($1)', [ids.societyId]), false);
     assert.equal((await q(ids.manager, 'SELECT id FROM units WHERE society_id=$1', [ids.societyId])).length, 0);
     await assert.rejects(q(ids.manager, `INSERT INTO expenses (society_id, category, title, subtotal) VALUES ($1,'security','Guards',1)`,
-      [ids.societyId]), /row-level security/);
+      [ids.societyId]), /row-level security|plan has ended/);
   };
   const setUntil = (until) => db.query(`UPDATE society_memberships SET access_until = ${until} WHERE society_id=$1 AND user_id=$2`,
     [ids.societyId, ids.manager]);
@@ -109,10 +112,11 @@ test('a Manager whose access ended, or whose society left Basic/Pro, can do noth
 
   await setUntil('NULL');
   assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
-  await setPlan(ids.societyId, 'free');
+  await lapse(ids.societyId);
   await cannot();
-  // the committee keeps its work rights on Free
+  // the committee keeps its role; the plan guard stops writes
   assert.equal(await val(ids.secretary, 'SELECT public.is_society_admin($1)', [ids.societyId]), true);
+  await assert.rejects(q(ids.secretary, 'SELECT public.bulk_upsert_units($1,$2)', [ids.societyId, JSON.stringify([{ unit_number: '199' }])]), GUARD);
 
   await setPlan(ids.societyId, 'pro');
   assert.equal(await val(ids.manager, 'SELECT public.is_valid_manager($1)', [ids.societyId]), true);
@@ -175,6 +179,6 @@ test('society_has_worker is false until a Manager or a ticked member exists', as
   await db.query(`UPDATE society_memberships SET access_until = current_date - 1 WHERE society_id=$1 AND user_id=$2`, [sid, agency]);
   assert.equal(await worker(), false);
   await db.query(`UPDATE society_memberships SET access_until = NULL WHERE society_id=$1 AND user_id=$2`, [sid, agency]);
-  await setPlan(sid, 'free');
+  await lapse(sid);
   assert.equal(await worker(), false);
 });

@@ -200,3 +200,106 @@ test('the platform admin can give a lapsed society a complimentary plan', async 
   assert.deepEqual([s.tier_code, s.status], ['basic', 'active']);
   await addFlat(S.admin, S.id, '201');
 });
+
+// ---- Part C: sign-in, nightly jobs, platform console ----
+
+test('signing in never fails because a society lapsed; the invite waits', async () => {
+  const S = await society('signin@nofree.test', 'Sign-in CHS');
+  const unit = async (n) => (await db.query('SELECT id FROM units WHERE society_id=$1 AND unit_number=$2', [S.id, n])).rows[0].id;
+  const u102 = await unit('102');
+  const u103 = await unit('103');
+  await q(S.admin, `INSERT INTO member_invites (society_id,email,role,unit_id,invited_by) VALUES ($1,'res2@nofree.test','resident_owner',$2,$3)`,
+    [S.id, u102, S.admin]);
+  // the committee typed a mobile for flat 103
+  await q(S.admin, 'SELECT public.set_flat_owner_contacts($1,$2)', [S.id, JSON.stringify([{ unit_id: u103, name: 'Phone Owner', mobile: '98111 00103' }])]);
+  const ca = await createUser(db, 'ca@nofree.test');
+  await db.query(`INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at, created_at)
+    VALUES ($1,'ca@nofree.test','ca','["view_reports"]'::jsonb,$2, now() + interval '7 days', now()),
+           ($1,'ca2@nofree.test','ca','["view_ledger"]'::jsonb,$2, now() - interval '1 day', now() - interval '8 days')`, [S.id, S.admin]);
+  const ca2 = await createUser(db, 'ca2@nofree.test');
+  await lapse(S.id);
+
+  const res2 = await createUser(db, 'res2@nofree.test');
+  assert.equal(await val(res2, 'SELECT public.claim_my_invites()'), 0, 'sign-in does not fail');
+  assert.equal((await db.query(`SELECT status FROM member_invites WHERE society_id=$1 AND email='res2@nofree.test'`, [S.id])).rows[0].status, 'pending');
+  assert.equal((await db.query('SELECT count(*)::int n FROM society_memberships WHERE user_id=$1', [res2])).rows[0].n, 0);
+
+  const phone = crypto.randomUUID();
+  await db.query(`INSERT INTO auth.users (id, phone, phone_confirmed_at, raw_user_meta_data) VALUES ($1,'919811100103',now(),'{}')`, [phone]);
+  assert.deepEqual(await val(phone, 'SELECT public.claim_my_flats()'), []);
+  assert.equal((await db.query('SELECT count(*)::int n FROM society_memberships WHERE user_id=$1', [phone])).rows[0].n, 0, 'the flat claim stays pending');
+
+  // a professional invite waits too; an expired one is not touched while lapsed either
+  assert.equal(await val(ca, 'SELECT public.claim_professional_invites()'), 0);
+  assert.equal(await val(ca2, 'SELECT public.claim_professional_invites()'), 0);
+  assert.deepEqual((await db.query(`SELECT status FROM professional_invites WHERE society_id=$1 ORDER BY expires_at`, [S.id])).rows,
+    [{ status: 'pending' }, { status: 'pending' }]);
+
+  // renewal: everything is claimed at the next sign-in
+  await db.query(`UPDATE subscriptions SET status='active', current_period_end = current_date + 100 WHERE society_id=$1`, [S.id]);
+  assert.equal(await val(res2, 'SELECT public.claim_my_invites()'), 1);
+  assert.deepEqual(await val(phone, 'SELECT public.claim_my_flats()'), [{ society_name: 'Sign-in CHS', flat: '103' }]);
+  assert.equal(await val(ca, 'SELECT public.claim_professional_invites()'), 1);
+  assert.equal(await val(ca2, 'SELECT public.claim_professional_invites()'), 0);
+  assert.equal((await db.query(`SELECT status FROM professional_invites WHERE invited_email='ca2@nofree.test'`)).rows[0].status, 'expired');
+});
+
+test('late fees and reminders skip a lapsed society and still run for the rest', async () => {
+  const mk = async (tag) => {
+    const sec = await createUser(db, `sec@${tag}.test`);
+    const sid = await asUser(db, sec, async (tx) => {
+      const id = (await tx.query(`SELECT public.create_society($1,'Road','Pune','Maharashtra','411001',$2,'9876543210') AS id`,
+        [`${tag} CHS`, `sec@${tag}.test`])).rows[0].id;
+      await tx.query('SELECT public.bulk_upsert_units($1,$2)', [id, JSON.stringify([{ unit_number: '101' }])]);
+      await tx.query(`INSERT INTO billing_rules (society_id, name, calculation_type, rate, tax_rate_percent) VALUES ($1,'Maintenance','flat_per_unit',2000,0)`, [id]);
+      await tx.query(`INSERT INTO member_invites (society_id,email,role,unit_id,invited_by)
+        SELECT $1,$2,'resident_owner',id,$3 FROM units WHERE society_id=$1`, [id, `o@${tag}.test`, sec]);
+      return id;
+    });
+    await db.query(`UPDATE society_settings SET late_fee_type='percentage', late_fee_amount=10 WHERE society_id=$1`, [sid]);
+    const o = await createUser(db, `o@${tag}.test`);
+    await asUser(db, o, (tx) => tx.query('SELECT public.claim_my_invites()'));
+    const due = addDays(today, -10);
+    await q(sec, 'SELECT public.generate_bills($1,$2::date,$3::date,$4::date)', [sid, addDays(due, -20), addDays(due, -1), due]);
+    return { sid, o, due };
+  };
+  const A = await mk('lfa');
+  const L = await mk('lfl');
+  await lapse(L.sid);
+  await db.query('SELECT public.apply_late_fees_all($1::date)', [today]);
+  const fee = async (sid) => Number((await db.query('SELECT coalesce(sum(interest_or_late_fee),0) f FROM bills WHERE society_id=$1', [sid])).rows[0].f);
+  assert.ok((await fee(A.sid)) > 0, 'the active society got its late fee');
+  assert.equal(await fee(L.sid), 0, 'the lapsed society was skipped');
+
+  const dueDays = (await db.query('SELECT reminder_first_days f FROM society_settings WHERE society_id=$1', [A.sid])).rows[0].f;
+  const asOf = addDays(A.due, dueDays);
+  const sent = (await db.query('SELECT public.send_dues_reminders($1::date) n', [asOf])).rows[0].n;
+  const got = async (u) => (await db.query(`SELECT count(*)::int n FROM notifications WHERE user_id=$1 AND kind='dues_reminder'`, [u])).rows[0].n;
+  assert.equal(sent, 1);
+  assert.equal(await got(A.o), 1);
+  assert.equal(await got(L.o), 0);
+});
+
+test('the platform counts lapsed societies and can announce to them', async () => {
+  const P = await society('rev@nofree.test', 'Revenue CHS');
+  await paidBasic(P);
+  await db.query(`UPDATE platform_invoices SET period_start = current_date - 1 WHERE society_id = $1`, [P.id]);
+  await db.query(`UPDATE subscriptions SET trial_ends_on = current_date - 1, current_period_start = current_date - 1 WHERE society_id = $1`, [P.id]);
+  const rev = () => val(owner, 'SELECT public.platform_revenue()');
+  const before = await rev();
+  assert.ok(Number(before.mrr) > 0);
+  await lapse(P.id);
+  const L = await rev();
+  assert.ok(!('free' in L.plans), 'no free key');
+  const expected = (await db.query(`SELECT count(*)::int n FROM societies WHERE is_active AND public.society_is_lapsed(id)`)).rows[0].n;
+  assert.ok(expected >= 1);
+  assert.equal(L.plans.lapsed, expected);
+  assert.ok(Number(L.mrr) < Number(before.mrr), 'a lapsed society is not revenue');
+
+  const lapsedIds = (await db.query(`SELECT id FROM societies WHERE is_active AND public.society_is_lapsed(id)`)).rows.map((r) => r.id);
+  const sent = await val(owner, `SELECT public.platform_announce('Plan ended', 'Choose a plan', 'lapsed')`);
+  assert.ok(sent >= 1);
+  const rows = (await db.query(`SELECT DISTINCT society_id FROM notifications WHERE kind='announcement' AND title='Plan ended'`)).rows.map((r) => r.society_id);
+  assert.deepEqual(rows.sort(), [...lapsedIds].sort(), 'only lapsed societies are told');
+  assert.ok(rows.includes(P.id));
+});
