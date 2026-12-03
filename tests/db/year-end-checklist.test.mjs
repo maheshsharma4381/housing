@@ -61,8 +61,11 @@ test('an empty society: payments, vendor bills and decisions Done; depreciation 
   assert.deepEqual([c.fy_end, c.ended, c.locked, c.clear], [FY, true, false, false]);
   assert.deepEqual(c.tds_returns, []);
   assert.equal(c.auditor, null);
-  assert.deepEqual(c.can, { keep_books: true, let_go: false, mark: false });
-  assert.deepEqual((await checklist(ids.secretary, ids.societyId)).can, { keep_books: true, let_go: true, mark: true });
+  assert.deepEqual(c.can, { keep_books: true, let_go: false, mark: false, self_approve_lock: false });
+  assert.deepEqual((await checklist(ids.secretary, ids.societyId)).can,
+    { keep_books: true, let_go: true, mark: true, self_approve_lock: false });
+  assert.deepEqual(c.required_quarters, []);
+  assert.equal(c.legacy_lock, null);
   assert.equal(await val(ids.secretary, 'SELECT public.fy_label_of($1)', [FY]), 'FY 2025-26');
 });
 
@@ -299,8 +302,8 @@ test('the checklist is readable by the committee, the Manager, a CA with report 
   await grantPro(db, s, auditor, 'auditor', ['view_expenses']);
   const c = await checklist(auditor, s);
   assert.deepEqual(c.auditor, { name: 'CA Priya Iyer' });
-  assert.deepEqual(c.can, { keep_books: false, let_go: false, mark: true });
-  assert.deepEqual((await checklist(ids.secretary, s)).can, { keep_books: true, let_go: true, mark: false });
+  assert.deepEqual(c.can, { keep_books: false, let_go: false, mark: true, self_approve_lock: false });
+  assert.deepEqual((await checklist(ids.secretary, s)).can, { keep_books: true, let_go: true, mark: false, self_approve_lock: false });
   assert.equal(c.locked, true);
   assert.equal(await val(auditor, 'SELECT public.is_society_auditor($1)', [s]), true);
   assert.equal(await val(ids.secretary, 'SELECT public.is_society_secretary($1)', [s]), true);
@@ -346,6 +349,10 @@ test('TDS deposited: March TDS deposited by 30 April is Done; an old unpaid bala
   };
 
   assert.deepEqual(await tds(), ['not_needed', null, 'not_needed', 0]);
+  // the society's only committee member, no auditor: they may approve their own lock (ruling Y1)
+  assert.equal((await checklist(sec, s)).can.self_approve_lock, true);
+  const required = async () => (await checklist(sec, s)).required_quarters;
+  assert.deepEqual(await required(), []);
   // TDS deducted the year before and never deposited: Open, though nothing was deducted this year
   await deduct('2024-10-01', 500);
   assert.deepEqual(await tds(), ['open', 500, 'not_needed', 0]);
@@ -355,6 +362,8 @@ test('TDS deposited: March TDS deposited by 30 April is Done; an old unpaid bala
   // March TDS is due by 30 April
   await deduct('2026-03-10', 300);
   assert.deepEqual(await tds(), ['open', 300, 'open', 1]);
+  // only the quarters with a deduction need a return (Q4 here; the 2024 deduction is another year)
+  assert.deepEqual(await required(), [4]);
   const lg = await val(sec, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [s, FY, 'tds_deposit', 'Challan paid, bank entry missing']);
   assert.equal((await tds())[0], 'let_go');
   // more TDS than was let go: Open again

@@ -4,7 +4,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
-import { setPlan, newSociety, join, grantPro, letGoAll, markAuditComplete } from './year-close-helpers.mjs';
+import { setPlan, newSociety, join, grantPro, letGoAll, lockYear, markAuditComplete } from './year-close-helpers.mjs';
 
 const FY = '2026-03-31';
 let db;
@@ -20,7 +20,7 @@ const audits = async (s) => (await db.query(
   `SELECT id, status, marked_as, marked_by, auditor_name, audit_date::text AS audit_date, report_path, proposal_id, let_goes
    FROM year_audits WHERE society_id=$1 ORDER BY marked_at, id`, [s])).rows;
 const locks = async (s) => (await db.query(
-  `SELECT locked_by, note, audit_id, auditor_name, audit_date::text AS audit_date, report_path, let_goes
+  `SELECT locked_by, note, audit_id, auditor_name, audit_date::text AS audit_date, report_path, let_goes, self_approved
    FROM financial_year_locks WHERE society_id=$1`, [s])).rows;
 const proposals = async (s) => (await db.query(
   `SELECT id, proposal_number, kind, status, entry_date::text AS entry_date, reason, lines, proposed_by
@@ -75,7 +75,11 @@ test('no auditor: the Secretary marks, the treasurer approves, the year locks wi
   let c = await checklist(A.treasurer, A.s);
   assert.deepEqual([c.audit.id, c.audit.status, c.audit.marked_as, c.audit.marked_by, c.audit.proposal_number, c.audit.audit_date],
     [r.audit_id, 'waiting', 'secretary', `Secretary ${A.tag}`, 'AP-0001', '2026-09-12']);
+  assert.equal(c.audit.proposal_id, r.proposal_id);
   assert.equal(c.lock, null);
+  // two committee members: nobody approves their own lock
+  assert.equal(c.can.self_approve_lock, false);
+  assert.equal((await checklist(A.secretary, A.s)).can.self_approve_lock, false);
 
   // whoever marked never approves (two committee members)
   await assert.rejects(decide(A.secretary, r.proposal_id), /another committee member must decide/);
@@ -85,6 +89,7 @@ test('no auditor: the Secretary marks, the treasurer approves, the year locks wi
   assert.deepEqual([lock.locked_by, lock.audit_id, lock.auditor_name, lock.audit_date, lock.report_path],
     [A.secretary, r.audit_id, 'CA Priya Iyer', '2026-09-12', `${A.s}/audit/report.pdf`]);
   assert.equal(lock.note, p.reason);
+  assert.equal(lock.self_approved, false);
   assert.deepEqual(lock.let_goes.map((l) => l.item), ['bank']);
   assert.equal((await audits(A.s))[0].status, 'locked');
   assert.deepEqual((await notes(A.secretary, 'adjustment_result')).map((x) => x.title), ['Approved: Lock the books up to 31 Mar 2026']);
@@ -94,8 +99,8 @@ test('no auditor: the Secretary marks, the treasurer approves, the year locks wi
   c = await checklist(A.secretary, A.s);
   assert.equal(c.locked, true);
   assert.equal(c.audit.status, 'locked');
-  assert.deepEqual([c.lock.auditor_name, c.lock.audit_date, c.lock.report_path, c.lock.let_goes.length],
-    ['CA Priya Iyer', '2026-09-12', `${A.s}/audit/report.pdf`, 1]);
+  assert.deepEqual([c.lock.auditor_name, c.lock.audit_date, c.lock.report_path, c.lock.let_goes.length, c.lock.self_approved],
+    ['CA Priya Iyer', '2026-09-12', `${A.s}/audit/report.pdf`, 1, false]);
   assert.ok(c.lock.locked_at);
   await assert.rejects(mark(A.secretary, A.s), /FY 2025-26 is already locked/);
 });
@@ -181,6 +186,8 @@ test('refused while an item is Open, before the year ends, without a report, or 
 test('a sole Secretary (one approver, no auditor) marks and approves the lock; it is recorded as self-approved', async () => {
   const E = await society('Solo Heights', { sole: true });
   await letGoAll(db, E.secretary, E.s, FY);
+  // the app shows them Approve on their own lock
+  assert.equal((await checklist(E.secretary, E.s)).can.self_approve_lock, true);
   const r = await mark(E.secretary, E.s);
   // their own lock waits on them
   assert.ok((await inbox(E.secretary, E.s)).items.some((i) => i.kind === 'adjustment' && i.id === r.proposal_id));
@@ -191,6 +198,9 @@ test('a sole Secretary (one approver, no auditor) marks and approves the lock; i
   assert.equal(self.user_id, E.secretary);
   assert.equal((await logs(E.s, 'adjustment.approved')).length, 0);
   assert.equal((await logs(E.s, 'books.year_locked'))[0].new_value.self_approved, true);
+  // the lock record says so (Locked years: self-approved)
+  assert.equal((await locks(E.s))[0].self_approved, true);
+  assert.equal((await checklist(E.secretary, E.s)).lock.self_approved, true);
 
   // once a second committee member joins, whoever marked can no longer approve
   const F = await society('Duo Heights', { sole: true });
@@ -208,6 +218,7 @@ test('a sole Secretary (one approver, no auditor) marks and approves the lock; i
   const auditor = await createUser(db, 'aud@solo.test');
   await grantPro(db, G.s, auditor, 'auditor', ['view_expenses']);
   await letGoAll(db, G.secretary, G.s, FY);
+  assert.equal((await checklist(G.secretary, G.s)).can.self_approve_lock, false);
   const rg = await mark(auditor, G.s);
   await decide(G.secretary, rg.proposal_id);
   assert.equal((await logs(G.s, 'adjustment.approved')).length, 1);
@@ -223,11 +234,15 @@ test('a direct lock_financial_year without Audit complete is refused', async () 
   // a year-lock proposal from before 053 (no audit) cannot be approved; it can still be rejected
   const old = (await db.query(`INSERT INTO adjustment_proposals (society_id, proposal_number, kind, entry_date, reason, lines, proposed_by)
     VALUES ($1,'AP-0001','year_lock',$2,'Lock the books up to 31 Mar 2026','[]',$3) RETURNING id`, [H.s, FY, H.secretary])).rows[0].id;
-  await assert.rejects(decide(H.treasurer, old), /Mark the audit complete for FY 2025-26 first/);
+  await assert.rejects(decide(H.treasurer, old),
+    /^error: This lock was proposed before Audit complete — reject it, then mark the audit complete\.$/);
+  // the Audit & Year Close screen shows it waiting
+  assert.deepEqual((await checklist(H.secretary, H.s)).legacy_lock, { id: old, proposal_number: 'AP-0001' });
   await letGoAll(db, H.secretary, H.s, FY);
   // while it waits, the audit cannot be marked
   await assert.rejects(mark(H.secretary, H.s), /A lock for this year is already waiting for the committee.$/);
   await decide(H.treasurer, old, false, 'Goes through Audit complete now');
+  assert.equal((await checklist(H.secretary, H.s)).legacy_lock, null);
 
   const r = await mark(H.secretary, H.s);
   assert.equal(r.proposal_number, 'AP-0002');
@@ -413,4 +428,117 @@ test('whoever marked withdraws their own waiting mark, even an auditor without p
   const rx = await mark(X.secretary, X.s);
   await withdraw(X.secretary, rx.audit_id);
   assert.deepEqual((await audits(X.s)).map((a) => a.status), ['withdrawn']);
+});
+
+test('an earlier year with entries after the lock (and the opening / import cut-off) is closed first', async () => {
+  const post = (s, date) => db.query(`SELECT public.post_journal($1,$2,'test.entry',gen_random_uuid(),'An entry',$3)`,
+    [s, date, JSON.stringify([{ code: '5100', amount: 100 }, { code: '1000', amount: -100 }])]);
+
+  // FY 2024-25 has an entry and is not locked: marking FY 2025-26 would lock it unaudited
+  const Q = await society('Earlier Heights');
+  await post(Q.s, '2024-11-10');
+  await letGoAll(db, Q.secretary, Q.s, FY);
+  await assert.rejects(mark(Q.secretary, Q.s), /^error: Close FY 2024-25 first\.$/);
+  assert.deepEqual(await proposals(Q.s), []);
+  // the books start from an approved opening balance as on 31 Mar 2025: that year is not this society's to close
+  await db.query(`INSERT INTO opening_balances (society_id, audited_as_of, live_on, status) VALUES ($1,'2025-03-31','2025-04-01','approved')`,
+    [Q.s]);
+  assert.equal((await mark(Q.secretary, Q.s)).proposal_number, 'AP-0001');
+
+  // the earliest open year is named; a locked year is not
+  const R = await society('Older Heights');
+  await post(R.s, '2023-06-01');
+  await post(R.s, '2024-11-10');
+  await letGoAll(db, R.secretary, R.s, FY);
+  await assert.rejects(mark(R.secretary, R.s), /Close FY 2023-24 first\./);
+  await lockYear(db, R.s, '2024-03-31');
+  await assert.rejects(mark(R.secretary, R.s), /Close FY 2024-25 first\./);
+  await lockYear(db, R.s, '2025-03-31');
+  assert.equal((await mark(R.secretary, R.s)).proposal_number, 'AP-0001');
+});
+
+test('an auditor grant without expense access sees the locked years', async () => {
+  const V = await society('Seen Heights');
+  const auditor = await createUser(db, 'aud@seen.test');
+  await grantPro(db, V.s, auditor, 'auditor', []);
+  await lockYear(db, V.s, '2025-03-31');
+  const rows = await q(auditor, 'SELECT fy_end::text AS fy_end FROM financial_year_locks WHERE society_id=$1', [V.s]);
+  assert.deepEqual(rows.map((r) => r.fy_end), ['2025-03-31']);
+  assert.deepEqual(await q(V.resident, 'SELECT fy_end FROM financial_year_locks WHERE society_id=$1', [V.s]), []);
+});
+
+test('storage: whoever uploaded reads it back when Supabase records them in owner_id', async () => {
+  const U = await society('Owner Heights');
+  const auditor = await createUser(db, 'aud@owner.test');
+  await grantPro(db, U.s, auditor, 'auditor', ['view_expenses']);
+  const name = `${U.s}/audit/fresh.pdf`;
+  await db.query(`INSERT INTO storage.objects (bucket_id, name, owner, owner_id) VALUES ('society-files',$1,NULL,$2)`, [name, auditor]);
+  const sees = async (user) => (await q(user, `SELECT name FROM storage.objects WHERE bucket_id='society-files' AND name=$1`, [name])).length;
+  assert.equal(await sees(auditor), 1);
+  const other = await createUser(db, 'aud2@owner.test');
+  await grantPro(db, U.s, other, 'auditor', ['view_expenses']);
+  assert.equal(await sees(other), 0);
+});
+
+test('with no Secretary, the Chairman (else the Treasurer) lets go and marks the audit complete', async () => {
+  const N = await society('Chair Heights');
+  const chair = await join(db, N.secretary, N.s, `chair@${N.tag}.test`, 'chairman');
+  // with a Secretary, the Chairman cannot
+  assert.deepEqual([(await checklist(chair, N.s)).can.let_go, (await checklist(chair, N.s)).can.mark], [false, false]);
+  await assert.rejects(q(chair, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [N.s, FY, 'bank', 'Checked outside Sahvaas']),
+    /Only the Secretary can let an item go/);
+  await letGoAll(db, N.secretary, N.s, FY);
+  await assert.rejects(mark(chair, N.s), /Only the Secretary can mark the audit complete/);
+
+  // the Secretary steps down: the Chairman takes the Secretary's part
+  await db.query('UPDATE society_memberships SET is_active = false WHERE society_id = $1 AND user_id = $2', [N.s, N.secretary]);
+  let c = await checklist(chair, N.s);
+  assert.deepEqual([c.can.let_go, c.can.mark], [true, true]);
+  c = await checklist(N.treasurer, N.s);
+  assert.deepEqual([c.can.let_go, c.can.mark], [false, false]);
+  await assert.rejects(mark(N.treasurer, N.s), /Only the Secretary can mark the audit complete/);
+  const bank = (await checklist(chair, N.s)).items.find((i) => i.key === 'bank');
+  await q(chair, 'SELECT public.withdraw_let_go($1)', [bank.let_go.id]);
+  await letGoAll(db, chair, N.s, FY);
+  const r = await mark(chair, N.s);
+  assert.equal((await audits(N.s))[0].marked_by, chair);
+  await assert.rejects(decide(chair, r.proposal_id), /another committee member must decide/);
+  await decide(N.treasurer, r.proposal_id);
+  assert.equal((await locks(N.s)).length, 1);
+
+  // no Secretary and no Chairman: the Treasurer
+  const T = await society('Treasurer Heights');
+  await db.query('UPDATE society_memberships SET is_active = false WHERE society_id = $1 AND user_id = $2', [T.s, T.secretary]);
+  c = await checklist(T.treasurer, T.s);
+  assert.deepEqual([c.can.let_go, c.can.mark, c.can.self_approve_lock], [true, true, true]);
+  await letGoAll(db, T.treasurer, T.s, FY);
+  const rt = await mark(T.treasurer, T.s);
+  await decide(T.treasurer, rt.proposal_id);
+  assert.equal((await locks(T.s))[0].self_approved, true);
+});
+
+test('at lock approval, decisions still waiting in the year are rejected: the year was locked after audit', async () => {
+  const Z = await society('Sweep Heights');
+  const insert = (number, date) => db.query(`INSERT INTO adjustment_proposals (society_id, proposal_number, kind, entry_date, reason, lines,
+    proposed_by) VALUES ($1,$2,'journal',$3,'Reclass garden','[]',$4) RETURNING id`, [Z.s, number, date, Z.secretary]);
+  const inYear = (await insert('AP-0901', '2026-03-15')).rows[0].id;
+  const after = (await insert('AP-0902', '2026-04-10')).rows[0].id;
+  await db.query(`INSERT INTO opening_balances (society_id, audited_as_of, live_on, status, submitted_by, submitted_at)
+    VALUES ($1,'2025-03-31','2025-04-01','submitted',$2,now())`, [Z.s, Z.treasurer]);
+  assert.deepEqual((await letGoAll(db, Z.secretary, Z.s, FY)).sort(), ['bank', 'decisions']);
+  const r = await mark(Z.secretary, Z.s);
+  await decide(Z.treasurer, r.proposal_id);
+  assert.equal((await locks(Z.s)).length, 1);
+
+  const row = async (id) => (await db.query('SELECT status, decided_by, decision_note FROM adjustment_proposals WHERE id=$1', [id])).rows[0];
+  assert.deepEqual(await row(inYear), { status: 'rejected', decided_by: Z.treasurer, decision_note: 'The year was locked after audit.' });
+  assert.equal((await row(after)).status, 'pending');
+  const ob = (await db.query('SELECT status, decision_note, decided_by FROM opening_balances WHERE society_id=$1', [Z.s])).rows[0];
+  assert.deepEqual(ob, { status: 'draft', decision_note: 'The year was locked after audit.', decided_by: Z.treasurer });
+  // the proposer hears it; the trail has both
+  assert.ok((await notes(Z.secretary, 'adjustment_result'))
+    .some((x) => x.title === 'Rejected: AP-0901 · Adjustment' && x.body === 'The year was locked after audit.'));
+  const rejected = await logs(Z.s, 'adjustment.rejected');
+  assert.deepEqual(rejected.map((l) => l.entity_id), [inYear]);
+  assert.equal((await logs(Z.s, 'opening_balance.rejected')).length, 1);
 });

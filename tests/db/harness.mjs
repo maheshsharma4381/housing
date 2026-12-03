@@ -44,6 +44,7 @@ const SUPABASE_STUB = `
     bucket_id TEXT REFERENCES storage.buckets(id),
     name TEXT,
     owner UUID,
+    owner_id TEXT,  -- live Supabase records the uploader here (owner is deprecated)
     created_at TIMESTAMPTZ DEFAULT now(),
     UNIQUE (bucket_id, name)
   );

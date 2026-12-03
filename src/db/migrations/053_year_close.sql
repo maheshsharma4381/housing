@@ -8,7 +8,8 @@
 --      reconciled outside Sahvaas" confirmation (set_bank_reconciled) and the
 --      Secretary letting an Open item go with a written reason
 --      (let_go_year_end_item / withdraw_let_go). Nothing changes once the
---      year is locked.
+--      year is locked. With no active Secretary, the Chairman (else the
+--      Treasurer) takes the Secretary's part (year_close_secretary_ids).
 --   B. Audit complete (mark_audit_complete): the society's auditor (a CA-portal
 --      grant) or, without one, the Secretary marks the audit of an ended year
 --      complete with the report, the auditor's name and the audit date, once
@@ -41,17 +42,29 @@ $$ LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.fy_label_of(DATE) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.fy_label_of(DATE) TO authenticated;
 
--- The signed-in user is the society's Secretary (role secretary or society_admin; not Chairman / Treasurer)
-CREATE OR REPLACE FUNCTION public.is_society_secretary(p_society_id UUID)
-RETURNS BOOLEAN AS $$
-    SELECT EXISTS (
-        SELECT 1 FROM society_memberships m
+-- Who takes the Secretary's part in closing a year (let go, Audit complete): the active Secretaries (role secretary
+-- or society_admin); with none, the Chairman; with none, the Treasurer (ruling Y9: otherwise such a society could
+-- never close a year). Empty when the society has no committee.
+CREATE OR REPLACE FUNCTION public.year_close_secretary_ids(p_society_id UUID)
+RETURNS UUID[] AS $$
+    WITH c AS (
+        SELECT m.user_id,
+               CASE WHEN m.role IN ('secretary', 'society_admin') THEN 1 WHEN m.role = 'chairman' THEN 2 ELSE 3 END AS rank
+        FROM society_memberships m
         JOIN societies s ON s.id = m.society_id AND s.is_active = true
         WHERE m.society_id = p_society_id
-          AND m.user_id = auth.uid()
           AND m.is_active = true
-          AND m.role IN ('secretary', 'society_admin')
+          AND m.role IN ('secretary', 'society_admin', 'chairman', 'treasurer')
     )
+    SELECT coalesce(array_agg(DISTINCT c.user_id) FILTER (WHERE c.rank = (SELECT min(rank) FROM c)), '{}'::uuid[]) FROM c
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.year_close_secretary_ids(UUID) FROM PUBLIC, anon, authenticated;
+
+-- The signed-in user is the society's Secretary (role secretary or society_admin; not Chairman / Treasurer) — or,
+-- with no active Secretary, the Chairman, else the Treasurer (year_close_secretary_ids, ruling Y9)
+CREATE OR REPLACE FUNCTION public.is_society_secretary(p_society_id UUID)
+RETURNS BOOLEAN AS $$
+    SELECT coalesce(auth.uid() = ANY (year_close_secretary_ids(p_society_id)), false)
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.is_society_secretary(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_society_secretary(UUID) TO authenticated;
@@ -296,6 +309,7 @@ DECLARE
     v_auditors UUID[];
     v_lines INT;
     v_conf year_end_bank_confirmations%ROWTYPE;
+    v_quarters INT[];
 BEGIN
     IF NOT (can_view_financials(p_society_id) OR is_society_auditor(p_society_id)) THEN
         RAISE EXCEPTION 'You do not have access to this society''s financial reports';
@@ -321,6 +335,12 @@ BEGIN
     SELECT count(*) INTO v_lines FROM bank_transactions b
     WHERE b.society_id = p_society_id AND b.transaction_date BETWEEN v_start AND p_fy_end;
     SELECT * INTO v_conf FROM year_end_bank_confirmations c WHERE c.society_id = p_society_id AND c.fy_end = p_fy_end;
+    -- the quarters that need a 26Q: those in which TDS was deducted (as year_end_items)
+    SELECT coalesce(array_agg(d.quarter ORDER BY d.quarter), '{}'::int[]) INTO v_quarters FROM (
+        SELECT DISTINCT ((extract(month FROM l.date)::int + 8) % 12) / 3 + 1 AS quarter
+        FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+        WHERE l.society_id = p_society_id AND a.code = '2200' AND l.amount < 0 AND l.date BETWEEN v_start AND p_fy_end
+    ) d;
 
     RETURN jsonb_build_object(
         'fy_end', p_fy_end,
@@ -339,13 +359,14 @@ BEGIN
                        'file_path', t.file_path, 'recorded_by', p.full_name) ORDER BY t.quarter)
             FROM tds_returns t LEFT JOIN profiles p ON p.id = t.recorded_by
             WHERE t.society_id = p_society_id AND t.fy_end = p_fy_end), '[]'::jsonb),
+        'required_quarters', to_jsonb(v_quarters),
         'auditor', CASE WHEN cardinality(v_auditors) = 0 THEN NULL
                         ELSE jsonb_build_object('name', (SELECT full_name FROM profiles WHERE id = v_auditors[1])) END,
         -- the latest Audit complete for the year (B1), and the lock with what it carries
         'audit', (SELECT jsonb_build_object(
                          'id', y.id, 'status', y.status, 'auditor_name', y.auditor_name, 'audit_date', y.audit_date,
                          'report_path', y.report_path, 'marked_by', mp.full_name, 'marked_as', y.marked_as,
-                         'marked_at', y.marked_at, 'proposal_number', ap.proposal_number,
+                         'marked_at', y.marked_at, 'proposal_id', y.proposal_id, 'proposal_number', ap.proposal_number,
                          'mine', y.marked_by = auth.uid())  -- whoever marked may withdraw it while it waits
                   FROM year_audits y
                   LEFT JOIN profiles mp ON mp.id = y.marked_by
@@ -354,13 +375,23 @@ BEGIN
                   ORDER BY y.marked_at DESC, y.id DESC LIMIT 1),
         'lock', (SELECT jsonb_build_object(
                         'locked_at', k.locked_at, 'auditor_name', k.auditor_name, 'audit_date', k.audit_date,
-                        'report_path', k.report_path, 'let_goes', k.let_goes)
+                        'report_path', k.report_path, 'let_goes', k.let_goes, 'self_approved', k.self_approved)
                  FROM financial_year_locks k WHERE k.society_id = p_society_id AND k.fy_end = p_fy_end),
+        -- a lock proposed the old way (before 053, no Audit complete) still waiting: the committee rejects it first
+        'legacy_lock', (SELECT jsonb_build_object('id', ap.id, 'proposal_number', ap.proposal_number)
+                        FROM adjustment_proposals ap
+                        WHERE ap.society_id = p_society_id AND ap.kind = 'year_lock' AND ap.status = 'pending'
+                          AND ap.entry_date = p_fy_end
+                          AND NOT EXISTS (SELECT 1 FROM year_audits y WHERE y.proposal_id = ap.id)
+                        ORDER BY ap.proposed_at LIMIT 1),
         'can', jsonb_build_object(
             'keep_books', can_keep_books(p_society_id),
             'let_go', is_society_secretary(p_society_id),
             'mark', CASE WHEN cardinality(v_auditors) > 0 THEN is_society_auditor(p_society_id)
-                         ELSE is_society_secretary(p_society_id) END)
+                         ELSE is_society_secretary(p_society_id) END,
+            -- the society's only committee member, no auditor: approves their own lock (decide_adjustment, ruling Y1)
+            'self_approve_lock', is_society_approver(p_society_id) AND sole_committee_admin(p_society_id)
+                                 AND cardinality(v_auditors) = 0)
     );
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
@@ -585,6 +616,13 @@ ALTER TABLE financial_year_locks ADD COLUMN IF NOT EXISTS auditor_name TEXT;
 ALTER TABLE financial_year_locks ADD COLUMN IF NOT EXISTS audit_date DATE;
 ALTER TABLE financial_year_locks ADD COLUMN IF NOT EXISTS report_path TEXT;
 ALTER TABLE financial_year_locks ADD COLUMN IF NOT EXISTS let_goes JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- approved by the person who marked (a society's only committee member, ruling Y1)
+ALTER TABLE financial_year_locks ADD COLUMN IF NOT EXISTS self_approved BOOLEAN NOT NULL DEFAULT false;
+-- from 027_ca_workspace.sql; + the society's auditor sees the locked years (a grant without expense access too)
+DROP POLICY IF EXISTS financial_year_locks_select ON financial_year_locks;
+CREATE POLICY financial_year_locks_select ON financial_year_locks
+    FOR SELECT USING (can_view_financials(society_id) OR has_professional_permission(society_id, 'view_expenses')
+                      OR is_society_auditor(society_id));
 
 -- The year's active let-gos: [{ item, reason, by (name), at }]
 CREATE OR REPLACE FUNCTION public.year_end_let_go_list(p_society_id UUID, p_fy_end DATE)
@@ -621,6 +659,7 @@ DECLARE
     v_number TEXT;
     v_proposal UUID;
     v_audit UUID;
+    v_earlier DATE;
 BEGIN
     -- 1. who marks: an active in-app auditor, else the Secretary
     IF cardinality(v_auditors) > 0 THEN
@@ -649,6 +688,21 @@ BEGIN
     IF EXISTS (SELECT 1 FROM adjustment_proposals
                WHERE society_id = p_society_id AND kind = 'year_lock' AND status = 'pending' AND entry_date = p_fy_end) THEN
         RAISE EXCEPTION 'A lock for this year is already waiting for the committee.';
+    END IF;
+    -- an earlier ended year with entries is closed first (the lock reaches back and would lock it unaudited); years
+    -- up to the lock, an approved books import's cut-off or an approved opening balance are not this society's to close
+    SELECT min(fy_end_of(j.entry_date)) INTO v_earlier
+    FROM journal_entries j
+    WHERE j.society_id = p_society_id
+      AND j.entry_date < fy_start_of(p_fy_end)
+      AND j.entry_date > greatest(
+              coalesce(books_locked_until(p_society_id), '-infinity'::date),
+              coalesce((SELECT max(b.as_of) FROM book_imports b WHERE b.society_id = p_society_id AND b.status = 'approved'),
+                       '-infinity'::date),
+              coalesce((SELECT o.audited_as_of FROM opening_balances o WHERE o.society_id = p_society_id AND o.status = 'approved'),
+                       '-infinity'::date));
+    IF v_earlier IS NOT NULL THEN
+        RAISE EXCEPTION 'Close % first.', fy_label_of(v_earlier);
     END IF;
     -- 4. the checklist is clear
     v_open := year_end_open_labels(p_society_id, p_fy_end);
@@ -732,7 +786,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- let-go of it holds); the lock row carries the audit and the let-gos active now; + a society with one committee
 -- member and no auditor: the Secretary who marked approves the lock (ruling Y1, as decide_expense's one-member rule),
 -- audit-logged as adjustment.self_approved; + (part C) a prior period item posts as adjustment.prior_period with
--- 'Prior period item for FY …' in the narration
+-- 'Prior period item for FY …' in the narration; + a lock proposed before 053 (no Audit complete) says to reject it;
+-- + the lock records self_approved; + at the lock, proposals dated in the locked year and a submitted opening
+-- balance for it are rejected 'The year was locked after audit.' (they could never be approved; ruling Y10)
 CREATE OR REPLACE FUNCTION public.decide_adjustment(p_proposal_id UUID, p_approve BOOLEAN, p_note TEXT DEFAULT NULL)
 RETURNS JSONB AS $$
 DECLARE
@@ -771,15 +827,41 @@ BEGIN
         END IF;
         SELECT * INTO v_audit FROM year_audits WHERE proposal_id = v_p.id AND status = 'waiting' FOR UPDATE;
         IF NOT FOUND THEN
+            IF NOT EXISTS (SELECT 1 FROM year_audits WHERE proposal_id = v_p.id) THEN
+                RAISE EXCEPTION 'This lock was proposed before Audit complete — reject it, then mark the audit complete.';
+            END IF;
             RAISE EXCEPTION 'Mark the audit complete for % first', fy_label_of(v_p.entry_date);
         END IF;
         v_open := year_end_open_labels(v_p.society_id, v_p.entry_date);
         IF v_open IS NOT NULL THEN
             RAISE EXCEPTION 'The year-end checklist has open items again: %', v_open;
         END IF;
-        INSERT INTO financial_year_locks (society_id, fy_end, locked_by, note, audit_id, auditor_name, audit_date, report_path, let_goes)
+        INSERT INTO financial_year_locks (society_id, fy_end, locked_by, note, audit_id, auditor_name, audit_date, report_path, let_goes,
+                                          self_approved)
         VALUES (v_p.society_id, v_p.entry_date, v_p.proposed_by, v_p.reason, v_audit.id, v_audit.auditor_name,
-                v_audit.audit_date, v_audit.report_path, year_end_let_go_list(v_p.society_id, v_p.entry_date));
+                v_audit.audit_date, v_audit.report_path, year_end_let_go_list(v_p.society_id, v_p.entry_date), v_self);
+        -- what still waits for the locked year can never be approved now: rejected, the proposer told (trigger)
+        WITH r AS (
+            UPDATE adjustment_proposals
+            SET status = 'rejected', decided_by = auth.uid(), decided_at = timezone('utc'::text, now()),
+                decision_note = 'The year was locked after audit.'
+            WHERE society_id = v_p.society_id AND status = 'pending' AND kind <> 'year_lock' AND entry_date <= v_p.entry_date
+            RETURNING id, proposal_number
+        )
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
+        SELECT v_p.society_id, auth.uid(), 'adjustment.rejected', 'adjustment_proposal', r.id::text,
+               jsonb_build_object('number', r.proposal_number, 'journal', NULL, 'year_locked', v_p.proposal_number),
+               'The year was locked after audit.'
+        FROM r;
+        UPDATE opening_balances
+        SET status = 'draft', decision_note = 'The year was locked after audit.', decided_by = auth.uid(),
+            decided_at = timezone('utc'::text, now()), updated_at = timezone('utc'::text, now())
+        WHERE society_id = v_p.society_id AND status = 'submitted' AND audited_as_of <= v_p.entry_date;
+        IF FOUND THEN
+            INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
+            VALUES (v_p.society_id, auth.uid(), 'opening_balance.rejected', 'opening_balance', v_p.society_id::text,
+                    jsonb_build_object('year_locked', v_p.proposal_number), 'The year was locked after audit.');
+        END IF;
         INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
         VALUES (v_p.society_id, auth.uid(), 'books.year_locked', 'society', v_p.society_id::text,
                 jsonb_build_object('fy_end', v_p.entry_date, 'note', v_p.reason, 'proposal', v_p.proposal_number,
@@ -1108,7 +1190,8 @@ CREATE POLICY "society files: year close read" ON storage.objects
         AND (
             public.can_read_year_close_file(name)
             -- whoever uploaded it reads it back before it is on record (a preview before marking / saving)
-            OR (owner = auth.uid() AND public.can_upload_year_close_file(public.storage_society_id(name)))
+            OR ((owner = auth.uid() OR owner_id = auth.uid()::text)   -- live Supabase sets owner_id
+                AND public.can_upload_year_close_file(public.storage_society_id(name)))
         )
     );
 
