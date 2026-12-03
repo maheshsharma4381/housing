@@ -57,7 +57,9 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
   }, [societyId]);
   const assetOptions = assetTypeOptions(assetRows);
   const [mode, setMode] = useState<Mode>('invoice');
-  const [form, setForm] = useState(emptyForm);
+  // the invoice date starts on the working period's default date (editable), so a bill is not dated today on a past year
+  const [form, setForm] = useState(() => ({ ...emptyForm, invoiceDate: guard.defaultDate }));
+  const [shownDefault, setShownDefault] = useState(guard.defaultDate);
   const [sources, setSources] = useState<Partial<Record<Field, Source>>>({});
   const [filePath, setFilePath] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -72,6 +74,12 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
   useEffect(() => {
     sourcesRef.current = sources;
   }, [sources]);
+
+  // the default moves once the society's locks load (or the period changes): follow it until someone picks a date
+  if (guard.defaultDate !== shownDefault) {
+    setShownDefault(guard.defaultDate);
+    if (!sources.invoiceDate && form.invoiceDate === shownDefault) setForm(f => ({ ...f, invoiceDate: guard.defaultDate }));
+  }
 
   const category = useMemo(() => categories.find(c => c.key === form.category), [categories, form.category]);
   const vendor = vendors.find(v => v.id === form.vendorId);
@@ -198,7 +206,7 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
   };
 
   const reset = () => {
-    setForm(emptyForm);
+    setForm({ ...emptyForm, invoiceDate: guard.defaultDate });
     setSources({});
     setFilePath(null);
     setFileName(null);
@@ -225,8 +233,7 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
     if (form.category === 'other' && !form.otherNature) return setError('Answer what this bill is for, so TDS is worked out correctly.');
     const suggested = suggestion ? Number(suggestion.amount) : null;
     if (suggested != null && form.tds !== suggested && !form.tdsReason.trim()) return setError('You changed the TDS — add a reason.');
-    const blocked = guard.check(form.invoiceDate);
-    if (blocked) return setError(blocked);
+    // an invoice date is the supplier's real date: a locked or imported year is not refused, the field shows a note instead
 
     setBusy('save');
     setError(null);
@@ -237,7 +244,8 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
       category: form.category,
       title: form.title.trim(),
       invoice_number: form.invoiceNumber.trim() || null,
-      invoice_date: form.invoiceDate || null,
+      // a voucher with no tax invoice has no invoice date field, so it keeps none (as before)
+      invoice_date: mode === 'none' ? null : form.invoiceDate || null,
       subtotal: form.subtotal,
       gst_amount: mode === 'none' ? 0 : form.gst,
       tds_amount: form.tds,
@@ -364,7 +372,8 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
             <label className={labelClass}><span className="text-fg-muted">Invoice no.<Tag source={sources.invoiceNumber} /></span>
               <input value={form.invoiceNumber} onChange={e => set('invoiceNumber', e.target.value, 'invoiceNumber')} className={inputClass} /></label>
             <label className={`col-span-1 sm:col-span-2 ${labelClass}`}><span className="text-fg-muted">Invoice date<Tag source={sources.invoiceDate} /></span>
-              <input type="date" value={form.invoiceDate} onChange={e => set('invoiceDate', e.target.value, 'invoiceDate')} className={inputClass} /></label>
+              <input type="date" value={form.invoiceDate} onChange={e => set('invoiceDate', e.target.value, 'invoiceDate')} className={inputClass} />
+              {guard.invoiceNote(form.invoiceDate) && <span className="block text-xs text-warning">{guard.invoiceNote(form.invoiceDate)}</span>}</label>
           </>
         )}
         <label className={`col-span-1 sm:col-span-2 ${labelClass}`}><span className="text-fg-muted">{mode === 'none' ? 'Amount (₹)' : 'Taxable amount (₹)'}<Tag source={sources.subtotal} /></span>

@@ -6,6 +6,7 @@ import { formatINR } from '../lib/inr';
 import { canUnlinkLine, parseBankStatement, ParsedStatement, suggestionButtonText } from '../lib/bank-statement';
 import { notify } from '../lib/notify';
 import { usePeriodOptional } from '../context/PeriodContext';
+import { useEntryGuard } from '../context/useEntryGuard';
 import { fetchAll } from '../lib/fetch-all';
 import { isOpenBankLine, mergePeriodAndPending } from '../lib/pending';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../lib/banks';
@@ -76,6 +77,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
   const from = periodState?.period.from ?? null;
   const to = periodState?.period.to ?? null;
   const readOnly = !!periodState?.readOnly;
+  const guard = useEntryGuard(societyId);
   const [capped, setCapped] = useState(false);
   const loadSeq = useRef(0);
 
@@ -251,6 +253,9 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
     if (action.kind === 'ignore') {
       if (await rpc(l.id, 'ignore_bank_line', { p_line_id: l.id, p_note: action.value })) done('Line marked as not needing a match.');
     } else if (action.kind === 'record') {
+      // the payment is dated on the statement line's own date: refuse here if that day is not open
+      const blocked = guard.check(l.transaction_date);
+      if (blocked) { setNotice(null); return setError(blocked); }
       const r = await rpc(l.id, 'record_bank_receipt', { p_line_id: l.id, p_unit_id: action.value }) as { receipt_number?: string; payment_id: string; status?: string } | null;
       if (!r) return;
       const flat = units.find(u => u.id === action.value)?.unit_number;

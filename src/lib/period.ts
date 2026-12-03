@@ -10,7 +10,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
 /** "2026-04-01" -> "1 Apr 2026", from the string parts (no Date, no timezone shifts). */
-function fmt(iso: string): string {
+export function fmt(iso: string): string {
   const [y, m, d] = iso.split('-');
   return `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`;
 }
@@ -22,7 +22,7 @@ export function dayAfter(iso: string): string {
 }
 
 /** The latest date up to which books are blocked, or null. */
-function blockDate(locks: Locks): string | null {
+export function blockDate(locks: Locks): string | null {
   const { lockedUntil: l, importedUntil: i } = locks;
   if (l && i) return l > i ? l : i;
   return l || i || null;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { todayIST } from '../lib/payment-details';
-import { guardDate } from '../lib/entry-guard';
+import { guardDate, invoiceDateNote } from '../lib/entry-guard';
 import type { Locks } from '../lib/period';
 import { loadLocks, usePeriodOptional } from './PeriodContext';
 
@@ -12,7 +12,12 @@ const NO_LOCKS: Locks = { lockedUntil: null, importedUntil: null };
  * outside one (the committee simple Home) it reads the society's locks itself and defaults to today.
  * Until the locks load nothing is refused here: the database stays the backstop.
  */
-export function useEntryGuard(societyId: string, opts?: { startToday?: boolean }): { check(date: string): string | null; defaultDate: string } {
+export function useEntryGuard(societyId: string, opts?: { startToday?: boolean }): {
+  check(date: string): string | null;
+  /** for a supplier's invoice date only: not refused, but a note when it falls in a locked or imported year */
+  invoiceNote(date: string): string | null;
+  defaultDate: string;
+} {
   const period = usePeriodOptional();
   const hasPeriod = !!period;
   const [own, setOwn] = useState<{ societyId: string; locks: Locks } | null>(null);
@@ -26,8 +31,10 @@ export function useEntryGuard(societyId: string, opts?: { startToday?: boolean }
     return () => { cancelled = true; };
   }, [hasPeriod, societyId]);
 
-  const locks = own && own.societyId === societyId ? own.locks : NO_LOCKS;
-  const check = useCallback((date: string) => guardDate(date, locks), [locks]);
-  if (period) return { check: period.checkDate, defaultDate: opts?.startToday ? todayIST() : period.defaultDate };
-  return { check, defaultDate: todayIST() };
+  const ownLocks = own && own.societyId === societyId ? own.locks : NO_LOCKS;
+  const locks = period ? period.locks : ownLocks;
+  const check = useCallback((date: string) => guardDate(date, ownLocks), [ownLocks]);
+  const invoiceNote = useCallback((date: string) => invoiceDateNote(date, locks), [locks]);
+  if (period) return { check: period.checkDate, invoiceNote, defaultDate: opts?.startToday ? todayIST() : period.defaultDate };
+  return { check, invoiceNote, defaultDate: todayIST() };
 }

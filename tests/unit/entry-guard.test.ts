@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guardDate } from '../../src/lib/entry-guard.ts';
+import { guardDate, invoiceDateNote } from '../../src/lib/entry-guard.ts';
 import { entryDateBlock } from '../../src/lib/period.ts';
 
 const locked = { lockedUntil: '2025-03-31', importedUntil: null };
@@ -27,4 +27,24 @@ test('an empty or blank date is left to the form', () => {
 
 test('no locks allows everything', () => {
   assert.equal(guardDate('2020-01-01', { lockedUntil: null, importedUntil: null }), null);
+});
+
+test('invoice date note: a date in a locked year is kept, with a note on when it reaches the books', () => {
+  assert.equal(invoiceDateNote('2025-03-15', locked), 'FY 2024-25 is locked — this bill goes into the books on 1 Apr 2025.');
+});
+
+test('invoice date note: a date before the imported books names the import', () => {
+  assert.equal(invoiceDateNote('2025-01-10', { lockedUntil: null, importedUntil: '2025-03-31' }),
+    'FY 2024-25 is before your imported books — this bill goes into the books on 1 Apr 2025.');
+});
+
+test('invoice date note: the books date is the day after the later of the two blocks', () => {
+  assert.equal(invoiceDateNote('2024-02-10', { lockedUntil: '2024-03-31', importedUntil: '2025-03-31' }),
+    'FY 2023-24 is locked — this bill goes into the books on 1 Apr 2025.');
+});
+
+test('invoice date note: none for an open date, a blank date or no locks', () => {
+  assert.equal(invoiceDateNote('2025-04-01', locked), null);
+  assert.equal(invoiceDateNote('', locked), null);
+  assert.equal(invoiceDateNote('2020-01-01', { lockedUntil: null, importedUntil: null }), null);
 });

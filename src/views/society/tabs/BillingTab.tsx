@@ -22,6 +22,7 @@ import { todayIST } from '../../../lib/payment-details';
 import { usePeriodOptional } from '../../../context/PeriodContext';
 import { fetchAll } from '../../../lib/fetch-all';
 import { isPendingBill, mergePeriodAndPending, periodTotals } from '../../../lib/pending';
+import { fyFor, fyLabel, inPeriod } from '../../../lib/period';
 
 interface BillingTabProps {
   societyId: string;
@@ -109,6 +110,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
   // read-only period: nothing new, and no cancelling inside locked dates
   const readOnly = !!periodState?.readOnly;
   const lockedRow = (b: Bill) => readOnly && !!periodState?.isLockedDate(b.bill_date);
+  // generate_bills dates every bill today, so bills are issued only while the period contains today
+  const todayInPeriod = !period || inPeriod(todayIST(), period);
+  const showIssue = !readOnly && todayInPeriod;
   // success goes to a toast; errors stay on the page
   const setNotice = (msg: string | null) => { if (msg) toast.success(msg); };
 
@@ -308,9 +312,13 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
 
       <Banner tone="error">{error}</Banner>
 
+      {!todayInPeriod && (
+        <p className="text-sm text-fg-muted">Bills are issued with today&apos;s date. Switch to {fyLabel(fyFor(todayIST()))} to issue bills.</p>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-5 items-start">
         {/* Issue bills: month → check → issue (brief J2) */}
-        {!readOnly && (
+        {showIssue && (
         <Card className="lg:col-span-3">
           <div className="px-4 sm:px-5 py-4 border-b border-border space-y-3">
             <h2 className="text-base font-semibold">Issue monthly bills</h2>
@@ -409,7 +417,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
         )}
 
         {/* Charges (billing rules) */}
-        <Card className={readOnly ? 'lg:col-span-5' : 'lg:col-span-2'}>
+        <Card className={showIssue ? 'lg:col-span-2' : 'lg:col-span-5'}>
           <CardHeader title="Charges" description="What every flat pays each month"
             actions={<Button variant="secondary" size="sm" onClick={() => setShowAdd(v => !v)} leftIcon={showAdd ? undefined : <Plus className="w-4 h-4" />}>{showAdd ? 'Close' : 'Add charge'}</Button>} />
           {rules.length === 0 && !showAdd && (
