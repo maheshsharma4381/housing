@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { formatINR } from '../lib/inr';
 import { periodDates } from '../lib/period';
-import { dayBookRow, dayBookTotals, VOUCHER_TYPES, type JournalRow, type VoucherType } from '../lib/day-book';
+import { dayBookRow, dayBookTotals, sortDayBook, VOUCHER_TYPES, type JournalRow, type VoucherType } from '../lib/day-book';
 
 const PAGE_SIZE = 100;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -28,17 +28,18 @@ export const DayBook: React.FC<{ journal: JournalRow[]; from: string; to: string
   const crossYear = from.slice(0, 4) !== to.slice(0, 4);
   const day = (d: string) => `${d.slice(8, 10)} ${MONTHS[Number(d.slice(5, 7)) - 1] ?? ''}${crossYear ? ` ${d.slice(0, 4)}` : ''}`;
 
-  const entries = useMemo(() => journal
-    .map(j => ({ j, row: dayBookRow(j) }))
-    .sort((a, b) => a.row.date.localeCompare(b.row.date) || a.row.number.localeCompare(b.row.number, undefined, { numeric: true }) || a.row.id.localeCompare(b.row.id)),
-  [journal]);
+  const entries = useMemo(() => {
+    const byId = new Map(journal.map(j => [j.id, j]));
+    return sortDayBook(journal.map(dayBookRow)).map(row => ({ j: byId.get(row.id)!, row, adjustment: byId.get(row.id)!.reference_event_type === 'adjustment.approved' }));
+  }, [journal]);
   const filtered = useMemo(() => (type ? entries.filter(e => e.row.type === type) : entries), [entries, type]);
   const totals = useMemo(() => dayBookTotals(filtered.map(e => e.row)), [filtered]);
 
   useEffect(() => { setPage(0); setOpen(null); }, [type, from, to, journal]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const shown = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const cur = Math.min(page, pages - 1);
+  const shown = filtered.slice(cur * PAGE_SIZE, (cur + 1) * PAGE_SIZE);
   const money = (v: number) => (v ? formatINR(v) : '');
 
   return (
@@ -62,16 +63,21 @@ export const DayBook: React.FC<{ journal: JournalRow[]; from: string; to: string
           </thead>
           <tbody className="divide-y divide-border text-fg">
             {shown.length === 0 && <tr><td colSpan={6} className="p-4 text-fg-muted">No entries in this period.</td></tr>}
-            {shown.map(({ j, row }) => {
+            {shown.map(({ j, row, adjustment }) => {
               const isOpen = open === row.id;
               const toggle = () => setOpen(isOpen ? null : row.id);
               return (
                 <React.Fragment key={row.id}>
-                  <tr role="button" tabIndex={0} aria-expanded={isOpen} onClick={toggle}
-                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
-                    className={`min-h-11 cursor-pointer hover:bg-surface-muted/50 focus-visible:outline-2 focus-visible:outline-brand ${isOpen ? 'bg-brand-soft' : ''}`}>
-                    <td className="p-2.5 whitespace-nowrap">{day(row.date)}</td>
-                    <td className="p-2.5">{row.particulars}</td>
+                  <tr onClick={toggle}
+                    className={`cursor-pointer hover:bg-surface-muted/50 ${isOpen ? 'bg-brand-soft' : ''}`}>
+                    <td className="p-0 whitespace-nowrap">
+                      <button type="button" aria-expanded={isOpen} onClick={e => { e.stopPropagation(); toggle(); }}
+                        className="w-full min-h-11 md:min-h-10 px-2.5 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-brand">{day(row.date)}</button>
+                    </td>
+                    <td className="p-2.5 h-11 md:h-10">
+                      {row.particulars}
+                      {adjustment && <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand-ink whitespace-nowrap">CA adjustment</span>}
+                    </td>
                     <td className="p-2.5"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${CHIP[row.type]}`}>{row.type}</span></td>
                     <td className="p-2.5 font-mono text-fg-subtle whitespace-nowrap">{row.number}</td>
                     <td className="p-2.5 text-right whitespace-nowrap">{money(row.debit)}</td>
@@ -107,10 +113,10 @@ export const DayBook: React.FC<{ journal: JournalRow[]; from: string; to: string
 
       {pages > 1 && (
         <div className="flex items-center justify-center gap-3 print:hidden">
-          <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0}
+          <button onClick={() => setPage(Math.max(0, cur - 1))} disabled={cur === 0}
             className="h-9 px-3 rounded-lg bg-surface border border-border-strong text-fg cursor-pointer disabled:opacity-40 disabled:cursor-default">Previous</button>
-          <span className="text-fg-muted">Page {page + 1} of {pages}</span>
-          <button onClick={() => setPage(p => Math.min(pages - 1, p + 1))} disabled={page >= pages - 1}
+          <span className="text-fg-muted">Page {cur + 1} of {pages}</span>
+          <button onClick={() => setPage(Math.min(pages - 1, cur + 1))} disabled={cur >= pages - 1}
             className="h-9 px-3 rounded-lg bg-surface border border-border-strong text-fg cursor-pointer disabled:opacity-40 disabled:cursor-default">Next</button>
         </div>
       )}

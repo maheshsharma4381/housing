@@ -47,3 +47,10 @@ export function dayBookRow(j: JournalRow): DayBookRow {
 export function dayBookTotals(rows: DayBookRow[]): { debit: number; credit: number } {
   return { debit: rows.reduce((s, r) => s + r.debit, 0), credit: rows.reduce((s, r) => s + r.credit, 0) };
 }
+
+/** Oldest first: by date, then entry number (numeric-aware, so JV-9 comes before JV-10), then id. */
+export function sortDayBook(rows: DayBookRow[]): DayBookRow[] {
+  return [...rows].sort((a, b) => a.date.localeCompare(b.date)
+    || a.number.localeCompare(b.number, undefined, { numeric: true })
+    || a.id.localeCompare(b.id));
+}

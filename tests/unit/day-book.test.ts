@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dayBookRow, dayBookTotals, voucherType } from '../../src/lib/day-book.ts';
+import { dayBookRow, dayBookTotals, sortDayBook, voucherType } from '../../src/lib/day-book.ts';
 
 test('voucher types', () => {
   assert.equal(voucherType('bill.issued'), 'Bill');
@@ -30,4 +30,11 @@ test('empty narration shows a dash', () => {
   const j = { id: '2', entry_number: 'JV-1', entry_date: '2026-04-02', reference_event_type: null, narration: '', ledger_entries: [] };
   assert.equal(dayBookRow(j).particulars, '—');
   assert.equal(dayBookRow(j).type, 'Journal');
+});
+
+test('sortDayBook: date, then entry number numeric-aware, then id', () => {
+  const r = (id: string, date: string, number: string) => ({ id, date, particulars: '', type: 'Journal' as const, number, debit: 0, credit: 0 });
+  const rows = [r('z', '2026-04-02', 'JV-2'), r('b', '2026-04-01', 'JV-10'), r('a', '2026-04-01', 'JV-9'), r('y', '2026-04-01', 'JV-9')];
+  assert.deepEqual(sortDayBook(rows).map(x => x.id), ['a', 'y', 'b', 'z']);
+  assert.deepEqual(rows.map(x => x.id), ['z', 'b', 'a', 'y'], 'does not mutate its input');
 });
