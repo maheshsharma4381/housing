@@ -82,7 +82,8 @@ const KEYWORDS: { words: string[]; head: HeadKey; unless?: string[] }[] = [
   { words: ['creditor', 'vendor', 'supplier'], head: 'vendor' },
   { words: ['bank'], head: 'bank' },
   { words: ['cash'], head: 'cash' },
-  { words: ['tds', 'gst', 'tax', 'duties'], head: 'duties_taxes' },
+  // CGST, SGST, IGST and UTGST are words of their own (keywords match word starts only)
+  { words: ['tds', 'gst', 'cgst', 'sgst', 'igst', 'utgst', 'tax', 'duties'], head: 'duties_taxes' },
   { words: ['fixed asset'], head: 'fixed_asset' },
   { words: ['investment', 'fixed deposit'], head: 'investment' },
   { words: ['fund', 'reserve', 'capital', 'surplus'], head: 'fund' },
@@ -99,10 +100,11 @@ export function headForGroup(group: string | null | undefined): HeadKey | null {
   if (!group) return null;
   const exact = EXACT.get(key(group));
   if (exact) return exact;
-  // words kept apart by single spaces, so "Fixed-Assets" holds "fixed asset"
+  // words kept apart by single spaces, so "Fixed-Assets" holds "fixed asset"; a keyword matches only at the start
+  // of a word ("income" in "Incomes", "tax" in "Taxes"), so the "fund" in "Refund" is not a fund
   const text = ` ${group.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
   if (!text.trim()) return null;
-  const has = (w: string) => text.includes(w);
+  const has = (w: string) => text.includes(` ${w}`);
   const hit = KEYWORDS.find(k => k.words.some(has) && !(k.unless ?? []).some(has));
   return hit ? hit.head : null;
 }

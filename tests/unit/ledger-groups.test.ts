@@ -52,6 +52,18 @@ test('custom groups go by keyword, first match in the plan order', () => {
   for (const [group, head] of want) assert.equal(headForGroup(group), head, group);
 });
 
+test('keywords match whole words or word starts only', () => {
+  assert.equal(headForGroup('Refund Receivable'), null); // "fund" inside Refund is not a fund
+  assert.equal(headForGroup('Refunds'), null);
+  assert.equal(headForGroup('Other Receipts'), 'income');
+  assert.equal(headForGroup("Members' Dues"), 'member');
+  assert.equal(headForGroup('Other Incomes'), 'income'); // a word start: income in Incomes
+  assert.equal(headForGroup('Rates & Taxes'), 'duties_taxes');
+  assert.equal(headForGroup('Syntax Fees'), null); // tax inside a word is not tax
+  // GST's parts are words of their own
+  for (const g of ['CGST Payable', 'SGST Input', 'IGST', 'UTGST']) assert.equal(headForGroup(g), 'duties_taxes', g);
+});
+
 test('groups Sahvaas does not know, and a blank group, are asked', () => {
   for (const g of ['Primary', 'Branch / Divisions', 'Misc', '', null, undefined, '   ']) assert.equal(headForGroup(g), null, String(g));
 });

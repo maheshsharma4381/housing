@@ -84,6 +84,22 @@ export interface MissingDetail {
   flatChoices: string[]; // the flats found in the name when there are several
 }
 
+/** A member row whose flat was found in its name: not missing, but shown to check (a wrong flat moves its dues) */
+export interface MatchedFlat {
+  row: number;
+  name: string;
+  group: string | null;
+  opening: number;
+  flat: string;
+}
+
+/** The member rows (by their group) whose name gives exactly one flat */
+export function matchedFlats(drafts: LedgerDraft[]): MatchedFlat[] {
+  return drafts
+    .filter(d => d.head === 'member' && d.flats.length === 1)
+    .map(d => ({ row: d.row, name: d.name, group: d.group, opening: d.opening, flat: d.flats[0] }));
+}
+
 export interface ParsedImport {
   version: 1 | 2 | null;
   asOf: string | null;
@@ -91,6 +107,7 @@ export interface ParsedImport {
   ledgers: LedgerRow[];
   drafts: LedgerDraft[]; // v2 only
   missing: MissingDetail[]; // v2 only
+  matched: MatchedFlat[]; // v2 only: flats found in names, to check before saving
   lines: LineRow[];
   tb: TbRow[];
   problems: ImportProblem[];
@@ -251,6 +268,7 @@ function parseLedgersV2(ledgerSheet: Sheet, out: ParsedImport, flats: string[]):
   const done = completeLedgers(out.drafts, {});
   out.ledgers = done.ledgers;
   out.missing = done.missing;
+  out.matched = matchedFlats(out.drafts);
 }
 
 /**
@@ -302,7 +320,7 @@ export function completeLedgers(drafts: LedgerDraft[], answers: Record<number, L
  * file find each member's flat in its name; what a v2 file still lacks is listed in `missing`.
  */
 export function parseImportWorkbook(sheets: Sheet[], opts: { flats?: string[] } = {}): ParsedImport {
-  const out: ParsedImport = { version: null, asOf: null, ledgers: [], drafts: [], missing: [], lines: [], tb: [], problems: [] };
+  const out: ParsedImport = { version: null, asOf: null, ledgers: [], drafts: [], missing: [], matched: [], lines: [], tb: [], problems: [] };
   const problems = out.problems;
 
   const versionSheet = findSheet(sheets, '_sahvaas');

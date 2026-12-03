@@ -164,7 +164,8 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         setFileProblems(result.problems);
         return;
       }
-      if (result.missing.length > 0) {
+      // details to enter, or flats found in names to check, open the step before anything is saved
+      if (result.missing.length > 0 || result.matched.length > 0) {
         setDetails({ fileName: file.name, result, rows: result.missing.map(m => m.row), flats: td.flats, assetTypes: td.asset_types });
         return;
       }
@@ -260,7 +261,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
       </Card>
 
       {details && (
-        <BooksImportDetails drafts={details.result.drafts} rows={details.rows} flats={details.flats} assetTypes={details.assetTypes}
+        <BooksImportDetails drafts={details.result.drafts} rows={details.rows} matched={details.result.matched} flats={details.flats} assetTypes={details.assetTypes}
           asOf={details.result.asOf} busy={uploading} onSave={saveDetails} onCancel={() => setDetails(null)} />
       )}
 

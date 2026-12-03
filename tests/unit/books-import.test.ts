@@ -224,6 +224,19 @@ test('a v2 workbook parses into ledgers and lists only the details still missing
   ]);
 });
 
+test('flats found in the name are listed to check, and a changed flat wins', () => {
+  const r = parseImportWorkbook(bookV2(V2_ROWS), { flats: FLATS });
+  // only the member rows matched automatically: one flat in the name; they are not missing anything
+  assert.deepEqual(r.matched, [{ row: 3, name: 'A-101 Sharma', group: 'Sundry Debtors', opening: 4000, flat: 'A-101' }]);
+  assert.equal(r.missing.some(m => m.row === 3), false);
+  const changed = completeLedgers(r.drafts, { 3: { flat: 'A-102' } });
+  assert.equal(changed.ledgers.find(l => l.row === 3)!.flat, 'A-102');
+  const notFlat = completeLedgers(r.drafts, { 3: { flat: NOT_A_FLAT } });
+  assert.deepEqual(notFlat.ledgers.find(l => l.row === 3), { row: 3, name: 'A-101 Sharma', head: 'other_asset', flat: null, asset_type: null, put_to_use: null, acc_dep: 0, opening: 4000 });
+  // a v1 file has nothing to check
+  assert.deepEqual(parseImportWorkbook(book([['Sharma 101', 'Member', 101, null, null, null, 4000, null]], [])).matched, []);
+});
+
 test('the details entered complete the same LedgerRow JSON as v1', () => {
   const { drafts } = parseImportWorkbook(bookV2(V2_ROWS), { flats: FLATS });
   const half = completeLedgers(drafts, {
