@@ -21,7 +21,7 @@ import { useEntryGuard } from '../../../context/useEntryGuard';
 import { todayIST } from '../../../lib/payment-details';
 import { usePeriodOptional } from '../../../context/PeriodContext';
 import { fetchAll } from '../../../lib/fetch-all';
-import { isPendingBill, mergePeriodAndPending } from '../../../lib/pending';
+import { isPendingBill, mergePeriodAndPending, periodTotals } from '../../../lib/pending';
 
 interface BillingTabProps {
   societyId: string;
@@ -261,12 +261,10 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
 
   // ----- Bills summary -----
   const filteredBills = statusFilter === 'all' ? bills : bills.filter(b => b.status === statusFilter);
-  const totalRows = usingPeriod && period ? bills.filter(b => !b.yearTag) : bills;
-  const listTotals = totalRows.filter(b => b.status !== 'cancelled').reduce(
-    (acc, b) => ({ billed: acc.billed + Number(b.total_amount), collected: acc.collected + Number(b.amount_paid), due: acc.due + Number(b.balance_due) }),
-    { billed: 0, collected: 0, due: 0 }
-  );
-  // society-wide totals only when there is no period: inside one, the numbers are the period's bills
+  const pt = periodTotals(bills);
+  const totalRows = usingPeriod ? bills.filter(b => !b.yearTag) : bills;
+  const listTotals = { billed: pt.billed, collected: pt.collected, due: pt.outstanding };
+  // inside a period: billed and collected are the period's; outstanding also counts older unpaid bills listed below
   const totals = usingPeriod ? listTotals : (totalsOverride ?? listTotals);
 
   const activeRules = rules.filter(r => r.is_active);
@@ -305,7 +303,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <StatCard label="Total billed" value={formatINR(totals.billed)} sub={`${totalRows.filter(b => b.status !== 'cancelled').length} bills`} />
         <StatCard label="Collected" value={formatINR(totals.collected)} tone="success" />
-        <StatCard label="Outstanding" value={formatINR(totals.due)} tone={totals.due > 0 ? 'warning' : 'default'} />
+        <StatCard label="Outstanding" value={formatINR(totals.due)} tone={totals.due > 0 ? 'warning' : 'default'} sub={usingPeriod && pt.olderOutstanding > 0 ? 'incl. earlier years' : undefined} />
       </div>
 
       <Banner tone="error">{error}</Banner>

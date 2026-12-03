@@ -39,3 +39,18 @@ export function expenseDate(e: { invoice_date?: string | null; approved_at?: str
   if (e.invoice_date) return e.invoice_date.slice(0, 10);
   return IST.format(new Date(e.approved_at || e.created_at));
 }
+
+/** Bill cards: billed and collected for the period's own bills; outstanding also counts the older pending ones (tagged). Cancelled bills are left out. */
+export function periodTotals(rows: { yearTag?: string; status?: BillStatus; total_amount: number | string; amount_paid: number | string; balance_due: number | string }[]):
+  { billed: number; collected: number; outstanding: number; olderOutstanding: number } {
+  const t = { billed: 0, collected: 0, outstanding: 0, olderOutstanding: 0 };
+  for (const r of rows) {
+    if (r.status === 'cancelled') continue;
+    const due = Number(r.balance_due);
+    if (r.yearTag) { t.olderOutstanding += due; t.outstanding += due; continue; }
+    t.billed += Number(r.total_amount);
+    t.collected += Number(r.amount_paid);
+    t.outstanding += due;
+  }
+  return t;
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../../lib/supabase/client';
 import { formatINR } from '../../../lib/inr';
 import { contactLine } from '../../../lib/mobile';
@@ -71,8 +71,11 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
 
   const unitNumber = (id: string) => units.find(u => u.id === id)?.unit_number ?? '—';
 
+  // only the latest load may write state: a slower, older period must not overwrite a newer one
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
     if (!supabase) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     const select = '*, profiles:user_id (full_name, email, phone)';
     let rows: PaymentRow[];
@@ -95,14 +98,17 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
       loadErr = e;
       rows = ((data ?? []) as unknown) as PaymentRow[];
     }
+    if (seq !== loadSeq.current) return;
     if (loadErr) setError(loadErr.message);
     setPayments(rows);
     setLoading(false);
     // Lines matched in Bank statement match (Pro); empty on other plans
     const { data: lines } = await supabase.from('bank_transactions').select('reconciled_payment_id, transaction_date')
       .eq('society_id', societyId).not('reconciled_payment_id', 'is', null).limit(1000);
+    if (seq !== loadSeq.current) return;
     setInBank(new Map((lines ?? []).map(l => [l.reconciled_payment_id as string, l.transaction_date as string])));
-    setBanks(await fetchBankLedgers(supabase, societyId).catch(() => []));
+    const bk = await fetchBankLedgers(supabase, societyId).catch(() => []);
+    if (seq === loadSeq.current) setBanks(bk);
   }, [societyId, from, to]);
 
   // Only when the society has more than one bank, and the bank statement has not already decided

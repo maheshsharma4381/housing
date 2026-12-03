@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { expenseDate, isPendingBill, isPendingExpense, isPendingPayment, mergePeriodAndPending } from '../../src/lib/pending.ts';
+import { expenseDate, isPendingBill, isPendingExpense, isPendingPayment, mergePeriodAndPending, periodTotals } from '../../src/lib/pending.ts';
 
 test('pending rules', () => {
   assert.equal(isPendingBill({ status: 'partially_paid' }), true);
@@ -25,4 +25,13 @@ test('older pending rows follow the period rows, tagged with their year, once', 
 test('vendor bill date: invoice, else approval, else created (IST)', () => {
   assert.equal(expenseDate({ invoice_date: '2026-03-30', approved_at: null, created_at: '2026-04-02T10:00:00Z' }), '2026-03-30');
   assert.equal(expenseDate({ invoice_date: null, approved_at: '2026-03-31T20:00:00Z', created_at: '2026-03-01T00:00:00Z' }), '2026-04-01');
+});
+
+test('period totals: billed and collected are the period; outstanding also counts older unpaid bills', () => {
+  const t = periodTotals([
+    { total_amount: 1000, amount_paid: 400, balance_due: 600 },
+    { total_amount: 1000, amount_paid: 1000, balance_due: 0 },
+    { yearTag: 'FY 2024-25', total_amount: 900, amount_paid: 0, balance_due: 900 },
+  ]);
+  assert.deepEqual(t, { billed: 2000, collected: 1400, outstanding: 1500, olderOutstanding: 900 });
 });
