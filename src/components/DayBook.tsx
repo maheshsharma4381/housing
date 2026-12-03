@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { formatINR } from '../lib/inr';
 import { periodDates } from '../lib/period';
-import { dayBookRow, dayBookTotals, sortDayBook, VOUCHER_TYPES, type JournalRow, type VoucherType } from '../lib/day-book';
+import { dayBookRow, isPriorPeriod, dayBookTotals, sortDayBook, VOUCHER_TYPES, type JournalRow, type VoucherType } from '../lib/day-book';
 
 const PAGE_SIZE = 100;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -30,7 +30,7 @@ export const DayBook: React.FC<{ journal: JournalRow[]; from: string; to: string
 
   const entries = useMemo(() => {
     const byId = new Map(journal.map(j => [j.id, j]));
-    return sortDayBook(journal.map(dayBookRow)).map(row => ({ j: byId.get(row.id)!, row, adjustment: byId.get(row.id)!.reference_event_type === 'adjustment.approved' }));
+    return sortDayBook(journal.map(dayBookRow)).map(row => ({ j: byId.get(row.id)!, row, adjustment: byId.get(row.id)!.reference_event_type === 'adjustment.approved', prior: isPriorPeriod(byId.get(row.id)!.reference_event_type) }));
   }, [journal]);
   const filtered = useMemo(() => (type ? entries.filter(e => e.row.type === type) : entries), [entries, type]);
   const totals = useMemo(() => dayBookTotals(filtered.map(e => e.row)), [filtered]);
@@ -63,7 +63,7 @@ export const DayBook: React.FC<{ journal: JournalRow[]; from: string; to: string
           </thead>
           <tbody className="divide-y divide-border text-fg">
             {shown.length === 0 && <tr><td colSpan={6} className="p-4 text-fg-muted">No entries in this period.</td></tr>}
-            {shown.map(({ j, row, adjustment }) => {
+            {shown.map(({ j, row, adjustment, prior }) => {
               const isOpen = open === row.id;
               const toggle = () => setOpen(isOpen ? null : row.id);
               return (
@@ -77,6 +77,7 @@ export const DayBook: React.FC<{ journal: JournalRow[]; from: string; to: string
                     <td className="p-2.5 h-11 md:h-10">
                       {row.particulars}
                       {adjustment && <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand-ink whitespace-nowrap">CA adjustment</span>}
+                      {prior && <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand-ink whitespace-nowrap">Prior period</span>}
                     </td>
                     <td className="p-2.5"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${CHIP[row.type]}`}>{row.type}</span></td>
                     <td className="p-2.5 font-mono text-fg-subtle whitespace-nowrap">{row.number}</td>

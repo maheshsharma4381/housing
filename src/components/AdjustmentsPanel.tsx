@@ -9,6 +9,7 @@ import { useEntryGuard } from '../context/useEntryGuard';
 import { usePeriodOptional } from '../context/PeriodContext';
 import { fetchAll } from '../lib/fetch-all';
 import { fyFor, fyLabel } from '../lib/period';
+import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import { EmptyState } from './EmptyState';
 import { CheckCircle2, Loader2, Plus, Scale, Trash2, XCircle } from 'lucide-react';
 
@@ -21,11 +22,12 @@ interface Proposal {
   yearTag?: string;
   id: string;
   proposal_number: string;
-  kind: 'journal' | 'capitalise' | 'year_lock' | 'bank_move';
+  kind: 'journal' | 'capitalise' | 'year_lock' | 'bank_move' | 'prior_period';
   entry_date: string;
   reason: string;
   lines: { code: string; amount: number }[];
   expense_id: string | null;
+  corrects_fy_end: string | null;
   status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
   proposed_by: string;
   proposed_at: string;
@@ -42,6 +44,12 @@ const STATUS: Record<Proposal['status'], string> = {
 
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyLine = () => ({ code: '', debit: 0, credit: 0 });
+const priorLines = () => [{ code: PRIOR_PERIOD_CODE, debit: 0, credit: 0 }, emptyLine()];
+const nextDay = (iso: string) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
 
 interface AdjustmentsPanelProps {
   societyId: string;
@@ -56,7 +64,9 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [expenses, setExpenses] = useState<RevenueExpense[]>([]);
-  const [kind, setKind] = useState<'journal' | 'capitalise' | 'bank_move'>('journal');
+  const [kind, setKind] = useState<'journal' | 'capitalise' | 'bank_move' | 'prior_period'>('journal');
+  const [corrects, setCorrects] = useState('');
+  const [lockEnds, setLockEnds] = useState<string[]>([]);
   // Moving a receipt, vendor payment or TDS challan booked to the wrong bank (028)
   const [move, setMove] = useState<{ type: MoveType; entryId: string; toId: string }>({ type: 'payment', entryId: '', toId: '' });
   const [moveEntries, setMoveEntries] = useState<MoveEntry[]>([]);
@@ -99,13 +109,14 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
         })
       : Promise.resolve(db.from('adjustment_proposals').select(sel).eq('society_id', societyId).order('proposed_at', { ascending: false }).limit(200))
           .then(r => ({ data: ((r.data ?? []) as unknown) as Proposal[], error: r.error }));
-    const [pRes, aRes, eRes, tRes] = await Promise.all([
+    const [pRes, aRes, eRes, tRes, lRes] = await Promise.all([
       proposalsPromise,
       supabase.rpc('chart_of_accounts', { p_society_id: societyId }),
       supabase.from('expenses').select('id, expense_number, title, subtotal, gst_amount, gst_claimable, invoice_date')
         .eq('society_id', societyId).eq('expense_type', 'revenue').in('status', ['approved', 'paid'])
         .order('created_at', { ascending: false }).limit(300),
       supabase.rpc('asset_ledgers', { p_society_id: societyId }),
+      supabase.from('financial_year_locks').select('fy_end').eq('society_id', societyId).order('fy_end', { ascending: false }),
     ]);
     if (seq !== loadSeq.current) return;
     if (pRes.error) setError(pRes.error.message);
@@ -116,6 +127,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
     setExpenses((eRes.data ?? []) as RevenueExpense[]);
     const types = (tRes.data ?? []) as { code: string; name: string }[];
     setAssetTypes(types);
+    setLockEnds(((lRes.data ?? []) as { fy_end: string }[]).map(l => l.fy_end));
     setCap(c => (c.asset ? c : { ...c, asset: types[0]?.code ?? '' }));
   }, [societyId, from, to]);
 
@@ -147,6 +159,35 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   const moveEntry = moveEntries.find(m => m.id === move.entryId);
   const bankName = (id: string) => banks.find(b => b.id === id)?.name ?? 'bank';
 
+  // Locked years: from the period picker when there is one, else from the lock rows
+  const years = periodState?.years;
+  const lockedFys = useMemo(
+    () => (years ? years.filter(y => y.status === 'locked').map(y => y.to).sort().reverse() : lockEnds),
+    [years, lockEnds],
+  );
+  // The first open day: the day after the later of the locked and the imported edge (the latest lock row without a provider)
+  const firstOpen = useMemo(() => {
+    const edge = periodState
+      ? [periodState.locks.lockedUntil, periodState.locks.importedUntil].filter((x): x is string => !!x).sort().pop() ?? null
+      : lockEnds[0] ?? null;
+    return edge ? nextDay(edge) : null;
+  }, [periodState, lockEnds]);
+  const priorDefault = firstOpen && firstOpen <= today() ? firstOpen : today();
+  const pickKind = (k: typeof kind) => {
+    setKind(k);
+    setError(null);
+    if (k === 'prior_period') {
+      setLines(priorLines());
+      setDate(priorDefault);
+      setCorrects(c => (lockedFys.includes(c) ? c : lockedFys[0] ?? ''));
+    } else {
+      setLines([emptyLine(), emptyLine()]);
+      setDate(guard.defaultDate);
+    }
+  };
+  const priorName = accounts.find(a => a.code === PRIOR_PERIOD_CODE)?.name ?? 'Prior Period Items';
+  const isLines = kind === 'journal' || kind === 'prior_period';
+
   const typeOf = useMemo(() => new Map(accounts.map(a => [a.code, a.type])), [accounts]);
   const nameOf = useMemo(() => new Map(accounts.map(a => [a.code, a.name])), [accounts]);
   // Debiting an expense (or reversing income) lowers the surplus
@@ -176,13 +217,15 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
     setBusy('propose');
     const { data, error: rpcErr } = kind === 'journal'
       ? await supabase.rpc('propose_adjustment', { p_society_id: societyId, p_entry_date: date, p_reason: reason, p_lines: signedLines })
-      : kind === 'bank_move'
+      : kind === 'prior_period'
+        ? await supabase.rpc('propose_prior_period', { p_society_id: societyId, p_corrects_fy_end: corrects, p_entry_date: date, p_reason: reason, p_lines: signedLines })
+        : kind === 'bank_move'
         ? await supabase.rpc('propose_bank_move', { p_society_id: societyId, p_entity_type: move.type, p_entity_id: move.entryId, p_to_ledger_id: move.toId, p_reason: reason })
         : await supabase.rpc('propose_capitalisation', { p_expense_id: cap.expenseId, p_asset_account_code: cap.asset, p_reason: reason, p_entry_date: date });
     setBusy(null);
     if (rpcErr) return setError(rpcErr.message);
     setReason('');
-    setLines([emptyLine(), emptyLine()]);
+    setLines(kind === 'prior_period' ? priorLines() : [emptyLine(), emptyLine()]);
     setCap({ expenseId: '', asset: assetTypes[0]?.code ?? '' });
     const number = (data as { proposal_number: string }).proposal_number;
     if (kind === 'bank_move') {
@@ -227,24 +270,39 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-fg">Propose an adjustment</div>
             <div role="radiogroup" className="flex gap-1 p-1 rounded-xl bg-canvas border border-border">
-              {([['journal', 'Journal entry'], ['capitalise', 'Move an expense to assets'], ['bank_move', 'Move to another bank']] as const).map(([k, label]) => (
-                <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
+              {([['journal', 'Journal entry'], ['capitalise', 'Move an expense to assets'], ['bank_move', 'Move to another bank'], ...(lockedFys.length > 0 ? [['prior_period', 'Prior period']] : [])] as [typeof kind, string][]).map(([k, label]) => (
+                <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => pickKind(k)}
                   className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${kind === k ? 'bg-brand text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{label}</button>
               ))}
             </div>
           </div>
 
-          {kind === 'journal' ? (
+          {kind === 'prior_period' && (
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 text-fg-muted">Corrects
+                <select value={corrects} onChange={e => setCorrects(e.target.value)} className={`sm:w-48 ${inputClass}`}>
+                  {lockedFys.map(fe => <option key={fe} value={fe}>{fyLabel(fyFor(fe))}</option>)}
+                </select>
+              </label>
+              <p className="text-fg-subtle">A mistake in a locked year is corrected in the first open year. The first line is {PRIOR_PERIOD_CODE} · {priorName}; the other lines are balance-sheet accounts.</p>
+            </div>
+          )}
+
+          {isLines ? (
             <div className="space-y-2">
               {lines.map((l, i) => (
                 <div key={i} className="grid grid-cols-[1fr_110px_110px_32px] gap-2">
-                  <select value={l.code} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, code: e.target.value } : x)))} className={inputClass}>
-                    <option value="">Account…</option>
-                    {accounts.filter(a => a.is_active && a.adjustable).map(a => <option key={a.code} value={a.code}>{a.code} · {a.name}</option>)}
+                  <select value={l.code} disabled={kind === 'prior_period' && i === 0} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, code: e.target.value } : x)))} className={inputClass}>
+                    {kind === 'prior_period' && i === 0
+                      ? <option value={PRIOR_PERIOD_CODE}>{PRIOR_PERIOD_CODE} · {priorName}</option>
+                      : <option value="">Account…</option>}
+                    {accounts.filter(a => a.is_active && a.adjustable && (kind === 'prior_period'
+                      ? ['asset', 'liability', 'equity'].includes(a.type)
+                      : a.code !== PRIOR_PERIOD_CODE)).map(a => <option key={a.code} value={a.code}>{a.code} · {a.name}</option>)}
                   </select>
                   <input type="number" min={0} step="0.01" placeholder="Debit" value={l.debit || ''} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, debit: Number(e.target.value), credit: 0 } : x)))} className={inputClass} />
                   <input type="number" min={0} step="0.01" placeholder="Credit" value={l.credit || ''} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, credit: Number(e.target.value), debit: 0 } : x)))} className={inputClass} />
-                  <button type="button" onClick={() => setLines(ls => (ls.length > 2 ? ls.filter((_, j) => j !== i) : ls))} className="text-fg-subtle hover:text-danger cursor-pointer" aria-label="Remove line"><Trash2 className="w-4 h-4" /></button>
+                  <button type="button" onClick={() => setLines(ls => (ls.length > 2 && !(kind === 'prior_period' && i === 0) ? ls.filter((_, j) => j !== i) : ls))} className="text-fg-subtle hover:text-danger cursor-pointer" aria-label="Remove line"><Trash2 className="w-4 h-4" /></button>
                 </div>
               ))}
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -289,10 +347,10 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
           <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-2">
             {kind === 'bank_move'
               ? <div className="text-fg-subtle self-center">Dated as the entry</div>
-              : <input type="date" max={today()} value={date} onChange={e => setDate(e.target.value)} className={inputClass} />}
+              : <input type="date" max={today()} min={kind === 'prior_period' ? firstOpen ?? undefined : undefined} value={date} onChange={e => setDate(e.target.value)} className={inputClass} />}
             <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason the committee will read (required)" className={inputClass} />
           </div>
-          <button type="submit" disabled={busy !== null || reason.trim().length < 5 || (kind === 'journal' ? (Math.abs(dr - cr) >= 0.005 || dr <= 0) : kind === 'bank_move' ? !move.entryId || !move.toId : !cap.expenseId)}
+          <button type="submit" disabled={busy !== null || reason.trim().length < 5 || (isLines ? (Math.abs(dr - cr) >= 0.005 || dr <= 0 || (kind === 'prior_period' && !corrects)) : kind === 'bank_move' ? !move.entryId || !move.toId : !cap.expenseId)}
             className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2">
             {busy === 'propose' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />} Send to committee for approval
           </button>
@@ -312,7 +370,8 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
               <div key={p.id} className="p-4 rounded-xl bg-surface border border-border space-y-2">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-mono text-fg-muted">{p.proposal_number}{p.yearTag && <span className="ml-1 px-1.5 py-px rounded-full text-xs font-semibold bg-warning-soft text-warning">{p.yearTag}</span>} · {p.kind === 'year_lock' ? `lock the books up to ${new Date(`${p.entry_date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : `${p.entry_date} · ${p.kind === 'capitalise' ? 'move expense to assets' : p.kind === 'bank_move' ? 'move to another bank' : 'journal'}`}</div>
+                    <div className="font-mono text-fg-muted">{p.proposal_number}{p.yearTag && <span className="ml-1 px-1.5 py-px rounded-full text-xs font-semibold bg-warning-soft text-warning">{p.yearTag}</span>} · {p.kind === 'year_lock' ? `lock the books up to ${new Date(`${p.entry_date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : `${p.entry_date} · ${p.kind === 'capitalise' ? 'move expense to assets' : p.kind === 'bank_move' ? 'move to another bank' : p.kind === 'prior_period' ? 'prior period' : 'journal'}`}</div>
+                    {p.kind === 'prior_period' && p.corrects_fy_end && <div className="text-brand-ink">Corrects {fyLabel(fyFor(p.corrects_fy_end))}</div>}
                     <div className="font-semibold text-fg text-sm">{p.reason}</div>
                     <div className="text-fg-subtle">by {mine ? 'you' : p.proposer?.full_name ?? 'CA'} · {new Date(p.proposed_at).toLocaleDateString('en-IN')}</div>
                   </div>

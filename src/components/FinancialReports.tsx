@@ -11,6 +11,7 @@ import { fyLabel } from '../lib/tds';
 import { usePeriodOptional } from '../context/PeriodContext';
 import { todayIST } from '../lib/payment-details';
 import type { JournalRow } from '../lib/day-book';
+import { splitPriorPeriod } from '../lib/year-close';
 import { DayBook } from './DayBook';
 import { Download, Loader2, AlertCircle, RefreshCw, Printer, FileCode2, Lock } from 'lucide-react';
 
@@ -164,16 +165,18 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
 
   const ie = useMemo(() => {
     const income = compare.filter(r => r.type === 'income');
-    const expense = compare.filter(r => r.type === 'expense');
+    const { rest: expense, prior } = splitPriorPeriod(compare.filter(r => r.type === 'expense'));
     const sum = (rows: CompareRow[], k: 'current' | 'previous') => rows.reduce((s, r) => s + n(r[k]), 0);
     return {
-      income, expense,
+      income, expense, prior,
       incomeGroups: groupTree(chart, income, r => n(r.current)),
       expenseGroups: groupTree(chart, expense, r => n(r.current)),
       inc: { cur: sum(income, 'current'), prev: sum(income, 'previous') },
       exp: { cur: sum(expense, 'current'), prev: sum(expense, 'previous') },
     };
   }, [compare, chart]);
+
+  const surplusCur = ie.inc.cur - ie.exp.cur - (ie.prior?.cur ?? 0);
 
   const bs = useMemo(() => {
     const pick = (types: string[], sign: number) => compare.filter(r => types.includes(r.type)).map(r => ({ ...r, cur: sign * n(r.current), prev: sign * n(r.previous) }));
@@ -348,10 +351,15 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
         <div className="space-y-3">
           <CompareTable title="Income" groups={ie.incomeGroups} prevLabel={prevLabel} prevSource={prevSource} onOpen={openLedger} total={ie.inc} />
           <CompareTable title="Expenditure" groups={ie.expenseGroups} prevLabel={prevLabel} prevSource={prevSource} onOpen={openLedger} total={ie.exp} />
-          <div className={`p-4 rounded-xl border font-semibold text-sm grid grid-cols-[1fr_auto_auto] gap-6 ${ie.inc.cur - ie.exp.cur >= 0 ? 'bg-success-soft border-success/30 text-success' : 'bg-danger-soft border-danger/30 text-danger'}`}>
-            <span>{ie.inc.cur - ie.exp.cur >= 0 ? 'Surplus' : 'Deficit'} for the period</span>
-            <span className="w-28 text-right">{signed(ie.inc.cur - ie.exp.cur)}</span>
-            <span className="w-28 text-right opacity-70">{signed(ie.inc.prev - ie.exp.prev)}</span>
+          {ie.prior && (
+            <div className="p-3 rounded-xl bg-surface border border-border grid grid-cols-[1fr_auto_auto] gap-6 text-fg">
+              <span>Prior period items</span><span className="w-28 text-right">{signed(ie.prior.cur)}</span><span className="w-28 text-right text-fg-subtle">{signed(ie.prior.prev)}</span>
+            </div>
+          )}
+          <div className={`p-4 rounded-xl border font-semibold text-sm grid grid-cols-[1fr_auto_auto] gap-6 ${surplusCur >= 0 ? 'bg-success-soft border-success/30 text-success' : 'bg-danger-soft border-danger/30 text-danger'}`}>
+            <span>{surplusCur >= 0 ? 'Surplus' : 'Deficit'} for the period</span>
+            <span className="w-28 text-right">{signed(surplusCur)}</span>
+            <span className="w-28 text-right opacity-70">{signed(ie.inc.prev - ie.exp.prev - (ie.prior?.prev ?? 0))}</span>
           </div>
           <p className="text-fg-subtle">Capital purchases are in the Balance Sheet (Fixed Assets), not here. Click a head to see its entries.</p>
         </div>
