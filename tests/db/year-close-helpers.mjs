@@ -1,5 +1,5 @@
 // Shared steps for the year-close tests (053): societies on a plan, members, CA / auditor grants, a locked year,
-// and letting every Open checklist item go.
+// letting every Open checklist item go, and marking the audit complete.
 import { createUser, asUser } from './harness.mjs';
 
 const q = async (db, user, sql, params = []) => (await asUser(db, user, (tx) => tx.query(sql, params))).rows;
@@ -43,6 +43,15 @@ export const grantPro = async (db, societyId, userId, role, permissions, { expir
 /** Lock the books up to `fyEnd` (superuser insert, as support would). */
 export const lockYear = (db, societyId, fyEnd) => db.query(
   `INSERT INTO financial_year_locks (society_id, fy_end, note) VALUES ($1,$2,'Locked for the test')`, [societyId, fyEnd]);
+
+/** As `user` (the auditor, or the Secretary), mark the audit of the year complete. Returns
+ *  `{ audit_id, proposal_id, proposal_number }`. */
+export const markAuditComplete = async (db, user, societyId, fyEnd, {
+  auditorName = 'CA Priya Iyer',
+  auditDate = new Date().toISOString().slice(0, 10),
+  reportPath = `${societyId}/audit/report.pdf`,
+} = {}) => (await q(db, user, 'SELECT public.mark_audit_complete($1,$2,$3,$4,$5) AS r',
+  [societyId, fyEnd, auditorName, auditDate, reportPath]))[0].r;
 
 /** As `user` (the Secretary), let every Open item of the year go. Returns the keys let go. */
 export const letGoAll = async (db, user, societyId, fyEnd) => {
