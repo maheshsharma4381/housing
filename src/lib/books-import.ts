@@ -3,43 +3,16 @@
 // functions; the row interfaces are the JSON the import RPCs accept.
 
 import type { Cell, Sheet, WriteSheet } from './xlsx.ts';
+import { HEADS, flatMatcher, ledgerHead, type HeadKey } from './ledger-groups.ts';
 
-export const TEMPLATE_VERSION = 'books-import-v1';
+// v2: the Ledgers sheet is Ledger, Group, Opening debit, Opening credit (as a ledger list copied out of Tally) and the
+// flat and asset details are asked after upload. v1 files (eight columns) still parse.
+export const TEMPLATE_VERSION = 'books-import-v2';
+const TEMPLATE_V1 = 'books-import-v1';
 export const LINE_LIMIT = 50000;
 export const CHUNK_SIZE = 5000;
 
-export type HeadKey =
-  | 'income'
-  | 'expense'
-  | 'bank'
-  | 'cash'
-  | 'fund'
-  | 'duties_taxes'
-  | 'other_liability'
-  | 'investment'
-  | 'loans_advances'
-  | 'other_asset'
-  | 'member'
-  | 'vendor'
-  | 'fixed_asset'
-  | 'acc_dep';
-
-export const HEADS: { key: HeadKey; label: string }[] = [
-  { key: 'income', label: 'Income' },
-  { key: 'expense', label: 'Expense' },
-  { key: 'bank', label: 'Bank' },
-  { key: 'cash', label: 'Cash' },
-  { key: 'fund', label: 'Fund / Reserve' },
-  { key: 'duties_taxes', label: 'Duties & taxes' },
-  { key: 'other_liability', label: 'Other liability' },
-  { key: 'investment', label: 'Investment' },
-  { key: 'loans_advances', label: 'Loans & advances' },
-  { key: 'other_asset', label: 'Other asset' },
-  { key: 'member', label: 'Member' },
-  { key: 'vendor', label: 'Vendor' },
-  { key: 'fixed_asset', label: 'Fixed asset' },
-  { key: 'acc_dep', label: 'Accumulated depreciation' },
-];
+export { HEADS, type HeadKey } from './ledger-groups.ts';
 
 export const VOUCHER_TYPES = ['Bill', 'Receipt', 'Payment', 'Journal', 'Contra'];
 
@@ -77,9 +50,47 @@ export interface ImportProblem {
   message: string;
 }
 
+/** A v2 Ledgers row before its details are complete: the head its group gives (null when not known) and the flats found in its name */
+export interface LedgerDraft {
+  row: number;
+  name: string;
+  group: string | null;
+  head: HeadKey | null;
+  flats: string[];
+  opening: number; // debit - credit
+}
+
+/** What the "Complete the details" step enters for one row */
+export interface LedgerAnswer {
+  head?: HeadKey | null;
+  flat?: string | null; // a flat label, or NOT_A_FLAT
+  asset_type?: string | null;
+  put_to_use?: string | null; // YYYY-MM-DD
+  acc_dep?: number | null;
+}
+
+/** A member row kept as an ordinary ledger (head Other asset) */
+export const NOT_A_FLAT = '__not_a_flat__';
+
+export type LedgerNeed = 'head' | 'flat' | 'asset_type' | 'put_to_use' | 'acc_dep';
+
+export interface MissingDetail {
+  row: number;
+  name: string;
+  group: string | null;
+  opening: number;
+  head: HeadKey | null; // as it stands, with the answers
+  needs: LedgerNeed[];
+  flatChoices: string[]; // the flats found in the name when there are several
+}
+
 export interface ParsedImport {
+  version: 1 | 2 | null;
   asOf: string | null;
+  /** Complete rows only: with a v2 file, save only once `missing` is empty (completeLedgers gives the rest) */
   ledgers: LedgerRow[];
+  drafts: LedgerDraft[]; // v2 only
+  missing: MissingDetail[]; // v2 only
   lines: LineRow[];
   tb: TbRow[];
   problems: ImportProblem[];
@@ -93,7 +104,8 @@ export interface TemplateData {
   asset_types: string[];
 }
 
-const LEDGER_HEADERS = ['Ledger name', 'Head', 'Flat', 'Asset type', 'Put-to-use date', 'Accumulated depreciation', 'Opening debit', 'Opening credit'];
+const LEDGER_HEADERS = ['Ledger', 'Group', 'Opening debit', 'Opening credit'];
+const LEDGER_HEADERS_V1 = ['Ledger name', 'Head', 'Flat', 'Asset type', 'Put-to-use date', 'Accumulated depreciation', 'Opening debit', 'Opening credit'];
 const TXN_HEADERS = ['Date', 'Voucher type', 'Voucher no', 'Ledger', 'Debit', 'Credit', 'Narration', 'Reference'];
 const TB_HEADERS = ['Name', 'Debit', 'Credit'];
 
@@ -193,26 +205,9 @@ function headersMatch(sheet: Sheet, headerRow: number, expected: string[], probl
   });
 }
 
-export function parseImportWorkbook(sheets: Sheet[]): ParsedImport {
-  const out: ParsedImport = { asOf: null, ledgers: [], lines: [], tb: [], problems: [] };
+function parseLedgersV1(ledgerSheet: Sheet, out: ParsedImport): void {
   const problems = out.problems;
-
-  const version = findSheet(sheets, '_sahvaas');
-  if (!version || text(version.rows[0]?.[1]) !== TEMPLATE_VERSION) {
-    problems.push({ sheet: 'File', row: null, message: NOT_TEMPLATE });
-    return out;
-  }
-
-  const ledgerSheet = findSheet(sheets, 'Ledgers');
-  const txnSheet = findSheet(sheets, 'Transactions');
-  const tbSheet = findSheet(sheets, 'Trial Balance');
-  for (const [s, name] of [[ledgerSheet, 'Ledgers'], [txnSheet, 'Transactions'], [tbSheet, 'Trial Balance']] as const) {
-    if (!s) problems.push({ sheet: 'File', row: null, message: `The "${name}" sheet is missing: download the template again from Sahvaas` });
-  }
-  if (!ledgerSheet || !txnSheet || !tbSheet) return out;
-
-  // Ledgers
-  headersMatch(ledgerSheet, 0, LEDGER_HEADERS, problems, 'Ledgers');
+  headersMatch(ledgerSheet, 0, LEDGER_HEADERS_V1, problems, 'Ledgers');
   ledgerSheet.rows.forEach((r, i) => {
     if (i === 0 || r.every(isBlank)) return;
     const row = i + 1;
@@ -236,6 +231,100 @@ export function parseImportWorkbook(sheets: Sheet[]): ParsedImport {
     if ('error' in opening) return fail(opening.error);
     out.ledgers.push({ row, name, head, flat: text(r[2]), asset_type: text(r[3]), put_to_use: putToUse, acc_dep: accDep, opening: opening.amount });
   });
+}
+
+function parseLedgersV2(ledgerSheet: Sheet, out: ParsedImport, flats: string[]): void {
+  const problems = out.problems;
+  headersMatch(ledgerSheet, 0, LEDGER_HEADERS, problems, 'Ledgers');
+  const flatsIn = flatMatcher(flats);
+  ledgerSheet.rows.forEach((r, i) => {
+    if (i === 0 || r.every(isBlank)) return;
+    const row = i + 1;
+    const fail = (message: string) => problems.push({ sheet: 'Ledgers', row, message });
+    const name = text(r[0]);
+    if (!name) return fail('Enter the ledger name');
+    const opening = signed(r[2] ?? null, r[3] ?? null, 'opening ');
+    if ('error' in opening) return fail(opening.error);
+    const group = text(r[1]);
+    out.drafts.push({ row, name, group, head: ledgerHead(group, name, opening.amount), flats: flatsIn(name), opening: opening.amount });
+  });
+  const done = completeLedgers(out.drafts, {});
+  out.ledgers = done.ledgers;
+  out.missing = done.missing;
+}
+
+/**
+ * The v2 rows with the details entered for them (by Excel row): every complete row as the LedgerRow JSON
+ * save_books_import takes, and what each other row still needs, in sheet order
+ */
+export function completeLedgers(drafts: LedgerDraft[], answers: Record<number, LedgerAnswer>): { ledgers: LedgerRow[]; missing: MissingDetail[] } {
+  const ledgers: LedgerRow[] = [];
+  const missing: MissingDetail[] = [];
+  for (const d of drafts) {
+    const a = answers[d.row] ?? {};
+    const needs: LedgerNeed[] = [];
+    let head: HeadKey | null = a.head || d.head;
+    let flat: string | null = null;
+    let assetType: string | null = null;
+    let putToUse: string | null = null;
+    let accDep = 0;
+    if (!head) needs.push('head');
+    if (head === 'member') {
+      if (a.flat === NOT_A_FLAT) head = 'other_asset';
+      else {
+        flat = a.flat || (d.flats.length === 1 ? d.flats[0] : null);
+        if (!flat) needs.push('flat');
+      }
+    }
+    if (head === 'fixed_asset') {
+      assetType = a.asset_type?.trim() || null;
+      if (!assetType) needs.push('asset_type');
+      if (a.put_to_use) {
+        putToUse = parseDate(a.put_to_use);
+        if (!putToUse) needs.push('put_to_use');
+      } else if (d.opening !== 0) needs.push('put_to_use');
+      if (a.acc_dep !== undefined && a.acc_dep !== null) {
+        if (Number.isFinite(a.acc_dep) && a.acc_dep >= 0) accDep = round2(a.acc_dep);
+        else needs.push('acc_dep');
+      }
+    }
+    if (needs.length || !head) {
+      missing.push({ row: d.row, name: d.name, group: d.group, opening: d.opening, head, needs, flatChoices: d.flats.length > 1 ? d.flats : [] });
+    } else {
+      ledgers.push({ row: d.row, name: d.name, head, flat, asset_type: assetType, put_to_use: putToUse, acc_dep: accDep, opening: d.opening });
+    }
+  }
+  return { ledgers, missing };
+}
+
+/**
+ * Reads a filled template. `flats` (the society's flat labels, as books_import_template_data gives them) lets a v2
+ * file find each member's flat in its name; what a v2 file still lacks is listed in `missing`.
+ */
+export function parseImportWorkbook(sheets: Sheet[], opts: { flats?: string[] } = {}): ParsedImport {
+  const out: ParsedImport = { version: null, asOf: null, ledgers: [], drafts: [], missing: [], lines: [], tb: [], problems: [] };
+  const problems = out.problems;
+
+  const versionSheet = findSheet(sheets, '_sahvaas');
+  const versionText = versionSheet ? text(versionSheet.rows[0]?.[1]) : null;
+  const version = versionText === TEMPLATE_VERSION ? 2 : versionText === TEMPLATE_V1 ? 1 : null;
+  if (!version) {
+    problems.push({ sheet: 'File', row: null, message: NOT_TEMPLATE });
+    return out;
+  }
+  out.version = version;
+
+  const ledgerSheet = findSheet(sheets, 'Ledgers');
+  const txnSheet = findSheet(sheets, 'Transactions');
+  const tbSheet = findSheet(sheets, 'Trial Balance');
+  for (const [s, name] of [[ledgerSheet, 'Ledgers'], [txnSheet, 'Transactions'], [tbSheet, 'Trial Balance']] as const) {
+    if (!s) problems.push({ sheet: 'File', row: null, message: `The "${name}" sheet is missing: download the template again from Sahvaas` });
+  }
+  if (!ledgerSheet || !txnSheet || !tbSheet) return out;
+
+  // Ledgers
+  if (version === 2) parseLedgersV2(ledgerSheet, out, opts.flats ?? []);
+  else parseLedgersV1(ledgerSheet, out);
 
   // Transactions
   headersMatch(txnSheet, 0, TXN_HEADERS, problems, 'Transactions');
@@ -290,8 +379,8 @@ const HOW_TO_FILL: Cell[][] = [
   [null],
   ['1. Fill the three sheets: Ledgers, Transactions and Trial Balance. Do not rename or delete any sheet.'],
   ['2. One import covers one financial year: openings as on the 31 March before it, then every voucher from 1 April up to the "As on" date.'],
-  ['3. Ledgers: one row per account. Pick the Head from the list. Opening balance goes in Opening debit or Opening credit, never both.'],
-  ['4. Fixed assets: one row per asset, Head "Fixed asset". Pick its Asset type, enter its Put-to-use date and its Accumulated depreciation, and its cost as the Opening debit. The Accumulated depreciation row takes the total as its Opening credit.'],
+  ['3. Ledgers: one row per account: its name, its Group and its opening balance, as your old software lists them (a ledger list copied out of Tally fits as it is). The Group can be a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Sahvaas head from the list. Opening balance goes in Opening debit or Opening credit, never both.'],
+  ['4. Flat and asset details are asked after upload. Sahvaas finds each member\'s flat in the ledger name (for example "A-101 Sharma") and asks for any it cannot find; for each fixed asset it asks the Asset type, the Put-to-use date and the Accumulated depreciation. Enter a fixed asset\'s cost as its Opening debit, and the accumulated depreciation as one row in the Fixed Assets group with "depreciation" in its name and the total as its Opening credit.'],
   ['   If your books keep only the written-down value, enter that value as the cost and 0 as the accumulated depreciation.'],
   ['5. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
   ['6. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance. Put each member and each vendor on its own row, named as in Ledgers; leave out group totals such as Sundry Debtors.'],
@@ -307,45 +396,44 @@ const HOW_TO_FILL: Cell[][] = [
   ['Example 4: a vendor bill on credit'],
   ['Bill of 8,000 not yet paid. Voucher type "Bill". Debit 8000 on the expense, Credit 8000 on the vendor. Pay it later with a Payment voucher.'],
   ['Example 5: a cash-basis conversion entry'],
-  ['If your books do not track dues from members, add each member as a Member row on Ledgers. Then pass one Journal in Transactions: debit the members, credit the Income & Expenditure account or a fund.'],
+  ['If your books do not track dues from members, add each member as a row on Ledgers with Group "Member". Then pass one Journal in Transactions: debit the members, credit the Income & Expenditure account or a fund.'],
 ];
 
 export function buildImportTemplate(data: TemplateData): WriteSheet[] {
   const headLabel = (k: HeadKey) => HEADS.find(h => h.key === k)!.label;
 
+  // v2: name, group and opening; a member's flat is found in "Flat <label>" after upload
   const ledgerRows: Cell[][] = [LEDGER_HEADERS];
-  for (const l of data.ledgers) ledgerRows.push([l.name, headLabel(l.head), null, null, null, null, null, null]);
-  for (const f of data.flats) ledgerRows.push([`Flat ${f}`, headLabel('member'), f, null, null, null, null, null]);
-  for (const v of data.vendors) ledgerRows.push([v, headLabel('vendor'), null, null, null, null, null, null]);
+  for (const l of data.ledgers) ledgerRows.push([l.name, headLabel(l.head), null, null]);
+  for (const f of data.flats) ledgerRows.push([`Flat ${f}`, headLabel('member'), null, null]);
+  for (const v of data.vendors) ledgerRows.push([v, headLabel('vendor'), null, null]);
 
   // Hidden sheet: version in B1, then the dropdown lists from row 3.
-  const listRows = Math.max(HEADS.length, data.asset_types.length, data.flats.length, VOUCHER_TYPES.length);
+  const listRows = Math.max(HEADS.length, VOUCHER_TYPES.length);
   const hidden: Cell[][] = [
     ['template', TEMPLATE_VERSION],
-    ['Heads', 'Asset types', 'Voucher types', 'Flats'],
+    ['Groups', 'Voucher types'],
   ];
-  for (let i = 0; i < listRows; i++) {
-    hidden.push([HEADS[i]?.label ?? null, data.asset_types[i] ?? null, VOUCHER_TYPES[i] ?? null, data.flats[i] ?? null]);
-  }
+  for (let i = 0; i < listRows; i++) hidden.push([HEADS[i]?.label ?? null, VOUCHER_TYPES[i] ?? null]);
   const listRef = (col: string, n: number) => `=_sahvaas!$${col}$3:$${col}$${2 + Math.max(n, 1)}`;
-
-  const ledgerLists = [
-    { range: `B2:B${LEDGER_LIST_ROWS}`, source: listRef('A', HEADS.length) },
-    { range: `D2:D${LEDGER_LIST_ROWS}`, source: listRef('B', data.asset_types.length) },
-  ];
-  if (data.flats.length) ledgerLists.push({ range: `C2:C${LEDGER_LIST_ROWS}`, source: listRef('D', data.flats.length) });
 
   // The date cells are text: a DD-MM-YYYY typed into a General cell is read by the computer's own date order (en-US
   // Excel makes 01-05-2026 the 5th of January); as text it reaches parseDate as typed
   return [
     { name: 'How to fill', rows: [[`Society: ${data.society_name}`], ...HOW_TO_FILL], widths: [120] },
-    { name: 'Ledgers', rows: ledgerRows, widths: [30, 22, 10, 36, 16, 24, 16, 16], lists: ledgerLists, textColumns: [4] },
+    {
+      name: 'Ledgers',
+      rows: ledgerRows,
+      widths: [36, 26, 16, 16],
+      // the Sahvaas heads as a dropdown, but any other group (Tally's own) may be typed or pasted
+      lists: [{ range: `B2:B${LEDGER_LIST_ROWS}`, source: listRef('A', HEADS.length), allowOther: true }],
+    },
     {
       name: 'Transactions',
       rows: [TXN_HEADERS],
       widths: [14, 14, 14, 30, 14, 14, 36, 16],
       lists: [
-        { range: `B2:B${LINE_LIMIT + 1}`, source: listRef('C', VOUCHER_TYPES.length) },
+        { range: `B2:B${LINE_LIMIT + 1}`, source: listRef('B', VOUCHER_TYPES.length) },
         { range: `D2:D${LINE_LIMIT + 1}`, source: `=Ledgers!$A$2:$A$${LEDGER_LIST_ROWS}` },
       ],
       textColumns: [0],

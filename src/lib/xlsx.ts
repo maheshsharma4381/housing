@@ -15,7 +15,8 @@ export interface WriteSheet {
   rows: Cell[][];
   hidden?: boolean;
   widths?: number[];
-  lists?: { range: string; source: string }[];
+  /** Dropdown lists; allowOther keeps the dropdown but lets any other value be typed or pasted (no error message) */
+  lists?: { range: string; source: string; allowOther?: boolean }[];
   /** Columns (0-based) in text format (@, numFmtId 49): Excel keeps what is typed there as typed, a date included */
   textColumns?: number[];
   /** Single cells in text format, such as 'B1' (written even when empty, so the format is there to type into) */
@@ -408,7 +409,7 @@ function sheetXml(sheet: WriteSheet): string {
     xml += `<dataValidations count="${sheet.lists.length}">`;
     for (const l of sheet.lists) {
       xml +=
-        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${escapeXml(l.range)}">` +
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="${l.allowOther ? 0 : 1}" sqref="${escapeXml(l.range)}">` +
         `<formula1>${escapeXml(l.source.replace(/^=/, ''))}</formula1></dataValidation>`;
     }
     xml += '</dataValidations>';

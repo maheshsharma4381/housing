@@ -96,6 +96,13 @@ test('writes data-validation lists', async () => {
   const xml = dec.decode(files.get('xl/worksheets/sheet1.xml'));
   assert.ok(xml.includes('<dataValidation type="list"'));
   assert.ok(xml.includes('sqref="B2:B2000"'));
+  assert.ok(xml.includes('showErrorMessage="1"'));
+});
+
+test('a list that allows other values shows no error for them', async () => {
+  const bytes = await writeXlsx([{ name: 'Ledgers', rows: [['a']], lists: [{ range: 'B2:B2000', source: '=_sahvaas!$A$3:$A$16', allowOther: true }] }]);
+  const xml = dec.decode((await unzip(bytes)).get('xl/worksheets/sheet1.xml'));
+  assert.ok(xml.includes('showErrorMessage="0" sqref="B2:B2000"'));
 });
 
 test('text columns and cells keep what is typed as typed (number format 49)', async () => {
