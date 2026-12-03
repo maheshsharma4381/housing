@@ -304,6 +304,22 @@ test('the platform admin can give a lapsed society a complimentary plan', async 
   await addFlat(S.admin, S.id, '201');
 });
 
+test('a complimentary plan cancels any open plan invoice, also of an active society', async () => {
+  const S = await society('compactive@nofree.test', 'Comp Active CHS');
+  await paidBasic(S);
+  // the paid period ends in 5 days: tonight's job issues the renewal (no other society is that close)
+  await db.query(`UPDATE subscriptions SET trial_ends_on = current_date - 360, current_period_start = current_date - 359,
+                    current_period_end = current_date + 5 WHERE society_id = $1`, [S.id]);
+  await db.query(`UPDATE platform_invoices SET period_start = current_date - 359, period_end = current_date + 5 WHERE society_id = $1`, [S.id]);
+  await runOn(today);
+  const ren = (await db.query(`SELECT id FROM platform_invoices WHERE society_id = $1 AND kind = 'renewal' AND status = 'issued'`, [S.id])).rows;
+  assert.equal(ren.length, 1);
+  assert.equal((await sub(S.id)).status, 'active');
+  await q(owner, `SELECT public.platform_assign_plan($1,'pro')`, [S.id]);
+  assert.equal(await invoiceStatus(ren[0].id), 'void');
+  assert.deepEqual(await issued(S.id), []);
+});
+
 // ---- Part C: sign-in, nightly jobs, platform console ----
 
 test('signing in never fails because a society lapsed; the invite waits', async () => {

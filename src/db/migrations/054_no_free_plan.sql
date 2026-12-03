@@ -1377,8 +1377,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.platform_set_society_status(UUID, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.platform_set_society_status(UUID, TEXT, TEXT) TO authenticated;
 
--- from 010_launch.sql; + a lapsed or past-due society's unpaid plan invoices (its renewal, a plan it chose) are
--- cancelled: the complimentary plan replaces them, and paying one later would change the plan again
+-- from 010_launch.sql; + the society's unpaid plan invoices (a renewal, a plan it chose, an upgrade) are cancelled:
+-- the complimentary plan replaces them, and paying one later would change the plan again
 CREATE OR REPLACE FUNCTION public.platform_assign_plan(
     p_society_id UUID, p_tier_code TEXT, p_billing_term TEXT DEFAULT 'annual', p_period_end DATE DEFAULT NULL
 )
@@ -1396,10 +1396,7 @@ BEGIN
     END IF;
     SELECT total_units INTO v_units FROM societies WHERE id = p_society_id;
 
-    IF society_is_lapsed(p_society_id)
-       OR EXISTS (SELECT 1 FROM subscriptions WHERE society_id = p_society_id AND status = 'past_due') THEN
-        PERFORM void_open_plan_invoices(p_society_id);
-    END IF;
+    PERFORM void_open_plan_invoices(p_society_id);
 
     INSERT INTO subscriptions (society_id, plan_id, billing_term, status, current_period_start, current_period_end, unit_count)
     VALUES (p_society_id, v_plan, p_billing_term, 'active', current_date,
@@ -1420,6 +1417,121 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.platform_assign_plan(UUID, TEXT, TEXT, DATE) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.platform_assign_plan(UUID, TEXT, TEXT, DATE) TO authenticated;
+
+-- ============================================================================
+-- C2. A LAPSED SOCIETY CAN STILL TAKE ACCESS AWAY (RULING N3)
+-- ============================================================================
+-- View-only must not lock the committee out of security: revoking a CA / auditor grant, removing a Manager or a
+-- member and cancelling a pending invite still work. Exactly these four functions are exempt: each checks its own
+-- permission first, then turns sahvaas.plan_guard off for its one write and puts the previous value back. The plain
+-- table writes (and every way of giving access) stay refused while lapsed.
+
+-- from 052_manager_role.sql; + exempt from the plan guard (ruling N3)
+CREATE OR REPLACE FUNCTION public.remove_member(p_membership_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_m society_memberships%ROWTYPE;
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    SELECT * INTO v_m FROM society_memberships WHERE id = p_membership_id FOR UPDATE;
+    IF NOT FOUND OR NOT (is_platform_admin() OR is_society_admin(v_m.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can remove members';
+    END IF;
+    IF v_m.role NOT IN ('resident_owner', 'resident_tenant') AND NOT (is_platform_admin() OR is_society_approver(v_m.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can remove a committee member or the Manager';
+    END IF;
+    IF v_m.role NOT IN ('resident_owner', 'resident_tenant', 'manager') THEN
+        RAISE EXCEPTION 'Take them off the committee first';
+    END IF;
+    IF NOT v_m.is_active THEN
+        RAISE EXCEPTION 'This member is already removed';
+    END IF;
+
+    PERFORM set_config('sahvaas.plan_guard', 'off', true);
+    UPDATE society_memberships SET is_active = false, updated_at = timezone('utc'::text, now()) WHERE id = p_membership_id;
+    PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, old_value)
+    VALUES (v_m.society_id, auth.uid(), 'member.removed', 'society_membership', p_membership_id::text,
+            jsonb_build_object('user_id', v_m.user_id, 'role', v_m.role, 'unit_id', v_m.unit_id));
+    RETURN jsonb_build_object('membership_id', p_membership_id, 'is_active', false);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.remove_member(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.remove_member(UUID) TO authenticated;
+
+-- Revoke a CA / auditor grant. Who may: as the society_pro_access_write policy (052): the committee roles or the
+-- platform admin. revoked_at is stamped by spa_track_revocation (009). Replaces the app's direct table update.
+CREATE OR REPLACE FUNCTION public.revoke_professional_access(p_access_id UUID, p_reason TEXT DEFAULT NULL)
+RETURNS VOID AS $$
+DECLARE
+    v_spa society_professional_access%ROWTYPE;
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    SELECT * INTO v_spa FROM society_professional_access WHERE id = p_access_id FOR UPDATE;
+    IF NOT FOUND OR NOT (is_platform_admin() OR is_society_approver(v_spa.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can revoke a CA or auditor''s access';
+    END IF;
+    IF v_spa.status = 'revoked' THEN
+        RETURN;
+    END IF;
+    PERFORM set_config('sahvaas.plan_guard', 'off', true);
+    UPDATE society_professional_access
+    SET status = 'revoked', revocation_reason = nullif(trim(coalesce(p_reason, '')), '')
+    WHERE id = p_access_id;
+    PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.revoke_professional_access(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.revoke_professional_access(UUID, TEXT) TO authenticated;
+
+-- Cancel a pending CA / auditor invite (it is deleted, as the app did). Who may: as professional_invites_admin_write
+-- (052). Replaces the app's direct table delete.
+CREATE OR REPLACE FUNCTION public.cancel_professional_invite(p_invite_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_inv professional_invites%ROWTYPE;
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    SELECT * INTO v_inv FROM professional_invites WHERE id = p_invite_id FOR UPDATE;
+    IF NOT FOUND OR NOT (is_platform_admin() OR is_society_approver(v_inv.society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can cancel a CA or auditor invite';
+    END IF;
+    IF v_inv.status <> 'pending' THEN
+        RAISE EXCEPTION 'This invite is no longer pending';
+    END IF;
+    PERFORM set_config('sahvaas.plan_guard', 'off', true);
+    DELETE FROM professional_invites WHERE id = p_invite_id;
+    PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.cancel_professional_invite(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cancel_professional_invite(UUID) TO authenticated;
+
+-- Cancel (revoke) a pending member or Manager invite. Who may: as member_invites_admin_update (052): the committee
+-- roles or the platform admin; the Manager or a member with the tick for resident invites. Replaces the app's direct
+-- table update.
+CREATE OR REPLACE FUNCTION public.cancel_member_invite(p_invite_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_inv member_invites%ROWTYPE;
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    SELECT * INTO v_inv FROM member_invites WHERE id = p_invite_id FOR UPDATE;
+    IF NOT FOUND OR NOT (is_platform_admin() OR is_society_approver(v_inv.society_id)
+                         OR (is_society_admin(v_inv.society_id) AND v_inv.role IN ('resident_owner', 'resident_tenant'))) THEN
+        RAISE EXCEPTION 'Only the society committee can cancel this invite';
+    END IF;
+    IF v_inv.status <> 'pending' THEN
+        RAISE EXCEPTION 'This invite is no longer pending';
+    END IF;
+    PERFORM set_config('sahvaas.plan_guard', 'off', true);
+    UPDATE member_invites SET status = 'revoked' WHERE id = p_invite_id;
+    PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.cancel_member_invite(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cancel_member_invite(UUID) TO authenticated;
 
 -- from 041_tenancy.sql; + a lapsed society gets no tenancy reminders (the daily job has no JWT: a system call)
 CREATE OR REPLACE FUNCTION public.tenancy_reminders()

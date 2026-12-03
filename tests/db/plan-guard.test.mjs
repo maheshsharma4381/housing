@@ -321,3 +321,51 @@ test('the platform admin can delete a lapsed society with everything in it', asy
   }
   assert.equal(Number((await db.query('SELECT count(*) n FROM poll_votes WHERE poll_id = $1', [sid.poll])).rows[0].n), 0);
 });
+
+// Ruling N3: a lapsed society can still take access away (revoke a CA grant, remove a Manager or member, cancel an
+// invite), only through those functions; it still cannot give access
+test('a lapsed society can still remove access, and still cannot give it', async () => {
+  const grant = (await db.query(`SELECT id FROM society_professional_access WHERE society_id = $1 AND professional_user_id = $2`,
+    [ids.sid, ids.ca])).rows[0].id;
+  const mgr = (await db.query(`SELECT id FROM society_memberships WHERE society_id = $1 AND user_id = $2 AND role = 'manager'`,
+    [ids.sid, ids.manager])).rows[0].id;
+  const resInvite = (await q(ids.secretary, `INSERT INTO member_invites (society_id,email,role,unit_id,invited_by)
+    VALUES ($1,'later@guard.test','resident_tenant',$2,$3) RETURNING id`, [ids.sid, ids.unit, ids.secretary]))[0].id;
+  const proInvite = (await q(ids.secretary, `INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at)
+    VALUES ($1,'auditor@guard.test','auditor','["view_reports"]',$2, now() + interval '7 days') RETURNING id`, [ids.sid, ids.secretary]))[0].id;
+  // each call in one request, reading the guard flag afterwards: it is put back
+  const call = (who, sql, params) => asUser(db, who, async (tx) => {
+    const r = (await tx.query(sql, params)).rows[0];
+    const f = (await tx.query(`SELECT coalesce(current_setting('sahvaas.plan_guard', true), '') AS f`)).rows[0].f;
+    assert.notEqual(f, 'off', sql);
+    return r;
+  });
+  await lapse(ids.sid);
+  try {
+    // the plain table writes stay refused: only the functions are exempt
+    await assert.rejects(q(ids.secretary, `UPDATE society_professional_access SET status = 'revoked' WHERE id = $1`, [grant]), GUARD);
+    await assert.rejects(q(ids.secretary, `UPDATE member_invites SET status = 'revoked' WHERE id = $1`, [resInvite]), GUARD);
+    // and only the committee may call them
+    await assert.rejects(q(ids.resident, `SELECT public.revoke_professional_access($1,'No')`, [grant]), /Only the society committee/);
+    await assert.rejects(q(ids.resident, 'SELECT public.cancel_member_invite($1)', [resInvite]), /Only the society committee/);
+    await assert.rejects(q(ids.resident, 'SELECT public.cancel_professional_invite($1)', [proInvite]), /Only the society committee/);
+
+    await call(ids.secretary, `SELECT public.revoke_professional_access($1,'Engagement over')`, [grant]);
+    await call(ids.secretary, 'SELECT public.remove_member($1)', [mgr]);
+    await call(ids.secretary, 'SELECT public.cancel_member_invite($1)', [resInvite]);
+    await call(ids.secretary, 'SELECT public.cancel_professional_invite($1)', [proInvite]);
+    const spa = (await db.query('SELECT status, revocation_reason, revoked_at IS NOT NULL AS stamped FROM society_professional_access WHERE id = $1', [grant])).rows[0];
+    assert.deepEqual(spa, { status: 'revoked', revocation_reason: 'Engagement over', stamped: true });
+    assert.equal((await db.query('SELECT is_active FROM society_memberships WHERE id = $1', [mgr])).rows[0].is_active, false);
+    assert.equal((await db.query('SELECT status FROM member_invites WHERE id = $1', [resInvite])).rows[0].status, 'revoked');
+    assert.equal(Number((await db.query('SELECT count(*) n FROM professional_invites WHERE id = $1', [proInvite])).rows[0].n), 0);
+
+    // giving access is still refused
+    await assert.rejects(q(ids.secretary, `INSERT INTO member_invites (society_id,email,role,unit_id,invited_by)
+      VALUES ($1,'new2@guard.test','resident_owner',$2,$3)`, [ids.sid, ids.unit, ids.secretary]), GUARD, 'invite a member');
+    await assert.rejects(q(ids.secretary, `INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at)
+      VALUES ($1,'ca3@guard.test','ca','["view_reports"]',$2, now() + interval '7 days')`, [ids.sid, ids.secretary]), GUARD, 'invite a CA');
+  } finally {
+    await activate(ids.sid);
+  }
+});
