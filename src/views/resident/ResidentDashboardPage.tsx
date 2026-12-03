@@ -10,7 +10,6 @@ import { EmptyState } from '../../components/EmptyState';
 import { Link } from '../../router/RouterContext';
 import { DocumentsVault } from '../../components/DocumentsVault';
 import { ResidentTickets } from './ResidentTickets';
-import { SponsoredCard } from '../../components/SponsoredCard';
 import {
   Home,
   ReceiptIndianRupee as Receipt,
@@ -52,6 +51,7 @@ import { PollsList } from '../../components/PollsList';
 import { StaffRegister } from '../../components/StaffRegister';
 import { MyRequests } from '../../components/MyRequests';
 import { upiNote } from '../../lib/upi-note';
+import { RESIDENT_LAPSED_TEXT } from '../../lib/plan-state';
 
 const RESIDENT_TABS = ['overview', 'bills', 'account', 'notices', 'polls', 'staff', 'requests', 'complaints', 'documents'] as const;
 type ResidentTab = typeof RESIDENT_TABS[number];
@@ -223,6 +223,17 @@ export const ResidentDashboardPage: React.FC = () => {
     loadResidentData();
   }, [loadResidentData]);
 
+  // 054: a lapsed society is view-only, so residents cannot pay or record a payment through Sahvaas (false until known)
+  const [planEnded, setPlanEnded] = useState(false);
+  useEffect(() => {
+    setPlanEnded(false);
+    const sid = activeSociety?.id;
+    if (!supabase || !sid) return;
+    let live = true;
+    supabase.rpc('society_is_lapsed', { p_society_id: sid }).then(({ data }) => { if (live) setPlanEnded(data === true); });
+    return () => { live = false; };
+  }, [activeSociety?.id]);
+
   // "Handed to" for cash: the society's committee ("Someone else" is always offered)
   useEffect(() => {
     if (!supabase || !activeSociety) return;
@@ -257,6 +268,7 @@ export const ResidentDashboardPage: React.FC = () => {
   const dialogUpiLink = upiReady && societySettings && payAmount > 0 ? buildUpiLink(societySettings, payAmount, upiNoteText) : null;
 
   const openPayDialog = () => {
+    if (planEnded) return;
     setPayError(null);
     setPayBillId('');
     setPayForm(emptyPaymentForm('upi', outstandingTotal > 0 ? outstandingTotal.toFixed(2) : '', todayIST()));
@@ -467,6 +479,7 @@ export const ResidentDashboardPage: React.FC = () => {
         {/* HOME */}
         {activeTab === 'overview' && (
           <>
+            {planEnded && <Banner tone="warning">{RESIDENT_LAPSED_TEXT}</Banner>}
             {isOwner && (
               <Card className="p-5 space-y-1 rounded-xl">
                 {outstandingTotal > 0 ? (
@@ -479,7 +492,7 @@ export const ResidentDashboardPage: React.FC = () => {
                       </Badge>
                     )}
                     {/* one tap to the UPI app with the amount filled in (brief J1) */}
-                    {upiLink ? (
+                    {planEnded ? null : upiLink ? (
                       <>
                         <a href={upiLink} className={buttonClass('primary', 'lg', 'w-full mt-4 md:hidden')}>Pay {formatINR(outstandingTotal)} via UPI</a>
                         <Button size="lg" className="w-full mt-4 hidden md:flex" onClick={openPayDialog} leftIcon={<QrCode className="w-5 h-5" />}>
@@ -515,7 +528,7 @@ export const ResidentDashboardPage: React.FC = () => {
               </div>
             )}
 
-            {isOwner && outstandingTotal > 0 && (
+            {isOwner && outstandingTotal > 0 && !planEnded && (
               <Card className="p-4 space-y-2.5">
                 <div className="text-sm font-semibold text-fg">Already paid?</div>
                 <Button variant="secondary" className="w-full h-11" onClick={openPayDialog}>Record a payment</Button>
@@ -590,7 +603,6 @@ export const ResidentDashboardPage: React.FC = () => {
                 </ul>
               )}
             </Card>
-            {activeSociety && <SponsoredCard societyId={activeSociety.id} placement="home_feed" />}
           </>
         )}
 
@@ -642,7 +654,6 @@ export const ResidentDashboardPage: React.FC = () => {
                 </Card>
               ))
             )}
-            {activeSociety && <SponsoredCard societyId={activeSociety.id} placement="notices" />}
           </div>
         )}
 
@@ -664,7 +675,7 @@ export const ResidentDashboardPage: React.FC = () => {
 
         {activeTab === 'staff' && activeSociety && (
           <StaffRegister societyId={activeSociety.id} isCommittee={false} canManage={false}
-            myUnitIds={flatMemberships.map(m => m.unit_id).filter((u): u is string => Boolean(u))} />
+            myUnitIds={flatMemberships.map(m => m.unit_id).filter((u): u is string => Boolean(u))} planEnded={planEnded} />
         )}
 
         {activeTab === 'requests' && activeSociety && (

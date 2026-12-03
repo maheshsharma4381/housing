@@ -24,7 +24,7 @@ const Photo: React.FC<{ path: string | null }> = ({ path }) => {
   return <img src={url} alt="" className="w-12 h-12 rounded-xl object-cover shrink-0" />;
 };
 
-export const StaffRegister: React.FC<{ societyId: string; isCommittee: boolean; canManage: boolean; myUnitIds: string[] }> = ({ societyId, isCommittee, canManage, myUnitIds }) => {
+export const StaffRegister: React.FC<{ societyId: string; isCommittee: boolean; canManage: boolean; myUnitIds: string[]; planEnded?: boolean }> = ({ societyId, isCommittee, canManage, myUnitIds, planEnded = false }) => {
   const [rows, setRows] = useState<StaffRow[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -107,13 +107,13 @@ export const StaffRegister: React.FC<{ societyId: string; isCommittee: boolean; 
           {r.can_edit && r.active && (
             <button onClick={() => setDraft({ id: r.id, name: r.name, kind: r.kind, mobile: r.mobile ?? '', units: r.flats.map(f => f.unit_id) })} className="text-brand cursor-pointer">Edit</button>
           )}
-          {r.can_edit && r.active && (
+          {r.can_edit && r.active && !planEnded && (
             <label className="flex items-center gap-1 text-brand cursor-pointer">
               {busy === `photo-${r.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />} Photo
               <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={e => upload(r, 'photo', e.target.files?.[0])} />
             </label>
           )}
-          {r.can_upload_id && (canManage || !r.has_id_proof) && r.active && (
+          {r.can_upload_id && (canManage || !r.has_id_proof) && r.active && !planEnded && (
             <label className="flex items-center gap-1 text-brand cursor-pointer">
               {busy === `id-${r.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <IdCard className="w-3.5 h-3.5" />} {r.has_id_proof ? 'Replace ID proof' : 'Add ID proof'}
               <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" className="hidden" onChange={e => upload(r, 'id', e.target.files?.[0])} />

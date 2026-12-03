@@ -47,6 +47,8 @@ export const ProfessionalDashboardPage: React.FC = () => {
   const currentGrant = professionalGrants.find(g => activeSociety && g.society_id === activeSociety.id);
   const permissions = currentGrant?.permissions ?? [];
   const [bankMatch, setBankMatch] = useState(false);
+  // 054: a lapsed society is view-only, so the Audit & Year Close actions are hidden (false until known)
+  const [planEnded, setPlanEnded] = useState(false);
   const bankPermission = permissions.includes('manage_accounts') || permissions.includes('view_bank_reconciliation');
   const allowed: Record<Tab, boolean> = {
     payments: permissions.includes('manage_accounts'),
@@ -90,6 +92,15 @@ export const ProfessionalDashboardPage: React.FC = () => {
     supabase.rpc('society_has_feature', { p_society_id: activeSociety.id, p_key: 'bank_match' })
       .then(({ data }) => setBankMatch(Boolean(data)));
   }, [activeSociety]);
+
+  useEffect(() => {
+    setPlanEnded(false);
+    const sid = activeSociety?.id;
+    if (!supabase || !sid) return;
+    let live = true;
+    supabase.rpc('society_is_lapsed', { p_society_id: sid }).then(({ data }) => { if (live) setPlanEnded(data === true); });
+    return () => { live = false; };
+  }, [activeSociety?.id]);
 
   // Access log: the committee sees which modules their professional opened
   useEffect(() => {
@@ -218,7 +229,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={false} canPropose />
             <YearClosePanel societyId={activeSociety.id} portal="professional" readOnly={!permissions.includes('manage_accounts')}
               onOpenTab={t => { if (allowed[t as Tab]) setActiveTab(t as Tab); }}
-              canOpen={t => Boolean(allowed[t as Tab])} currentTab="adjustments" />
+              canOpen={t => Boolean(allowed[t as Tab])} currentTab="adjustments" planEnded={planEnded} />
             <PriorYearEditor societyId={activeSociety.id} canEdit={permissions.includes('manage_accounts')} />
           </div>
         )}

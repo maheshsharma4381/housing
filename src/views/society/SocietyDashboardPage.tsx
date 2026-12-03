@@ -736,7 +736,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* STAFF (Phase 10) */}
         {activeTab === 'staff' && activeSociety && (
-          <StaffRegister societyId={activeSociety.id} isCommittee canManage={!viewOnly} myUnitIds={[]} />
+          <StaffRegister societyId={activeSociety.id} isCommittee canManage={!viewOnly} myUnitIds={[]} planEnded={planLapsed} />
         )}
 
         {/* REQUESTS & NOCs (Phase 11A) */}
