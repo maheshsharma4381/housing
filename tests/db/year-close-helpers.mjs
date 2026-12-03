@@ -44,14 +44,23 @@ export const grantPro = async (db, societyId, userId, role, permissions, { expir
 export const lockYear = (db, societyId, fyEnd) => db.query(
   `INSERT INTO financial_year_locks (society_id, fy_end, note) VALUES ($1,$2,'Locked for the test')`, [societyId, fyEnd]);
 
-/** As `user` (the auditor, or the Secretary), mark the audit of the year complete. Returns
- *  `{ audit_id, proposal_id, proposal_number }`. */
+/** The report file in storage, as `user` uploaded it (superuser insert; kept if it is there already). */
+export const putReport = (db, user, name) => db.query(
+  `INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('society-files',$1,$2) ON CONFLICT (bucket_id, name) DO NOTHING`,
+  [name, user]);
+
+/** As `user` (the auditor, or the Secretary), mark the audit of the year complete; the report is uploaded first
+ *  unless `upload` is false. Returns `{ audit_id, proposal_id, proposal_number }`. */
 export const markAuditComplete = async (db, user, societyId, fyEnd, {
   auditorName = 'CA Priya Iyer',
   auditDate = new Date().toISOString().slice(0, 10),
   reportPath = `${societyId}/audit/report.pdf`,
-} = {}) => (await q(db, user, 'SELECT public.mark_audit_complete($1,$2,$3,$4,$5) AS r',
-  [societyId, fyEnd, auditorName, auditDate, reportPath]))[0].r;
+  upload = true,
+} = {}) => {
+  if (upload && reportPath) await putReport(db, user, reportPath);
+  return (await q(db, user, 'SELECT public.mark_audit_complete($1,$2,$3,$4,$5) AS r',
+    [societyId, fyEnd, auditorName, auditDate, reportPath]))[0].r;
+};
 
 /** As `user` (the Secretary), let every Open item of the year go. Returns the keys let go. */
 export const letGoAll = async (db, user, societyId, fyEnd) => {

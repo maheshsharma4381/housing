@@ -162,6 +162,9 @@ test('refused while an item is Open, before the year ends, without a report, or 
   for (const reportPath of ['', `${other.s}/audit/r.pdf`, `${D.s}/expenses/r.pdf`, `${D.s}/audit/`, `${D.s}/audit/../bills/r.pdf`]) {
     await assert.rejects(mark(D.secretary, D.s, { reportPath }), /Attach the audit report/, reportPath);
   }
+  // a path in the right folder but no file uploaded there
+  await assert.rejects(mark(D.secretary, D.s, { reportPath: `${D.s}/audit/missing.pdf`, upload: false }),
+    /^error: Upload the audit report first.$/);
   await assert.rejects(mark(D.secretary, D.s, { auditorName: ' CA ' }), /Enter the auditor's name/);
   await assert.rejects(mark(D.secretary, D.s, { auditorName: 'x'.repeat(121) }), /Enter the auditor's name/);
   await assert.rejects(mark(D.secretary, D.s, { auditDate: FY }), /The audit date must be after 31 Mar 2026 and not in the future/);
@@ -221,9 +224,11 @@ test('a direct lock_financial_year without Audit complete is refused', async () 
   const old = (await db.query(`INSERT INTO adjustment_proposals (society_id, proposal_number, kind, entry_date, reason, lines, proposed_by)
     VALUES ($1,'AP-0001','year_lock',$2,'Lock the books up to 31 Mar 2026','[]',$3) RETURNING id`, [H.s, FY, H.secretary])).rows[0].id;
   await assert.rejects(decide(H.treasurer, old), /Mark the audit complete for FY 2025-26 first/);
+  await letGoAll(db, H.secretary, H.s, FY);
+  // while it waits, the audit cannot be marked
+  await assert.rejects(mark(H.secretary, H.s), /A lock for this year is already waiting for the committee.$/);
   await decide(H.treasurer, old, false, 'Goes through Audit complete now');
 
-  await letGoAll(db, H.secretary, H.s, FY);
   const r = await mark(H.secretary, H.s);
   assert.equal(r.proposal_number, 'AP-0002');
   await assert.rejects(lock(H.secretary), /A lock for this year is already waiting for the committee/);
@@ -305,7 +310,12 @@ test('storage: the auditor uploads only into <society>/audit/; a marked report i
   await grantPro(db, S.s, reader, 'ca', ['view_reports']);
   const manager = await join(db, S.secretary, S.s, `mgr@${S.tag}.test`, 'manager');
 
-  const put = (user, name) => q(user, `INSERT INTO storage.objects (bucket_id, name) VALUES ('society-files',$1)`, [name]);
+  const put = (user, name) => q(user, `INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('society-files',$1,$2)`, [name, user]);
+  const del = async (user, name) => (await asUser(db, user, (tx) => tx.query(
+    `DELETE FROM storage.objects WHERE bucket_id='society-files' AND name=$1`, [name]))).affectedRows;
+  const rename = async (user, name) => (await asUser(db, user, (tx) => tx.query(
+    `UPDATE storage.objects SET name = name || '.old' WHERE bucket_id='society-files' AND name=$1`, [name]))).affectedRows;
+  const exists = async (name) => (await db.query(`SELECT 1 FROM storage.objects WHERE name=$1`, [name])).rows.length;
   const sees = async (user, name) => (await q(user,
     `SELECT name FROM storage.objects WHERE bucket_id='society-files' AND name=$1`, [name])).length;
 
@@ -323,19 +333,84 @@ test('storage: the auditor uploads only into <society>/audit/; a marked report i
   await assert.rejects(put(reader, `${S.s}/tds-returns/x.pdf`), /row-level security/);
   await assert.rejects(put(S.resident, `${S.s}/audit/x.pdf`), /row-level security/);
 
-  // a file not on record yet is the committee's only (011's rule)
+  // a file not on record yet: the committee (011's rule) and whoever uploaded it, to preview before marking
   assert.equal(await sees(reader, report), 0);
-  assert.equal(await sees(auditor, report), 0);
+  assert.equal(await sees(ca, report), 0);
+  assert.equal(await sees(auditor, report), 1);
   assert.equal(await sees(S.treasurer, report), 1);
+  assert.equal(await sees(ca, q3), 1);
+  assert.equal(await sees(auditor, q3), 0);
+  // its own upload, outside the year-close folders, is not readable through this rule
+  await assert.rejects(put(auditor, `${S.s}/notices/x.pdf`), /row-level security/);
+
+  // an upload not on record yet can still be deleted by the committee
+  const draft = `${S.s}/audit/draft.pdf`;
+  await put(S.secretary, draft);
+  assert.equal(await del(S.secretary, draft), 1);
 
   await letGoAll(db, S.secretary, S.s, FY);
   await mark(auditor, S.s, { reportPath: report });
   for (const user of [S.secretary, S.treasurer, manager, auditor, reader]) assert.equal(await sees(user, report), 1);
   for (const user of [S.resident, other.secretary]) assert.equal(await sees(user, report), 0);
+  // a report on record cannot be deleted or overwritten through storage
+  for (const user of [S.secretary, manager, auditor]) {
+    assert.equal(await del(user, report), 0);
+    assert.equal(await rename(user, report), 0);
+  }
+  assert.equal(await exists(report), 1);
 
   // a recorded TDS return file
-  assert.equal(await sees(auditor, q3), 0);
   await q(ca, 'SELECT public.save_tds_return($1,$2,3,$3,$4,$5)', [S.s, FY, '2026-01-20', 'ACK123456', q3]);
   for (const user of [auditor, reader, ca]) assert.equal(await sees(user, q3), 1);
   assert.equal(await sees(S.resident, q3), 0);
+});
+
+test('an earlier year locked through a later lock says "already locked"', async () => {
+  const P = await society('Later Heights');
+  const EARLIER = '2025-03-31';
+  await letGoAll(db, P.secretary, P.s, EARLIER);
+  const r = await markAuditComplete(db, P.secretary, P.s, EARLIER, { auditDate: '2025-09-01' });
+  await db.query(`INSERT INTO financial_year_locks (society_id, fy_end, note) VALUES ($1,$2,'Locked for the test')`, [P.s, FY]);
+  await assert.rejects(decide(P.treasurer, r.proposal_id), /This year is already locked/);
+  await assert.rejects(q(P.secretary, `SELECT public.lock_financial_year($1,$2)`, [P.s, EARLIER]), /This year is already locked/);
+  // and with no audit at all for that year
+  await assert.rejects(q(P.secretary, `SELECT public.lock_financial_year($1,'2024-03-31')`, [P.s]), /This year is already locked/);
+  const legacy = (await db.query(`INSERT INTO adjustment_proposals (society_id, proposal_number, kind, entry_date, reason, lines, proposed_by)
+    VALUES ($1,'AP-0900','year_lock','2024-03-31','Lock the books up to 31 Mar 2024','[]',$2) RETURNING id`, [P.s, P.secretary])).rows[0].id;
+  await assert.rejects(decide(P.treasurer, legacy), /This year is already locked/);
+});
+
+test('whoever marked withdraws their own waiting mark, even an auditor without proposal rights', async () => {
+  const W = await society('Withdraw Heights');
+  const auditor = await createUser(db, 'aud@withdraw.test');
+  await grantPro(db, W.s, auditor, 'auditor', ['view_expenses']);
+  await letGoAll(db, W.secretary, W.s, FY);
+  const r = await mark(auditor, W.s);
+  const withdraw = (user, id) => q(user, 'SELECT public.withdraw_audit_complete($1)', [id]);
+  assert.equal((await checklist(auditor, W.s)).audit.mine, true);
+  assert.equal((await checklist(W.treasurer, W.s)).audit.mine, false);
+
+  await assert.rejects(q(auditor, 'SELECT public.withdraw_adjustment($1)', [r.proposal_id]), /Proposal not found/);
+  await assert.rejects(withdraw(W.treasurer, r.audit_id), /Only whoever marked the audit complete can withdraw it/);
+  await assert.rejects(withdraw(W.resident, r.audit_id), /Audit not found/);
+  await withdraw(auditor, r.audit_id);
+  assert.deepEqual((await audits(W.s)).map((a) => a.status), ['withdrawn']);
+  assert.equal((await proposals(W.s))[0].status, 'withdrawn');
+  const [log] = await logs(W.s, 'year_end.audit_withdrawn');
+  assert.deepEqual([log.user_id, log.entity_id, log.new_value.proposal], [auditor, r.audit_id, 'AP-0001']);
+  await assert.rejects(withdraw(auditor, r.audit_id), /This audit is already withdrawn/);
+  // nobody was told of a decision
+  assert.deepEqual(await notes(auditor, 'adjustment_result'), []);
+
+  // marked again and approved: no longer withdrawable
+  const r2 = await mark(auditor, W.s);
+  await decide(W.secretary, r2.proposal_id);
+  await assert.rejects(withdraw(auditor, r2.audit_id), /This audit is already locked/);
+
+  // a Secretary who marked (no auditor) withdraws the same way
+  const X = await society('Withdraw Two Heights');
+  await letGoAll(db, X.secretary, X.s, FY);
+  const rx = await mark(X.secretary, X.s);
+  await withdraw(X.secretary, rx.audit_id);
+  assert.deepEqual((await audits(X.s)).map((a) => a.status), ['withdrawn']);
 });

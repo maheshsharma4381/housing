@@ -29548,7 +29548,9 @@ CREATE TRIGGER trg_notify_opening_decided
 --      again) and the lock carries the audit and the let-gos. A society with
 --      one committee member and no auditor: the Secretary approves their own
 --      mark (recorded as self-approved). lock_financial_year no longer
---      proposes. Storage for <society>/audit/ and <society>/tds-returns/.
+--      proposes. Whoever marked may withdraw it while it waits
+--      (withdraw_audit_complete). Storage for <society>/audit/ and
+--      <society>/tds-returns/; a report on record is never deleted or replaced.
 -- Re-runnable.
 -- ============================================================================
 
@@ -29868,7 +29870,8 @@ BEGIN
         'audit', (SELECT jsonb_build_object(
                          'id', y.id, 'status', y.status, 'auditor_name', y.auditor_name, 'audit_date', y.audit_date,
                          'report_path', y.report_path, 'marked_by', mp.full_name, 'marked_as', y.marked_as,
-                         'marked_at', y.marked_at, 'proposal_number', ap.proposal_number)
+                         'marked_at', y.marked_at, 'proposal_number', ap.proposal_number,
+                         'mine', y.marked_by = auth.uid())  -- whoever marked may withdraw it while it waits
                   FROM year_audits y
                   LEFT JOIN profiles mp ON mp.id = y.marked_by
                   LEFT JOIN adjustment_proposals ap ON ap.id = y.proposal_id
@@ -30167,6 +30170,11 @@ BEGIN
     IF EXISTS (SELECT 1 FROM year_audits WHERE society_id = p_society_id AND fy_end = p_fy_end AND status = 'waiting') THEN
         RAISE EXCEPTION 'The audit for % is already waiting for the committee', v_label;
     END IF;
+    -- a lock proposed the old way (lock_financial_year before 053) still waiting: the committee rejects it first
+    IF EXISTS (SELECT 1 FROM adjustment_proposals
+               WHERE society_id = p_society_id AND kind = 'year_lock' AND status = 'pending' AND entry_date = p_fy_end) THEN
+        RAISE EXCEPTION 'A lock for this year is already waiting for the committee.';
+    END IF;
     -- 4. the checklist is clear
     v_open := year_end_open_labels(p_society_id, p_fy_end);
     IF v_open IS NOT NULL THEN
@@ -30175,6 +30183,9 @@ BEGIN
     -- 5. the report (a file in this society's audit folder), the auditor's name, the audit date
     IF v_path NOT LIKE p_society_id::text || '/audit/_%' OR v_path LIKE '%..%' THEN
         RAISE EXCEPTION 'Attach the audit report';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = 'society-files' AND name = v_path) THEN
+        RAISE EXCEPTION 'Upload the audit report first.';
     END IF;
     IF length(v_name) < 3 OR length(v_name) > 120 THEN
         RAISE EXCEPTION 'Enter the auditor''s name';
@@ -30220,14 +30231,15 @@ BEGIN
     IF p_fy_end IS NULL OR extract(month FROM p_fy_end) <> 3 OR extract(day FROM p_fy_end) <> 31 OR p_fy_end >= current_date THEN
         RAISE EXCEPTION 'Only a financial year that has ended (31 March) can be locked';
     END IF;
+    -- a year locked (or locked through a later year) says so before anything about its audit
+    IF EXISTS (SELECT 1 FROM financial_year_locks WHERE society_id = p_society_id AND fy_end >= p_fy_end) THEN
+        RAISE EXCEPTION 'This year is already locked';
+    END IF;
     SELECT status INTO v_status FROM year_audits
     WHERE society_id = p_society_id AND fy_end = p_fy_end AND status IN ('waiting', 'locked')
     ORDER BY status = 'waiting' DESC LIMIT 1;
     IF v_status IS NULL THEN
         RAISE EXCEPTION 'Mark the audit complete for % first', fy_label_of(p_fy_end);
-    END IF;
-    IF EXISTS (SELECT 1 FROM financial_year_locks WHERE society_id = p_society_id AND fy_end >= p_fy_end) THEN
-        RAISE EXCEPTION 'This year is already locked';
     END IF;
     IF v_status = 'waiting' THEN
         RAISE EXCEPTION 'A lock for this year is already waiting for the committee';
@@ -30278,12 +30290,12 @@ BEGIN
 
     IF p_approve AND v_p.kind = 'year_lock' THEN
         -- A year lock: its Audit complete, checked again now, then the books up to entry_date are locked; no journal
+        IF EXISTS (SELECT 1 FROM financial_year_locks WHERE society_id = v_p.society_id AND fy_end >= v_p.entry_date) THEN
+            RAISE EXCEPTION 'This year is already locked';
+        END IF;
         SELECT * INTO v_audit FROM year_audits WHERE proposal_id = v_p.id AND status = 'waiting' FOR UPDATE;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Mark the audit complete for % first', fy_label_of(v_p.entry_date);
-        END IF;
-        IF EXISTS (SELECT 1 FROM financial_year_locks WHERE society_id = v_p.society_id AND fy_end >= v_p.entry_date) THEN
-            RAISE EXCEPTION 'This year is already locked';
         END IF;
         v_open := year_end_open_labels(v_p.society_id, v_p.entry_date);
         IF v_open IS NOT NULL THEN
@@ -30368,6 +30380,40 @@ DROP TRIGGER IF EXISTS trg_year_audit_follow ON adjustment_proposals;
 CREATE TRIGGER trg_year_audit_follow
     AFTER UPDATE OF status ON adjustment_proposals
     FOR EACH ROW WHEN (NEW.kind = 'year_lock') EXECUTE FUNCTION public.trg_year_audit_follow();
+
+-- Whoever marked the audit complete (the auditor, or the Secretary) takes it back while it waits: the year_lock
+-- proposal is withdrawn and the audit with it (trg_year_audit_follow). An auditor grant may lack the proposal rights
+-- withdraw_adjustment asks for, so this needs only to be the marker and still the auditor or the Secretary.
+CREATE OR REPLACE FUNCTION public.withdraw_audit_complete(p_audit_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_a year_audits%ROWTYPE;
+    v_number TEXT;
+BEGIN
+    SELECT * INTO v_a FROM year_audits WHERE id = p_audit_id FOR UPDATE;
+    IF NOT FOUND OR NOT (can_view_financials(v_a.society_id) OR is_society_auditor(v_a.society_id)) THEN
+        RAISE EXCEPTION 'Audit not found';
+    END IF;
+    IF v_a.marked_by IS DISTINCT FROM auth.uid()
+       OR NOT (is_society_auditor(v_a.society_id) OR is_society_secretary(v_a.society_id)) THEN
+        RAISE EXCEPTION 'Only whoever marked the audit complete can withdraw it';
+    END IF;
+    IF v_a.status <> 'waiting' THEN
+        RAISE EXCEPTION 'This audit is already %', v_a.status;
+    END IF;
+
+    UPDATE adjustment_proposals SET status = 'withdrawn', decided_at = timezone('utc'::text, now())
+    WHERE id = v_a.proposal_id AND status = 'pending'
+    RETURNING proposal_number INTO v_number;
+    UPDATE year_audits SET status = 'withdrawn' WHERE id = v_a.id AND status = 'waiting';  -- (no proposal: none to follow)
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_a.society_id, auth.uid(), 'year_end.audit_withdrawn', 'year_audit', v_a.id::text,
+            jsonb_build_object('fy_end', v_a.fy_end, 'proposal', v_number, 'marked_as', v_a.marked_as));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.withdraw_audit_complete(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.withdraw_audit_complete(UUID) TO authenticated;
 
 -- ============================================================================
 -- B4. THE COMMITTEE INBOX: THE LOCK WITH ITS AUDIT REPORT
@@ -30550,8 +30596,19 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.can_read_year_close_file(TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.can_read_year_close_file(TEXT) TO authenticated;
 
+-- An audit report on record (any Audit complete, or a lock) stays as it was audited
+CREATE OR REPLACE FUNCTION public.year_close_report_on_record(p_name TEXT)
+RETURNS BOOLEAN AS $$
+    SELECT EXISTS (SELECT 1 FROM year_audits y WHERE y.report_path = p_name)
+        OR EXISTS (SELECT 1 FROM financial_year_locks k WHERE k.report_path = p_name)
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.year_close_report_on_record(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.year_close_report_on_record(TEXT) TO authenticated;
+
 DROP POLICY IF EXISTS "society files: year close upload" ON storage.objects;
 DROP POLICY IF EXISTS "society files: year close read" ON storage.objects;
+DROP POLICY IF EXISTS "society files: audit report kept (delete)" ON storage.objects;
+DROP POLICY IF EXISTS "society files: audit report kept (update)" ON storage.objects;
 
 CREATE POLICY "society files: year close upload" ON storage.objects
     FOR INSERT TO authenticated WITH CHECK (
@@ -30564,5 +30621,19 @@ CREATE POLICY "society files: year close read" ON storage.objects
     FOR SELECT TO authenticated USING (
         bucket_id = 'society-files'
         AND (storage.foldername(name))[2] IN ('audit', 'tds-returns')
-        AND public.can_read_year_close_file(name)
+        AND (
+            public.can_read_year_close_file(name)
+            -- whoever uploaded it reads it back before it is on record (a preview before marking / saving)
+            OR (owner = auth.uid() AND public.can_upload_year_close_file(public.storage_society_id(name)))
+        )
+    );
+
+-- Restrictive: 011's committee delete (and any update) never removes or overwrites a report on record
+CREATE POLICY "society files: audit report kept (delete)" ON storage.objects
+    AS RESTRICTIVE FOR DELETE TO authenticated USING (
+        bucket_id IS DISTINCT FROM 'society-files' OR NOT public.year_close_report_on_record(name)
+    );
+CREATE POLICY "society files: audit report kept (update)" ON storage.objects
+    AS RESTRICTIVE FOR UPDATE TO authenticated USING (
+        bucket_id IS DISTINCT FROM 'society-files' OR NOT public.year_close_report_on_record(name)
     );
