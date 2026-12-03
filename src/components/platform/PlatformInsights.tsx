@@ -200,7 +200,7 @@ export const RevenuePanel: React.FC = () => {
     ['Monthly recurring revenue', formatINR(Number(r.mrr))],
     ['Trials ending this week', String(r.trials_ending_this_week)],
     ['Unpaid Sahvaas invoices', `${r.unpaid_invoices.count} · ${formatINR(Number(r.unpaid_invoices.total))}`],
-    ['Free plan: ads this month vs OTP cost', `${formatINR(Number(r.ads_this_month))} vs ${formatINR(Number(r.otp_cost_this_month))}`],
+    ['Ads this month vs OTP cost', `${formatINR(Number(r.ads_this_month))} vs ${formatINR(Number(r.otp_cost_this_month))}`],
   ];
   return (
     <div className="space-y-4">
@@ -239,7 +239,7 @@ export const Announcements: React.FC = () => {
       <textarea className={input} rows={4} placeholder="Message" value={f.body} onChange={e => setF({ ...f, body: e.target.value })} />
       <div className="grid grid-cols-2 gap-2">
         <select className={input} value={f.plan} onChange={e => setF({ ...f, plan: e.target.value })}>
-          <option value="">All plans</option><option value="trial">Trial</option><option value="free">Free</option><option value="basic">Basic</option><option value="pro">Pro</option>
+          <option value="">All plans</option><option value="trial">Trial</option><option value="lapsed">Lapsed (view-only)</option><option value="basic">Basic</option><option value="pro">Pro</option>
         </select>
         <input className={input} placeholder="State (all if empty)" value={f.state} onChange={e => setF({ ...f, state: e.target.value })} />
       </div>

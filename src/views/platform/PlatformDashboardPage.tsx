@@ -24,7 +24,7 @@ import { cn } from '../../components/ui/cn';
 
 interface SocietyOverview {
   id: string; name: string; slug: string; city: string; state: string;
-  subscription_status: 'trial' | 'active' | 'suspended' | 'cancelled'; is_active: boolean; created_at: string;
+  subscription_status: 'trial' | 'active' | 'lapsed' | 'suspended' | 'cancelled'; is_active: boolean; created_at: string;
   total_units: number; members: number; billed_this_month: number; collected_this_month: number;
   plan_tier: string | null; plan_period_end: string | null;
 }
@@ -39,6 +39,7 @@ interface Lead {
 const STATUS_STYLES: Record<SocietyOverview['subscription_status'], string> = {
   trial: 'bg-brand-soft text-brand',
   active: 'bg-success-soft text-success',
+  lapsed: 'bg-warning-soft text-warning',
   suspended: 'bg-danger-soft text-danger',
   cancelled: 'bg-surface-muted text-fg-muted',
 };
@@ -169,7 +170,7 @@ export const PlatformDashboardPage: React.FC = () => {
         {activeTab === 'overview' && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              ['Societies', societies.length, `${count('active')} paying • ${count('trial')} trial • ${count('suspended')} suspended`],
+              ['Societies', societies.length, `${count('active')} paying • ${count('trial')} trial • ${count('lapsed')} view-only • ${count('suspended')} suspended`],
               ['Flats on platform', sum('total_units'), `${sum('members')} active memberships`],
               ['Billed this month', formatINR(sum('billed_this_month')), 'Across all societies'],
               ['Collected this month', formatINR(sum('collected_this_month')), 'Verified UPI / bank receipts'],
@@ -221,6 +222,7 @@ export const PlatformDashboardPage: React.FC = () => {
                           <select value={s.subscription_status} disabled={busy === s.id} onChange={e => changeStatus(s, e.target.value as SocietyOverview['subscription_status'])}
                             className={`rounded-lg px-2 py-1 border border-border-strong font-semibold ${STATUS_STYLES[s.subscription_status]}`}>
                             <option value="trial">Trial</option><option value="active">Active</option>
+                            <option value="lapsed" disabled>View-only (plan ended)</option>
                             <option value="suspended">Suspended</option><option value="cancelled">Cancelled</option>
                           </select>
                         </td>

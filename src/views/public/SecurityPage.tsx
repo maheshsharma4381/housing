@@ -69,19 +69,6 @@ export const SecurityPage: React.FC = () => {
               that a committee member checks. All balances are deterministic, reproducible and verifiable by statutory auditors.
             </p>
           </div>
-
-          <div className="p-6 rounded-xl bg-surface border border-border space-y-3 md:col-span-2">
-            <div className="w-10 h-10 rounded-xl bg-success-soft text-success flex items-center justify-center">
-              <EyeOff className="w-5 h-5" />
-            </div>
-            <h3 className="font-semibold text-fg text-base">Local Offers on the Free Plan — No Tracking</h3>
-            <p className="text-xs text-fg-muted leading-relaxed">
-              Societies on the free plan show residents up to one clearly labelled local offer on the home feed or notice board — never on
-              payments, bills, receipts, financial reports, committee or CA screens, and never during the trial or on a paid plan.
-              Offers are chosen only by the society&apos;s city or pincode. Advertisers receive no names, flats, phone numbers or dues —
-              only how many times a card was seen and tapped, counted per society per day without recording who saw it.
-            </p>
-          </div>
         </div>
 
         <div className="text-center pt-4">

@@ -21,10 +21,10 @@ const today = () => new Date().toISOString().slice(0, 10);
 const SETTING_FIELDS: { key: string; label: string; numeric?: boolean }[] = [
   { key: 'annual_months', label: 'Yearly plan charges (months)', numeric: true },
   { key: 'min_billable_flats', label: 'Minimum billable flats', numeric: true },
-  { key: 'trial_days', label: 'Free trial (days)', numeric: true },
+  { key: 'trial_days', label: 'Trial (days, 0 = no trial)', numeric: true },
   { key: 'due_days', label: 'Invoice due after (days)', numeric: true },
   { key: 'renew_days_before', label: 'Renewal invoice before period end (days)', numeric: true },
-  { key: 'downgrade_days', label: 'Move to Free after invoice (days)', numeric: true },
+  { key: 'downgrade_days', label: 'View-only after renewal invoice (days)', numeric: true },
   { key: 'gst_rate', label: 'GST %', numeric: true },
   { key: 'sac', label: 'SAC code (confirm with CA)' },
   { key: 'seller_name', label: 'Legal name on invoice' },
@@ -62,7 +62,7 @@ export const BillingConsole: React.FC = () => {
     ]);
     if (oRes.error) setError(oRes.error.message);
     setRows((oRes.data ?? []) as Row[]);
-    setPlans(((pRes.data ?? []) as SubscriptionPlan[]).filter(p => ['free', 'basic', 'pro'].includes(p.tier_code)));
+    setPlans(((pRes.data ?? []) as SubscriptionPlan[]).filter(p => ['basic', 'pro'].includes(p.tier_code)));
     setSettings((sRes.data?.value ?? {}) as Settings);
     setInvoices((iRes.data ?? []) as PlatformInvoice[]);
   }, []);
@@ -88,7 +88,7 @@ export const BillingConsole: React.FC = () => {
   const savePlans = () => run('plans', async () => {
     for (const p of plans) {
       const { error: err } = await supabase!.from('subscription_plans').update({
-        monthly_rate_per_unit_inr: p.monthly_rate_per_unit_inr, feature_keys: p.feature_keys, show_ads: p.show_ads,
+        monthly_rate_per_unit_inr: p.monthly_rate_per_unit_inr, feature_keys: p.feature_keys,
         storage_mb: p.storage_mb, description: p.description, is_active: p.is_active,
       }).eq('id', p.id);
       if (err) return { error: err };
@@ -130,7 +130,7 @@ export const BillingConsole: React.FC = () => {
     ['ARR', formatINR(mrr * 12)],
     ['Paying societies', String(rows.filter(r => Number(r.monthly_value) > 0).length), `${rows.filter(r => Number(r.monthly_value) > 0).reduce((s, r) => s + r.units, 0)} flats`],
     ['On trial', String(rows.filter(r => r.in_trial && r.status === 'trial').length)],
-    ['On Free (ads)', String(rows.filter(r => r.plan_code === 'free' && !r.in_trial).length)],
+    ['Lapsed (view-only)', String(rows.filter(r => r.status === 'lapsed').length)],
     ['Overdue invoices', String(overdue.length), formatINR(overdue.reduce((s, i) => s + Number(i.total), 0))],
   ];
   const cell = 'bg-surface border border-border-strong rounded-lg px-2 py-1 text-fg outline-none focus:border-brand';
@@ -140,7 +140,7 @@ export const BillingConsole: React.FC = () => {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-fg">Billing</h2>
-          <p className="text-fg-muted">Per-flat SaaS pricing. The daily job (01:00 IST) ends trials, sends renewal invoices and moves unpaid societies to Free.</p>
+          <p className="text-fg-muted">Per-flat SaaS pricing. The daily job (01:00 IST) ends trials, sends renewal invoices and makes unpaid societies view-only.</p>
         </div>
         <button onClick={() => run('lifecycle', () => supabase!.rpc('run_subscription_lifecycle'), 'Lifecycle job ran.')} disabled={busy !== null}
           className="flex items-center gap-1 px-3 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer disabled:opacity-50">
@@ -168,8 +168,8 @@ export const BillingConsole: React.FC = () => {
                 <tr>
                   <td className="p-2"><div className="font-semibold text-fg">{r.name}</div><div className="text-fg-subtle">{r.city}{r.has_override && ' · custom price'}</div></td>
                   <td className="p-2">{r.units}</td>
-                  <td className="p-2">{r.in_trial && r.status === 'trial' ? 'Trial' : r.plan_code}{r.next_plan_code && <span className="text-fg-subtle"> → {r.next_plan_code}</span>}</td>
-                  <td className="p-2"><span className={r.status === 'past_due' ? 'text-danger' : r.plan_code === 'free' ? 'text-warning' : 'text-success'}>{r.status}</span></td>
+                  <td className="p-2">{r.status === 'lapsed' ? 'Lapsed' : r.in_trial && r.status === 'trial' ? 'Trial' : r.plan_code}{r.next_plan_code && <span className="text-fg-subtle"> → {r.next_plan_code}</span>}</td>
+                  <td className="p-2"><span className={r.status === 'past_due' ? 'text-danger' : r.status === 'lapsed' ? 'text-warning' : 'text-success'}>{r.status}</span></td>
                   <td className="p-2 text-fg-muted">{r.in_trial ? `trial till ${r.trial_ends_on}` : r.period_end ?? '—'}</td>
                   <td className="p-2 text-right">{Number(r.monthly_value) ? formatINR(r.monthly_value) : '—'}</td>
                   <td className="p-2 text-right">{r.open_invoice_total ? <span className={r.open_invoice_due && r.open_invoice_due < today() ? 'text-danger' : ''}>{formatINR(r.open_invoice_total)} · due {r.open_invoice_due}</span> : '—'}</td>
@@ -215,17 +215,16 @@ export const BillingConsole: React.FC = () => {
       <section className="bg-canvas border border-border rounded-xl overflow-x-auto">
         <div className="p-3 font-semibold text-fg border-b border-border">Plans & features</div>
         <table className="w-full min-w-[760px] text-left">
-          <thead className="text-fg-muted"><tr><th className="p-2">Plan</th><th className="p-2">₹ / flat / month</th>{FEATURES.map(f => <th key={f.key} className="p-2">{f.label}</th>)}<th className="p-2">Ads</th><th className="p-2">Storage MB</th><th className="p-2">On</th></tr></thead>
+          <thead className="text-fg-muted"><tr><th className="p-2">Plan</th><th className="p-2">₹ / flat / month</th>{FEATURES.map(f => <th key={f.key} className="p-2">{f.label}</th>)}<th className="p-2">Storage MB</th><th className="p-2">On</th></tr></thead>
           <tbody className="divide-y divide-border text-fg">
             {plans.map(p => (
               <tr key={p.id}>
                 <td className="p-2 font-semibold text-fg">{p.name}</td>
-                <td className="p-2"><input type="number" min={0} step="0.5" value={p.monthly_rate_per_unit_inr} disabled={p.tier_code === 'free'} onChange={e => editPlan(p.id, { monthly_rate_per_unit_inr: Number(e.target.value) })} className={`w-20 ${cell}`} /></td>
+                <td className="p-2"><input type="number" min={0} step="0.5" value={p.monthly_rate_per_unit_inr} onChange={e => editPlan(p.id, { monthly_rate_per_unit_inr: Number(e.target.value) })} className={`w-20 ${cell}`} /></td>
                 {FEATURES.map(f => (
                   <td key={f.key} className="p-2 text-center"><input type="checkbox" className="accent-brand" checked={p.feature_keys.includes(f.key)}
                     onChange={e => editPlan(p.id, { feature_keys: e.target.checked ? [...p.feature_keys, f.key] : p.feature_keys.filter(k => k !== f.key) })} /></td>
                 ))}
-                <td className="p-2 text-center"><input type="checkbox" className="accent-brand" checked={p.show_ads} onChange={e => editPlan(p.id, { show_ads: e.target.checked })} /></td>
                 <td className="p-2"><input type="number" min={0} value={p.storage_mb} onChange={e => editPlan(p.id, { storage_mb: Number(e.target.value) })} className={`w-20 ${cell}`} /></td>
                 <td className="p-2 text-center"><input type="checkbox" className="accent-brand" checked={p.is_active} onChange={e => editPlan(p.id, { is_active: e.target.checked })} /></td>
               </tr>

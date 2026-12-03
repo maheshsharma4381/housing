@@ -25,7 +25,7 @@ const blank = (): Omit<Campaign, 'id'> & { id?: string; citiesText: string; pinc
 const list = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean);
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
-/** Platform owner: local sponsor cards shown to residents of Free-plan societies. */
+/** Platform owner: local sponsor cards. Dormant since 054 (no Free plan), so no society shows them. */
 export const AdsConsole: React.FC = () => {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [stats, setStats] = useState<Record<string, Stat>>({});
@@ -76,7 +76,7 @@ export const AdsConsole: React.FC = () => {
     if (err) return setError(err.message);
     setForm(null);
     setError(null);
-    setNotice(row.status === 'live' ? 'Campaign is live for matching Free-plan societies.' : 'Campaign saved.');
+    setNotice('Campaign saved.');
     load();
   };
 
@@ -96,7 +96,7 @@ export const AdsConsole: React.FC = () => {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-fg flex items-center gap-2"><Megaphone className="w-4 h-4 text-brand-ink" /> Sponsors</h2>
-          <p className="text-fg-muted">Local businesses pay a fixed monthly fee. Cards appear only to residents of Free-plan societies (never in the trial, never to the committee), at most one per slot and two per session.</p>
+          <p className="text-fg-muted">Dormant: Sahvaas has no Free plan, so no society shows local offers. Campaigns are kept for the record.</p>
         </div>
         {!form && <button onClick={() => setForm(blank())} className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer"><Plus className="w-3.5 h-3.5" /> New campaign</button>}
       </div>

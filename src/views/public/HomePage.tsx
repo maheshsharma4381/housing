@@ -40,7 +40,7 @@ const STEPS = [
 const FAQ = [
   { q: 'Do residents have to install an app?', a: 'No. Sahvaas opens in the phone’s browser, and anyone can add it to the home screen like an app.' },
   { q: 'Who can see our society’s data?', a: 'Only your members. Each society’s data is kept apart, a resident sees only their own flat, and a CA sees only the modules your committee allows.' },
-  { q: 'What does it cost?', a: 'There is a free plan. Basic is ₹10 per flat per month and Pro is ₹18 (minimum 20 flats), with two months free when you pay yearly. New societies get a free trial of everything.' },
+  { q: 'What does it cost?', a: 'Basic is ₹10 per flat per month and Pro is ₹18 (minimum 20 flats), with two months free when you pay yearly. New societies get a 30-day trial of everything, no card needed.' },
   { q: 'Do we need to know accounting?', a: 'No. You record bills and payments; the ledgers, receipts and reports are made for you, and your CA can check them.' },
 ];
 
@@ -91,7 +91,7 @@ export const HomePage: React.FC = () => {
               The books keep themselves, ready for your CA.
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center lg:justify-start">
-              <Link href="/signup" className={buttonClass('primary', 'lg')}>Start free <ArrowRight className="w-4 h-4" /></Link>
+              <Link href="/signup" className={buttonClass('primary', 'lg')}>Start the 30-day trial <ArrowRight className="w-4 h-4" /></Link>
               <Link href="/contact" className={buttonClass('secondary', 'lg')}>Book a demo</Link>
             </div>
             <ul className="flex flex-wrap gap-x-6 gap-y-2 justify-center lg:justify-start text-sm text-fg-muted">
@@ -181,8 +181,8 @@ export const HomePage: React.FC = () => {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="rounded-xl bg-surface border border-border shadow-card p-6 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div>
-              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight">Free to start. From ₹10 per flat a month.</h2>
-              <p className="mt-2 text-fg-muted">A free plan for every society, Basic without ads, Pro with GST and Tally tools. Pay yearly and get two months free.</p>
+              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight">Try it for 30 days. Then from ₹10 per flat a month.</h2>
+              <p className="mt-2 text-fg-muted">Basic runs the whole society; Pro adds GST and Tally tools. Pay yearly and get two months free.</p>
             </div>
             <Link href="/pricing" className={buttonClass('primary', 'lg', 'shrink-0')}>See pricing</Link>
           </div>
@@ -213,7 +213,7 @@ export const HomePage: React.FC = () => {
           <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight">Ready when your committee is</h2>
           <p className="text-fg-muted">Sign up, add your flats and share one link. We can also walk your committee through it.</p>
           <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <Link href="/signup" className={buttonClass('primary', 'lg')}>Start free</Link>
+            <Link href="/signup" className={buttonClass('primary', 'lg')}>Start the 30-day trial</Link>
             <Link href="/contact" className={buttonClass('secondary', 'lg')}>Talk to us</Link>
           </div>
         </div>
