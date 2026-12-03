@@ -37,6 +37,8 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
   // only the year lock stops depreciation: a run dated on the books import's own 31 March is allowed (046)
   const lockedUntil = periodCtx?.locks.lockedUntil ?? null;
   const fyLocked = !!lockedUntil && fyEnd <= lockedUntil;
+  // a locked or imported year: no new assets, re-rating or disposal in it (posting depreciation follows only the year lock)
+  const canEdit = canManage && !periodCtx?.isLockedDate(fyEnd);
   const guard = useEntryGuard(societyId);
   const [assets, setAssets] = useState<FixedAsset[]>([]);
   const [preview, setPreview] = useState<DepreciationPreviewRow[]>([]);
@@ -155,7 +157,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
               <tr>
                 <th className="p-2.5">Asset</th><th className="p-2.5">Put to use</th><th className="p-2.5 text-right">Opening WDV</th>
                 <th className="p-2.5 text-right">Additions</th><th className="p-2.5 text-right">Rate</th><th className="p-2.5 text-right">Depreciation</th>
-                <th className="p-2.5 text-right">Closing WDV</th>{canManage && <th className="p-2.5" />}
+                <th className="p-2.5 text-right">Closing WDV</th>{canEdit && <th className="p-2.5" />}
               </tr>
             </thead>
             <tbody className="text-fg">
@@ -175,7 +177,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
                       <td className="p-2.5 text-right">{a.dep_rate}% {a.dep_method.toUpperCase()}{p?.half_rate && <div className="text-warning">half (&lt; 180 days)</div>}</td>
                       <td className="p-2.5 text-right">{p ? formatINR(p.depreciation) : '—'}</td>
                       <td className="p-2.5 text-right font-semibold text-fg">{p ? formatINR(p.closing_wdv) : '—'}</td>
-                      {canManage && (
+                      {canEdit && (
                         <td className="p-2.5 text-right whitespace-nowrap">
                           {a.status === 'active' && (
                             <>
@@ -231,7 +233,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
               <tr className="border-t border-border-strong">
                 <td className="p-2.5" colSpan={2}>Total {fyLabel(fyEnd)}</td>
                 <td className="p-2.5 text-right">{formatINR(totals.open)}</td><td className="p-2.5 text-right">{formatINR(totals.add)}</td><td />
-                <td className="p-2.5 text-right">{formatINR(totals.dep)}</td><td className="p-2.5 text-right">{formatINR(totals.close)}</td>{canManage && <td />}
+                <td className="p-2.5 text-right">{formatINR(totals.dep)}</td><td className="p-2.5 text-right">{formatINR(totals.close)}</td>{canEdit && <td />}
               </tr>
             </tfoot>
           </table>
@@ -287,7 +289,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
         </div>
       )}
 
-      {canManage && (existing ? (
+      {canEdit && (existing ? (
         <div className="p-4 rounded-xl bg-surface border border-border space-y-3">
           <div className="font-semibold text-fg">Add an asset the society already owns</div>
           <p className="text-fg-muted">Its written-down value must already be in your opening balances (account {existing.code}). Use the WDV as on the start of the financial year.</p>
