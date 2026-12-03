@@ -28,6 +28,9 @@ import { Briefcase, FileSpreadsheet, Landmark, ReceiptIndianRupee as Receipt, Fo
 import { LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { Logo } from '../../components/ui/Logo';
 import { Badge } from '../../components/ui/Badge';
+import { PeriodProvider } from '../../context/PeriodContext';
+import { PeriodButton } from '../../components/PeriodButton';
+import { PeriodLine } from '../../components/PeriodStrip';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../components/ui/cn';
 
@@ -112,7 +115,9 @@ export const ProfessionalDashboardPage: React.FC = () => {
     { id: 'my_societies', label: 'My client societies', icon: Briefcase },
   ];
 
-  return (
+  const showPeriod = Boolean(activeSociety && user) && activeTab !== 'my_societies';
+
+  const shell = (
     <div className="min-h-screen bg-canvas text-fg text-sm flex flex-col md:flex-row">
       <aside className="w-full md:w-[248px] shrink-0 flex flex-col gap-4 md:gap-5 bg-surface border-b md:border-b-0 md:border-r border-border px-3 py-4 md:py-5 print:hidden md:sticky md:top-0 md:h-screen md:overflow-y-auto">
         <div className="px-2 flex items-center justify-between gap-2"><Logo /><Badge tone="brand">CA portal</Badge></div>
@@ -164,11 +169,13 @@ export const ProfessionalDashboardPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl leading-8 font-semibold tracking-tight">{tabs.find(t => t.id === activeTab)?.label}</h1>
             <Badge tone="brand">{activeSociety?.name || 'No client selected'}</Badge>
+            {showPeriod && <PeriodButton />}
           </div>
           <p className="text-[13px] text-fg-muted">
             {permissions.includes('manage_accounts') ? 'Access' : 'Read-only access'} granted by the society committee{currentGrant?.expires_at ? ` until ${new Date(currentGrant.expires_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}. Every module you open is logged for the committee.
           </p>
         </div>
+        {showPeriod && <PeriodLine />}
 
         {activeTab === 'payments' && activeSociety && allowed.payments && (
           <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={proUnits} onChanged={() => undefined} canVerify={permissions.includes('manage_accounts')} />
@@ -233,6 +240,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
       </main>
     </div>
   );
+  return activeSociety && user ? <PeriodProvider societyId={activeSociety.id} userId={user.id}>{shell}</PeriodProvider> : shell;
 };
 
 type ExpenseRow = Expense & { vendors: { name: string; gstin: string | null } | null };

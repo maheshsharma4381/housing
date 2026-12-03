@@ -30,7 +30,7 @@ import { ChartOfAccounts } from '../../components/ChartOfAccounts';
 import { PartyLedgers } from '../../components/PartyLedgers';
 import { BillTypes } from '../../components/BillTypes';
 import { canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, saveWorkMode, type WorkMode } from '../../lib/committee-mode';
-import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, type SocietyTab } from '../../lib/society-nav';
+import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, MONEY_TABS, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
 import { toast } from '../../components/ui/feedback';
 import { targetFor, societyRoute, queuedReady, missMeansDone } from '../../lib/notification-target';
@@ -92,6 +92,9 @@ import { Card, CardHeader } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { cn } from '../../components/ui/cn';
+import { PeriodProvider } from '../../context/PeriodContext';
+import { PeriodButton } from '../../components/PeriodButton';
+import { PeriodLine } from '../../components/PeriodStrip';
 
 type Tab = SocietyTab;
 
@@ -432,8 +435,9 @@ export const SocietyDashboardPage: React.FC = () => {
     </div>
   ) : null;
 
+  const showPeriod = Boolean(activeSociety && user) && MONEY_TABS.includes(activeTab);
 
-  return (
+  const shell = (
     <div className="min-h-screen bg-canvas text-fg flex flex-col md:flex-row pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 text-sm">
       {/* Phone top bar */}
       <div className="md:hidden sticky top-0 z-30 bg-surface/95 backdrop-blur-md px-4 py-2.5 border-b border-border flex items-center justify-between gap-3 print:hidden">
@@ -442,6 +446,7 @@ export const SocietyDashboardPage: React.FC = () => {
           <div className="min-w-0">
             <div className="text-[15px] font-semibold text-fg truncate">{activeSociety?.name || 'Society'}</div>
             <div className="text-xs text-fg-subtle capitalize truncate">{roleName}</div>
+            {showPeriod && <PeriodButton compact className="mt-1" />}
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -530,6 +535,7 @@ export const SocietyDashboardPage: React.FC = () => {
           <div className="flex items-center gap-2">
             {modeSwitch}
             <PWAInstallButton />
+            {showPeriod && <PeriodButton />}
             <NotificationBell onOpen={openFromNotification} />
           </div>
         </header>
@@ -547,6 +553,7 @@ export const SocietyDashboardPage: React.FC = () => {
             <strong>View only.</strong> The society&apos;s Manager does the work here. You approve and pay; everything else is for viewing.
           </div>
         )}
+        {showPeriod && <PeriodLine />}
         {planBanner && activeTab !== 'plan' && (
           <button onClick={() => goTo('plan')} className={cn('mb-4 w-full text-left p-3 rounded-xl border text-[13px] cursor-pointer print:hidden',
             planBanner.tone === 'rose' ? 'bg-danger-soft border-danger/20 text-danger'
@@ -851,4 +858,5 @@ export const SocietyDashboardPage: React.FC = () => {
       )}
     </div>
   );
+  return activeSociety && user ? <PeriodProvider societyId={activeSociety.id} userId={user.id}>{shell}</PeriodProvider> : shell;
 };
