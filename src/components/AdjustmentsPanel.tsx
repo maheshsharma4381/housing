@@ -82,6 +82,8 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The society's only committee member (no auditor) approves the lock they marked (ruling Y1)
+  const [selfApproveLock, setSelfApproveLock] = useState(false);
 
   // Inside a period: the period's proposals (by their entry date) plus every proposal still waiting for a decision, tagged
   // when it falls outside the period; without one, the latest 200
@@ -121,6 +123,17 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
     if (seq !== loadSeq.current) return;
     if (pRes.error) setError(pRes.error.message);
     setProposals(pRes.data);
+    // one's own waiting lock: may they approve it themselves? (year_end_checklist says)
+    const ownLock = canDecide && currentUserId
+      ? pRes.data.find(p => p.kind === 'year_lock' && p.status === 'pending' && p.proposed_by === currentUserId)
+      : undefined;
+    if (ownLock) {
+      const { data: cl } = await supabase.rpc('year_end_checklist', { p_society_id: societyId, p_fy_end: ownLock.entry_date });
+      if (seq !== loadSeq.current) return;
+      setSelfApproveLock(Boolean((cl as { can?: { self_approve_lock?: boolean } } | null)?.can?.self_approve_lock));
+    } else {
+      setSelfApproveLock(false);
+    }
     // Ledgers kept by their own register (members, vendors, advances, fixed assets) come back with adjustable = false
     const ledgers = ((aRes.data as { ledgers?: ChartLedgerRow[] } | null)?.ledgers ?? []);
     setAccounts(ledgers.map(l => ({ code: l.code, name: l.name, type: l.nature, is_active: l.is_active, adjustable: l.adjustable })));
@@ -129,7 +142,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
     setAssetTypes(types);
     setLockEnds(((lRes.data ?? []) as { fy_end: string }[]).map(l => l.fy_end));
     setCap(c => (c.asset ? c : { ...c, asset: types[0]?.code ?? '' }));
-  }, [societyId, from, to]);
+  }, [societyId, from, to, canDecide, currentUserId]);
 
   useEffect(() => {
     load();
@@ -174,6 +187,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   }, [periodState, lockEnds]);
   const priorDefault = firstOpen && firstOpen <= today() ? firstOpen : today();
   const pickKind = (k: typeof kind) => {
+    if (k === kind) return; // the tab already open: keep what is typed
     setKind(k);
     setError(null);
     if (k === 'prior_period') {
@@ -365,6 +379,8 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
         <div className="space-y-2">
           {proposals.map(p => {
             const mine = p.proposed_by === currentUserId;
+            // a sole committee member's own lock: they decide it (decide_adjustment allows it, recorded as self-approved)
+            const decidable = !mine || (p.kind === 'year_lock' && selfApproveLock);
             const effect = surplusEffect(p.lines);
             return (
               <div key={p.id} className="p-4 rounded-xl bg-surface border border-border space-y-2">
@@ -397,7 +413,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
 
                 {p.status === 'pending' && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {canDecide && !mine && (
+                    {canDecide && decidable && (
                       <>
                         <button onClick={() => decide(p, true)} disabled={busy !== null} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-success hover:bg-success/90 text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                           {busy === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} Approve & post
@@ -407,8 +423,10 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
                         </button>
                       </>
                     )}
-                    {canDecide && mine && <span className="text-fg-subtle">Another committee member must decide your proposal</span>}
-                    {mine && <button onClick={() => withdraw(p)} className="text-fg-subtle hover:text-danger cursor-pointer">Withdraw</button>}
+                    {canDecide && !decidable && <span className="text-fg-subtle">Another committee member must decide your proposal</span>}
+                    {canDecide && mine && decidable && <span className="text-fg-subtle">You are the only committee member, so you approve your own lock (recorded as self-approved)</span>}
+                    {/* a year lock is withdrawn with its Audit complete (Audit & Year Close), not here */}
+                    {mine && p.kind !== 'year_lock' && <button onClick={() => withdraw(p)} className="text-fg-subtle hover:text-danger cursor-pointer">Withdraw</button>}
                   </div>
                 )}
                 {deciding?.id === p.id && (
