@@ -68,6 +68,13 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const readOnly = !!periodState?.readOnly;
   const [periodExpenses, setPeriodExpenses] = useState<(Expense & { yearTag?: string })[] | null>(null);
   const [periodLoading, setPeriodLoading] = useState(false);
+  // a new period starts empty (spinner), so the previous period's rows never show under the new one
+  const periodKey = from && to ? `${from}|${to}` : null;
+  const [listKey, setListKey] = useState(periodKey);
+  if (periodKey !== listKey) {
+    setListKey(periodKey);
+    setPeriodExpenses(null);
+  }
   useEffect(() => {
     if (!supabase || !from || !to) return;
     const db = supabase;
@@ -80,7 +87,10 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         if (res.error) setError(res.error.message);
         setPeriodExpenses(res.data);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load vendor bills');
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Could not load vendor bills');
+        // a failed load shows an empty list with the error, never the all-time list
+        setPeriodExpenses(prev => prev ?? []);
       } finally {
         if (!cancelled) setPeriodLoading(false);
       }
@@ -88,8 +98,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
     return () => { cancelled = true; };
   // allExpenses changes whenever the dashboard reloads after a change, which reloads this list too
   }, [societyId, from, to, allExpenses]);
-  const usingPeriod = !!from && periodExpenses !== null;
-  const expenses: (Expense & { yearTag?: string })[] = usingPeriod ? periodExpenses : allExpenses;
+  // inside a period only the period's list is shown (empty with a spinner while it loads); the all-time list only without one
+  const expenses: (Expense & { yearTag?: string })[] = useMemo(() => (from ? (periodExpenses ?? []) : allExpenses), [from, periodExpenses, allExpenses]);
   const listLoading = !!from && (periodLoading || periodExpenses === null);
   const [showVendors, setShowVendors] = useState(false);
   const [lit, setLit] = useState<string | null>(null);
@@ -155,7 +165,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   };
 
   const live = expenses.filter(e => e.status !== 'voided' && e.status !== 'rejected');
-  const payables = live.filter(e => e.status === 'approved');
+  // what the society owes is a running balance too: every approved bill, not only the period's
+  const payables = allExpenses.filter(e => e.status === 'approved');
   const payableTotal = payables.reduce((s, e) => s + outstanding(e), 0);
   // TDS to deposit is a running balance (deducted so far less deposited so far), so it uses every bill, not the period
   const tdsPayable = Math.max(allExpenses.filter(e => e.status !== 'voided' && e.status !== 'rejected').reduce((s, e) => s + Number(e.tds_deducted ?? 0), 0) - challansTotal, 0);
@@ -228,8 +239,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
     if (!supabase || !fixing) return;
     const r = rejectedBillPatch(exp, fixing, fixSuggestion);
     if ('error' in r) return setError(r.error);
-    const blocked = guard.check(fixing.invoiceDate);
-    if (blocked) return setError(blocked);
+    // an invoice date is the supplier's real date: a locked or imported year is not refused, the field shows a note instead
     setError(null);
     setBusy(exp.id);
     const { data, error: updErr } = await supabase.from('expenses').update(r.patch).eq('id', exp.id).select('id');
@@ -299,9 +309,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   };
 
   const attachInvoice = async (exp: Expense) => {
+    // attaching an invoice posts no journal entry, so its date is never refused
     if (!supabase || !attaching?.file) return;
-    const blocked = guard.check(attaching.date);
-    if (blocked) return setError(blocked);
     setBusy(exp.id);
     let path: string | null = null;
     try {
@@ -567,7 +576,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       <label className="space-y-1"><span className="text-fg-muted">Invoice no.</span>
                         <input value={fixing.invoiceNumber} onChange={e => setFixing({ ...fixing, invoiceNumber: e.target.value })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">Invoice date</span>
-                        <input type="date" value={fixing.invoiceDate} onChange={e => setFixing({ ...fixing, invoiceDate: e.target.value })} className={inputClass} /></label>
+                        <input type="date" value={fixing.invoiceDate} onChange={e => setFixing({ ...fixing, invoiceDate: e.target.value })} className={inputClass} />
+                        {guard.invoiceNote(fixing.invoiceDate) && <span className="block text-xs text-warning">{guard.invoiceNote(fixing.invoiceDate)}</span>}</label>
                       <label className="space-y-1"><span className="text-fg-muted">Amount before GST (₹)</span>
                         <input type="number" min={0} step="0.01" value={fixing.subtotal || ''} onChange={e => setFixing({ ...fixing, subtotal: Number(e.target.value) })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">GST (₹)</span>
