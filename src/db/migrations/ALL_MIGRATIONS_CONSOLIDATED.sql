@@ -29551,6 +29551,12 @@ CREATE TRIGGER trg_notify_opening_decided
 --      proposes. Whoever marked may withdraw it while it waits
 --      (withdraw_audit_complete). Storage for <society>/audit/ and
 --      <society>/tds-returns/; a report on record is never deleted or replaced.
+--   C. A prior period item (propose_prior_period): a mistake found after a
+--      year is locked is corrected in the first open year through the ledger
+--      Prior Period Items (5950) and balance-sheet ledgers, naming the locked
+--      year it corrects. The committee decides it like a journal; it posts as
+--      adjustment.prior_period, which a locked year refuses. A plain journal
+--      cannot use Prior Period Items.
 -- Re-runnable.
 -- ============================================================================
 
@@ -30256,7 +30262,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- checklist's "No decision pending" replaces today's pending-adjustment / opening-balance checks, so a Secretary's
 -- let-go of it holds); the lock row carries the audit and the let-gos active now; + a society with one committee
 -- member and no auditor: the Secretary who marked approves the lock (ruling Y1, as decide_expense's one-member rule),
--- audit-logged as adjustment.self_approved
+-- audit-logged as adjustment.self_approved; + (part C) a prior period item posts as adjustment.prior_period with
+-- 'Prior period item for FY …' in the narration
 CREATE OR REPLACE FUNCTION public.decide_adjustment(p_proposal_id UUID, p_approve BOOLEAN, p_note TEXT DEFAULT NULL)
 RETURNS JSONB AS $$
 DECLARE
@@ -30326,6 +30333,12 @@ BEGIN
             UPDATE tds_challans SET bank_ledger_id = v_p.move_to_ledger_id WHERE id = v_p.move_entity_id;
         END IF;
         PERFORM set_config('sahvaas.bank_move', 'off', true);
+    ELSIF p_approve AND v_p.kind = 'prior_period' THEN
+        -- A prior period item (part C): its own event type, so the lock trigger refuses it in a locked year
+        SELECT full_name INTO v_who FROM profiles WHERE id = v_p.proposed_by;
+        v_journal := post_journal(v_p.society_id, v_p.entry_date, 'adjustment.prior_period', v_p.id,
+                                  v_p.proposal_number || ' (' || coalesce(v_who, 'CA') || '): Prior period item for '
+                                  || fy_label_of(v_p.corrects_fy_end) || ': ' || v_p.reason, v_p.lines);
     ELSIF p_approve THEN
         IF v_p.kind = 'capitalise' THEN
             SELECT * INTO v_exp FROM expenses WHERE id = v_p.expense_id FOR UPDATE;
@@ -30419,7 +30432,8 @@ GRANT EXECUTE ON FUNCTION public.withdraw_audit_complete(UUID) TO authenticated;
 -- B4. THE COMMITTEE INBOX: THE LOCK WITH ITS AUDIT REPORT
 -- ============================================================================
 -- from 052_manager_role.sql; + a year lock's attachment is its audit report; + a society's only committee member (no
--- auditor) sees their own year lock: they approve it (decide_adjustment, ruling Y1)
+-- auditor) sees their own year lock: they approve it (decide_adjustment, ruling Y1); + (part C) the label
+-- '<AP-no> · Prior period item'
 CREATE OR REPLACE FUNCTION public.committee_inbox(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -30497,6 +30511,7 @@ BEGIN
                        CASE a.kind WHEN 'year_lock' THEN 'Lock the books up to ' || to_char(a.entry_date, 'DD Mon YYYY')
                                    WHEN 'capitalise' THEN a.proposal_number || ' · Book as an asset'
                                    WHEN 'bank_move' THEN a.proposal_number || ' · Move to another bank'
+                                   WHEN 'prior_period' THEN a.proposal_number || ' · Prior period item'
                                    ELSE a.proposal_number || ' · Adjustment' END,
                        a.reason,
                        nullif((SELECT sum(greatest((x ->> 'amount')::numeric, 0)) FROM jsonb_array_elements(
@@ -30637,3 +30652,185 @@ CREATE POLICY "society files: audit report kept (update)" ON storage.objects
     AS RESTRICTIVE FOR UPDATE TO authenticated USING (
         bucket_id IS DISTINCT FROM 'society-files' OR NOT public.year_close_report_on_record(name)
     );
+
+-- ============================================================================
+-- C1. PRIOR PERIOD: THE KIND, THE YEAR IT CORRECTS AND THE LEDGER
+-- ============================================================================
+ALTER TABLE adjustment_proposals DROP CONSTRAINT IF EXISTS adjustment_proposals_kind_check;
+ALTER TABLE adjustment_proposals ADD CONSTRAINT adjustment_proposals_kind_check
+    CHECK (kind IN ('journal', 'capitalise', 'year_lock', 'bank_move', 'prior_period'));
+-- the locked year (its 31 March) a prior period item corrects
+ALTER TABLE adjustment_proposals ADD COLUMN IF NOT EXISTS corrects_fy_end DATE;
+ALTER TABLE adjustment_proposals DROP CONSTRAINT IF EXISTS adjustment_proposals_corrects_fy_end_check;
+ALTER TABLE adjustment_proposals ADD CONSTRAINT adjustment_proposals_corrects_fy_end_check
+    CHECK (kind <> 'prior_period' OR corrects_fy_end IS NOT NULL);
+
+-- Prior Period Items (5950, under expenses), made on first use
+CREATE OR REPLACE FUNCTION public.ensure_prior_period_ledger(p_society_id UUID)
+RETURNS VOID AS $$
+BEGIN
+    INSERT INTO accounts (society_id, code, name, type, group_id, is_system)
+    VALUES (p_society_id, '5950', 'Prior Period Items', 'expense', default_account_group(p_society_id, '5950', 'expense'), true)
+    ON CONFLICT (society_id, code) DO NOTHING;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.ensure_prior_period_ledger(UUID) FROM PUBLIC, anon, authenticated;
+
+-- ============================================================================
+-- C2. PROPOSING A PRIOR PERIOD ITEM
+-- ============================================================================
+-- Whoever may propose an adjustment (committee, CA, Accountant, Manager) proposes it: a locked year it corrects (a
+-- 31 March on or before the lock), dated in the first open year (not after today), with Prior Period Items and
+-- balance-sheet ledgers only. The committee decides it in decide_adjustment, like a journal.
+CREATE OR REPLACE FUNCTION public.propose_prior_period(p_society_id UUID, p_corrects_fy_end DATE, p_entry_date DATE,
+                                                       p_reason TEXT, p_lines JSONB)
+RETURNS JSONB AS $$
+DECLARE
+    v_lock DATE;
+    v_open_end DATE;
+    v_lines JSONB;
+    v_id UUID;
+    v_number TEXT;
+BEGIN
+    IF NOT can_propose_adjustment(p_society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the society''s CA can propose adjustments';
+    END IF;
+    v_lock := books_locked_until(p_society_id);
+    IF v_lock IS NULL THEN
+        RAISE EXCEPTION 'No year is locked yet — use a normal adjustment';
+    END IF;
+    IF p_corrects_fy_end IS NULL OR extract(month FROM p_corrects_fy_end) <> 3 OR extract(day FROM p_corrects_fy_end) <> 31
+       OR p_corrects_fy_end > v_lock THEN
+        RAISE EXCEPTION 'Choose the locked year this corrects';
+    END IF;
+    v_open_end := fy_end_of(v_lock + 1);
+    IF p_entry_date IS NULL OR p_entry_date < v_lock + 1 OR p_entry_date > v_open_end OR p_entry_date > ist_today() THEN
+        RAISE EXCEPTION 'Date it in %, the first open year', fy_label_of(v_open_end);
+    END IF;
+    IF length(trim(coalesce(p_reason, ''))) < 5 THEN
+        RAISE EXCEPTION 'Explain the adjustment (at least a few words)';
+    END IF;
+    PERFORM ensure_prior_period_ledger(p_society_id);
+    v_lines := validate_adjustment_lines(p_society_id, p_lines);
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_lines) x WHERE x ->> 'code' = '5950')
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_lines) x
+                  JOIN accounts a ON a.society_id = p_society_id AND a.code = x ->> 'code'
+                  WHERE a.code <> '5950' AND a.type NOT IN ('asset', 'liability', 'equity')) THEN
+        RAISE EXCEPTION 'A prior period item uses Prior Period Items and balance-sheet ledgers only';
+    END IF;
+
+    v_number := 'AP-' || lpad(next_society_number(p_society_id, 'adjustment_proposals', 'proposal_number', 'AP-')::text, 4, '0');
+    INSERT INTO adjustment_proposals (society_id, proposal_number, kind, entry_date, reason, lines, corrects_fy_end, proposed_by)
+    VALUES (p_society_id, v_number, 'prior_period', p_entry_date, trim(p_reason), v_lines, p_corrects_fy_end, auth.uid())
+    RETURNING id INTO v_id;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'adjustment.proposed', 'adjustment_proposal', v_id::text,
+            jsonb_build_object('number', v_number, 'kind', 'prior_period', 'lines', v_lines, 'reason', trim(p_reason),
+                               'corrects_fy_end', p_corrects_fy_end));
+    RETURN jsonb_build_object('id', v_id, 'proposal_number', v_number);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.propose_prior_period(UUID, DATE, DATE, TEXT, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.propose_prior_period(UUID, DATE, DATE, TEXT, JSONB) TO authenticated;
+
+-- from 014_ca_workspace.sql; + Prior Period Items (5950) is used only by a prior period item
+CREATE OR REPLACE FUNCTION public.propose_adjustment(p_society_id UUID, p_entry_date DATE, p_reason TEXT, p_lines JSONB)
+RETURNS JSONB AS $$
+DECLARE
+    v_lines JSONB;
+    v_id UUID;
+    v_number TEXT;
+BEGIN
+    IF NOT can_propose_adjustment(p_society_id) THEN
+        RAISE EXCEPTION 'Only the committee or the society''s CA can propose adjustments';
+    END IF;
+    IF length(trim(coalesce(p_reason, ''))) < 5 THEN
+        RAISE EXCEPTION 'Explain the adjustment (at least a few words)';
+    END IF;
+    PERFORM check_adjustment_date(p_society_id, p_entry_date);
+    IF jsonb_typeof(p_lines) = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) x WHERE x ->> 'code' = '5950') THEN
+        RAISE EXCEPTION 'Prior Period Items is used only by a prior period adjustment';
+    END IF;
+    v_lines := validate_adjustment_lines(p_society_id, p_lines);
+
+    v_number := 'AP-' || lpad(next_society_number(p_society_id, 'adjustment_proposals', 'proposal_number', 'AP-')::text, 4, '0');
+    INSERT INTO adjustment_proposals (society_id, proposal_number, kind, entry_date, reason, lines, proposed_by)
+    VALUES (p_society_id, v_number, 'journal', p_entry_date, trim(p_reason), v_lines, auth.uid())
+    RETURNING id INTO v_id;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'adjustment.proposed', 'adjustment_proposal', v_id::text,
+            jsonb_build_object('number', v_number, 'lines', v_lines, 'reason', trim(p_reason)));
+    RETURN jsonb_build_object('id', v_id, 'proposal_number', v_number);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- C3. A LOCKED YEAR REFUSES A PRIOR PERIOD ITEM; ITS LABEL WHEN DECIDED
+-- ============================================================================
+-- from 046_books_import.sql; + adjustment.prior_period is refused, like adjustment.approved, in a locked year and
+-- before the import's cut-off (a prior period item waiting when its own year gets locked never posts into it)
+CREATE OR REPLACE FUNCTION public.trg_journal_respect_lock()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_lock DATE := books_locked_until(NEW.society_id);
+    v_imp RECORD;
+    v_moved BOOLEAN := false;
+BEGIN
+    IF v_lock IS NOT NULL AND NEW.entry_date <= v_lock THEN
+        IF NEW.reference_event_type IN ('adjustment.approved', 'adjustment.prior_period', 'opening.balance', 'opening.catchup',
+                                        'opening.parties', 'opening_advance.applied', 'depreciation.run',
+                                        'import.opening', 'import.voucher', 'import.round_off', 'import.advance_moved',
+                                        'import.voucher_reversed', 'import.voucher_corrected', 'import.undone',
+                                        'import.asset_netting') THEN
+            RAISE EXCEPTION 'The books up to % are locked after audit — date this entry on or after %',
+                to_char(v_lock, 'DD Mon YYYY'), to_char(v_lock + 1, 'DD Mon YYYY');
+        END IF;
+        NEW.narration := NEW.narration || ' [dated ' || to_char(NEW.entry_date, 'DD-Mon-YYYY') || '; that year is locked]';
+        NEW.entry_date := v_lock + 1;
+        v_moved := true;
+    END IF;
+    IF coalesce(NEW.reference_event_type, '') NOT LIKE 'import.%' THEN
+        SELECT b.status, b.as_of, b.fy_start INTO v_imp FROM book_imports b
+        WHERE b.society_id = NEW.society_id AND b.status <> 'undone';   -- uq_book_import_society
+        IF v_imp.status = 'approved' AND NEW.entry_date <= v_imp.as_of
+           AND NOT (NEW.reference_event_type = 'depreciation.run' AND NEW.entry_date >= v_imp.fy_start) THEN
+            IF NEW.reference_event_type IN ('adjustment.approved', 'adjustment.prior_period', 'opening.balance',
+                                            'opening.catchup', 'opening.parties', 'opening_advance.applied',
+                                            'depreciation.run') THEN
+                RAISE EXCEPTION 'The books up to % came from the import: date this entry after %, or correct the imported voucher',
+                    to_char(v_imp.as_of, 'DD Mon YYYY'), to_char(v_imp.as_of, 'DD Mon YYYY');
+            END IF;
+            IF NOT v_moved THEN  -- one the year lock moved already says where it was dated
+                NEW.narration := NEW.narration || ' [dated ' || to_char(NEW.entry_date, 'DD-Mon-YYYY') || '; before the import''s cut-off]';
+            END IF;
+            NEW.entry_date := v_imp.as_of + 1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_journal_respect_lock() FROM PUBLIC, anon, authenticated;
+
+-- from 052_manager_role.sql; + the label '<AP-no> · Prior period item'
+CREATE OR REPLACE FUNCTION public.trg_notify_adjustment_decided()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_label TEXT;
+BEGIN
+    IF OLD.status = 'pending' AND NEW.status IN ('approved', 'rejected') THEN
+        v_label := CASE NEW.kind WHEN 'year_lock' THEN 'Lock the books up to ' || to_char(NEW.entry_date, 'DD Mon YYYY')
+                                 WHEN 'capitalise' THEN NEW.proposal_number || ' · Book as an asset'
+                                 WHEN 'bank_move' THEN NEW.proposal_number || ' · Move to another bank'
+                                 WHEN 'prior_period' THEN NEW.proposal_number || ' · Prior period item'
+                                 ELSE NEW.proposal_number || ' · Adjustment' END;
+        PERFORM notify_maker(NEW.society_id, NEW.proposed_by, 'adjustment_result',
+            CASE WHEN NEW.status = 'approved' THEN 'Approved: ' ELSE 'Rejected: ' END || v_label,
+            CASE WHEN NEW.status = 'approved' THEN NEW.reason ELSE NEW.decision_note END, 'audit', NEW.id);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_notify_adjustment_decided() FROM PUBLIC, anon, authenticated;
