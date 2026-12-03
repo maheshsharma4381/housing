@@ -58,7 +58,7 @@ export const PeriodButton: React.FC<{ compact?: boolean; className?: string }> =
       </button>
       {open && (
         <div id={menuId} role="group" aria-label="Choose period"
-          className="absolute right-0 top-full mt-1 z-40 w-[min(18rem,calc(100vw-2rem))] rounded-xl border border-border bg-surface shadow-pop p-1.5">
+          className={cn('left-0 md:left-auto md:right-0 absolute top-full mt-1 z-40 w-[min(18rem,calc(100vw-2rem))] rounded-xl border border-border bg-surface shadow-pop p-1.5')}>
           <div className="px-2.5 pt-1.5 pb-1 text-xs text-fg-subtle">Financial year</div>
           <div className="max-h-60 overflow-y-auto">
             {years.map(y => {

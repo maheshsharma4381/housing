@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { supabase } from '../lib/supabase/client';
 import { todayIST } from '../lib/payment-details';
 import {
-  defaultEntryDate, entryDateBlock, isReadOnly, periodStatus, readPeriod, savePeriod, yearOptions,
+  defaultEntryDate, entryDateBlock, locksFrom, isReadOnly, periodStatus, readPeriod, savePeriod, yearOptions,
   type Locks, type Period, type YearOption, type YearStatus,
 } from '../lib/period';
 
@@ -25,12 +25,6 @@ export interface PeriodState {
 const PeriodContext = createContext<PeriodState | null>(null);
 
 const NO_LOCKS: Locks = { lockedUntil: null, importedUntil: null };
-
-/** "2025-04-01" -> "2025-03-31" (the last day before the imported books begin). */
-function dayBefore(iso: string): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
-}
 
 interface Loaded { societyId: string; locks: Locks; firstDate: string | null }
 
@@ -64,7 +58,7 @@ export const PeriodProvider: React.FC<{ societyId: string; userId: string; child
       const dates = [fyStart, entry].filter((x): x is string => !!x).sort();
       setLoaded({
         societyId,
-        locks: { lockedUntil, importedUntil: fyStart ? dayBefore(fyStart) : null },
+        locks: locksFrom(lockedUntil, impRes.error ? null : (impRes.data as { as_of: string } | null)),
         firstDate: dates[0] ?? null,
       });
     })().catch(() => { /* no locks known: the screens still work, the database enforces the lock */ });
@@ -89,7 +83,7 @@ export const PeriodProvider: React.FC<{ societyId: string; userId: string; child
       status: periodStatus(period, today, locks),
       readOnly: isReadOnly(period, locks),
       defaultDate: defaultEntryDate(period, today, locks),
-      checkDate: (date: string) => entryDateBlock(date, locks),
+      checkDate: (date: string) => (date ? entryDateBlock(date, locks) : null),
       isLockedDate: (date) => !!date && !!edge && date <= edge,
     };
   }, [period, setPeriod, locks, ready, firstDate, today]);

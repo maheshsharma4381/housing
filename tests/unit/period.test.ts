@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fyFor, fyLabel, periodLabel, periodDates, yearOptions, isReadOnly,
-  defaultEntryDate, entryDateBlock, readPeriod,
+  defaultEntryDate, entryDateBlock, readPeriod, locksFrom,
 } from '../../src/lib/period.ts';
 
 test('fyFor and labels', () => {
@@ -51,4 +51,12 @@ test('remembered period: valid one comes back, anything else is the current FY',
   assert.deepEqual(readPeriod('u', 's', '2026-12-03', store('{"from":"2025-04-01","to":"2026-03-31"}')), { from: '2025-04-01', to: '2026-03-31' });
   for (const bad of [null, 'garbage', '{"from":"2026-05-01"}', '{"from":"2026-07-01","to":"2026-06-01"}', '{"from":"x","to":"y"}'])
     assert.deepEqual(readPeriod('u', 's', '2026-12-03', store(bad)), cur);
+});
+
+test('an approved import blocks everything up to its as_of', () => {
+  const l = locksFrom(null, { as_of: '2025-03-31' });
+  assert.equal(l.importedUntil, '2025-03-31');
+  assert.equal(entryDateBlock('2025-03-15', l), 'FY 2024-25 is before your imported books — choose a date after 31 Mar 2025');
+  assert.equal(entryDateBlock('2025-04-01', l), null);
+  assert.equal(locksFrom('2025-03-31', null).importedUntil, null);
 });

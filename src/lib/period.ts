@@ -27,6 +27,11 @@ function blockDate(locks: Locks): string | null {
   return l || i || null;
 }
 
+/** The locks from what the database says: the year-lock date and the approved books import (its as_of). */
+export function locksFrom(lockedUntil: string | null, approvedImport: { as_of: string } | null): Locks {
+  return { lockedUntil, importedUntil: approvedImport?.as_of ?? null };
+}
+
 export function fyFor(date: string): Period {
   const y = Number(date.slice(0, 4));
   const m = Number(date.slice(5, 7));
