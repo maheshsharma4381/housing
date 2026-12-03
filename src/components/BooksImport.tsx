@@ -10,6 +10,7 @@ import {
   CHUNK_SIZE, HEADS, buildImportTemplate, chunks, ledgerRowsFirst, ledgersForHead, matchFilter, parseImportWorkbook,
   type ImportProblem, type LedgerRow, type LineRow, type TemplateData,
 } from '../lib/books-import';
+import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import { Banner } from './Banner';
 import { BooksImportVouchers } from './BooksImportVouchers';
 import { Card, CardBody, CardHeader } from './ui/Card';
@@ -263,7 +264,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
                           <select aria-label="Use an existing ledger" value={l.code ?? ''} disabled={!editable || busy || uploading}
                             onChange={e => mapLedger(l, e.target.value)} className={`${fieldClass} h-8 text-xs`}>
                             <option value="">{l.action === 'create' ? 'Will be created' : 'Use an existing ledger'}</option>
-                            {ledgersForHead(l.head, chart.groups, chart.ledgers, l.code).map(c => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
+                            {ledgersForHead(l.head, chart.groups, chart.ledgers, l.code).filter(c => c.code !== PRIOR_PERIOD_CODE || c.code === l.code).map(c => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
                           </select>
                         ) : <span className="text-fg-muted">{l.sahvaas_name ?? ''}</span>}
                       </td>

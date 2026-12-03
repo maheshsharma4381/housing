@@ -40,7 +40,7 @@ import { StaffRegister } from '../../components/StaffRegister';
 import { FlatRequests, RequestsWaiting } from '../../components/FlatRequests';
 import { PendingVendorBills } from '../../components/PendingVendorBills';
 import { PriorYearEditor } from '../../components/PriorYearEditor';
-import { YearLockPanel } from '../../components/YearLockPanel';
+import { YearClosePanel } from '../../components/year-close/YearClosePanel';
 import { FeatureGate, PlanBilling } from '../../components/PlanBilling';
 import { daysUntil, featurePlan } from '../../lib/billing';
 import {
@@ -758,7 +758,7 @@ export const SocietyDashboardPage: React.FC = () => {
         {activeTab === 'audit' && activeSociety && (
           <div className="space-y-8">
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={isAccountant || !viewOnly} />
-            <YearLockPanel societyId={activeSociety.id} canLock={isAccountant || !viewOnly} />
+            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(isAccountant || !viewOnly)} onOpenTab={t => goTo(t as Tab)} />
             <PriorYearEditor societyId={activeSociety.id} canEdit={isAccountant || !viewOnly} />
           </div>
         )}

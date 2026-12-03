@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { EMPTY_CHART, type Chart, type ChartLedger } from '../lib/chart';
+import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import {
   OPENING_TEMPLATE, catchupLabel, fyEnds, previewLines, signed, sideTotal,
   type OpeningBalance, type Side,
@@ -105,7 +106,7 @@ const SummaryEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ so
   const sheetLedgers = useMemo(() => chart.ledgers
     .filter(l => l.is_active && ['asset', 'liability', 'equity'].includes(l.nature))
     .sort((a, b) => a.name.localeCompare(b.name)), [chart]);
-  const allLedgers = useMemo(() => chart.ledgers.filter(l => l.is_active).sort((a, b) => a.name.localeCompare(b.name)), [chart]);
+  const allLedgers = useMemo(() => chart.ledgers.filter(l => l.is_active && l.code !== PRIOR_PERIOD_CODE).sort((a, b) => a.name.localeCompare(b.name)), [chart]);
   const fixedAssetLedgers = useMemo(() => sheetLedgers.filter(l => l.group_id === groupId(chart, 'fixed_assets')), [sheetLedgers, chart, groupId]);
 
   // ---- the figures, exactly as the server will check them

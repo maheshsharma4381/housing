@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { EMPTY_CHART, type Chart } from '../lib/chart';
 import { correctionProblem, correctionTargets, voucherActions } from '../lib/books-import';
+import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import type { OpeningBalance } from '../lib/opening-balance';
 import { Banner } from './Banner';
 import { Card, CardBody, CardHeader } from './ui/Card';
@@ -23,8 +24,9 @@ interface EditLine { target: string; side: 'Dr' | 'Cr'; amount: string }
 type Parties = Pick<OpeningBalance, 'flats' | 'vendors'>;
 
 const PAGE = 500;
-// Ledgers the server refuses on a correction: members and vendors are chosen as a flat or a vendor
-const NOT_LEDGERS = new Set(['1200', '2000', '2300', '1590']);
+// Ledgers the server refuses on a correction: members and vendors are chosen as a flat or a vendor; Prior Period Items
+// is only for a prior period item (Adjustments)
+const NOT_LEDGERS = new Set(['1200', '2000', '2300', '1590', PRIOR_PERIOD_CODE]);
 const STATUS: Record<Voucher['status'], { label: string; tone: BadgeTone }> = {
   posted: { label: 'Posted', tone: 'success' },
   corrected: { label: 'Corrected', tone: 'info' },

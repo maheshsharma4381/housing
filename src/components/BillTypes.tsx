@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { EMPTY_CHART, type Chart } from '../lib/chart';
+import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import type { BillType, TdsNature } from '../types/database';
 import { Banner } from './Banner';
 import { Loader2, MoveRight, Plus, Power, RefreshCw, Save, Tags } from 'lucide-react';
@@ -56,7 +57,7 @@ export const BillTypes: React.FC<{ societyId: string; canManage: boolean }> = ({
   }, [load]);
 
   const expenseLedgers = useMemo(
-    () => chart.ledgers.filter(l => l.nature === 'expense' && l.is_active).sort((a, b) => a.name.localeCompare(b.name)),
+    () => chart.ledgers.filter(l => l.nature === 'expense' && l.is_active && l.code !== PRIOR_PERIOD_CODE).sort((a, b) => a.name.localeCompare(b.name)),
     [chart],
   );
   const draftOf = (t: BillType): Draft => drafts[t.key] ?? { label: t.label, account_code: t.account_code, tds_nature: t.tds_nature };

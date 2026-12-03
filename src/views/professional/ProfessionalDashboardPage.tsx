@@ -18,13 +18,13 @@ import { AssetRegister } from '../../components/AssetRegister';
 import { AdjustmentsPanel } from '../../components/AdjustmentsPanel';
 import { AuditTrail } from '../../components/AuditTrail';
 import { PriorYearEditor } from '../../components/PriorYearEditor';
+import { YearClosePanel } from '../../components/year-close/YearClosePanel';
 import { ChartOfAccounts } from '../../components/ChartOfAccounts';
 import { BillTypes } from '../../components/BillTypes';
 import { PartyLedgers } from '../../components/PartyLedgers';
 import { OpeningBalanceEditor } from '../../components/OpeningBalanceEditor';
 import { BankReconciliation } from '../../components/BankReconciliation';
 import { PaymentsTab } from '../society/tabs/PaymentsTab';
-import { YearLockPanel } from '../../components/YearLockPanel';
 import { Expense, Unit } from '../../types/database';
 import { Briefcase, FileSpreadsheet, Landmark, ReceiptIndianRupee as Receipt, FolderLock, LogOut, ShieldCheck, Lock, Boxes, Scale, ListTree, Tags, BookOpen, BarChart3, Wallet, ScrollText } from 'lucide-react';
 import { LogoutEverywhereButton } from '../../components/SignOutMenu';
@@ -58,7 +58,8 @@ export const ProfessionalDashboardPage: React.FC = () => {
     expenses: permissions.includes('view_expenses'),
     assets: permissions.includes('view_expenses') || permissions.includes('view_reports') || permissions.includes('view_ledger'),
     bank: bankPermission && bankMatch,
-    adjustments: permissions.includes('view_reports') || permissions.includes('view_ledger'),
+    // the auditor marks Audit complete here, whatever else the grant allows
+    adjustments: permissions.includes('view_reports') || permissions.includes('view_ledger') || currentGrant?.role === 'auditor',
     documents: permissions.includes('view_documents'),
     remarks: Boolean(currentGrant),
     audit_trail: permissions.includes('view_audit_logs'),
@@ -215,7 +216,8 @@ export const ProfessionalDashboardPage: React.FC = () => {
         {activeTab === 'adjustments' && activeSociety && allowed.adjustments && (
           <div className="space-y-8">
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={false} canPropose />
-            <YearLockPanel societyId={activeSociety.id} canLock={permissions.includes('manage_accounts')} />
+            <YearClosePanel societyId={activeSociety.id} portal="professional" readOnly={!permissions.includes('manage_accounts')}
+              onOpenTab={t => { if (allowed[t as Tab]) setActiveTab(t as Tab); }} />
             <PriorYearEditor societyId={activeSociety.id} canEdit={permissions.includes('manage_accounts')} />
           </div>
         )}
