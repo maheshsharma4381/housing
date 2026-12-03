@@ -83,6 +83,7 @@ import {
   ScrollText,
 } from 'lucide-react';
 import { Link, useRouter } from '../../router/RouterContext';
+import { needsPicker } from '../../lib/society-picker';
 import { SignOutMenu, LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { nextSetupStep, type SetupStatus } from '../../lib/setup';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
@@ -158,6 +159,7 @@ export const SocietyDashboardPage: React.FC = () => {
   } = useAuth();
   // more than one society or CA workspace: the phone bar keeps the switcher
   const { navigate } = useRouter();
+  const picker = needsPicker(societyMemberships, professionalGrants);
   const manyWorkspaces = new Set(societyMemberships.map(m => m.society_id)).size + professionalGrants.length > 1;
 
   // A secretary who also owns a flat has two memberships: show the committee one here
@@ -416,7 +418,7 @@ export const SocietyDashboardPage: React.FC = () => {
           {flatSocietyId && (
             <Link href="/resident" onClick={() => selectSociety(flatSocietyId)} className={buttonClass('secondary', 'sm')}>Go to my flat</Link>
           )}
-          {manyWorkspaces && <WorkspaceSelector />}
+          {picker ? <Link href="/choose-society" className={buttonClass('secondary', 'sm')}>Switch</Link> : manyWorkspaces && <WorkspaceSelector />}
           <SignOutMenu />
         </div>
       </div>
@@ -444,7 +446,10 @@ export const SocietyDashboardPage: React.FC = () => {
         <div className="flex items-center gap-2.5 min-w-0">
           <LogoMark size={32} />
           <div className="min-w-0">
-            <div className="text-[15px] font-semibold text-fg truncate">{activeSociety?.name || 'Society'}</div>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[15px] font-semibold text-fg truncate">{activeSociety?.name || 'Society'}</span>
+              {picker && <Link href="/choose-society" className="shrink-0 text-xs font-semibold text-brand">Switch</Link>}
+            </div>
             <div className="text-xs text-fg-subtle capitalize truncate">{roleName}</div>
             {showPeriod && <PeriodButton compact className="mt-1" />}
           </div>
@@ -455,7 +460,7 @@ export const SocietyDashboardPage: React.FC = () => {
           <PWAInstallButton />
           <NotificationBell onOpen={openFromNotification} />
           {/* the society name is already on the left: with one workspace the chip only shows from tablet width */}
-          <div className={manyWorkspaces ? '' : 'hidden sm:block'}><WorkspaceSelector /></div>
+          {!picker && <div className={manyWorkspaces ? '' : 'hidden sm:block'}><WorkspaceSelector /></div>}
           <SignOutMenu />
         </div>
       </div>
@@ -465,11 +470,14 @@ export const SocietyDashboardPage: React.FC = () => {
         <div className="px-2"><Logo /></div>
 
         <div className="px-1 space-y-2">
-          <div className="px-2">
-            <div className="font-semibold text-fg truncate">{activeSociety?.name || 'My society'}</div>
-            <div className="text-xs text-fg-subtle capitalize">{roleName}</div>
+          <div className="px-2 flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-semibold text-fg truncate">{activeSociety?.name || 'My society'}</div>
+              <div className="text-xs text-fg-subtle capitalize">{roleName}</div>
+            </div>
+            {picker && <Link href="/choose-society" className="shrink-0 text-xs font-semibold text-brand hover:underline">Switch</Link>}
           </div>
-          <WorkspaceSelector />
+          {!picker && <WorkspaceSelector />}
         </div>
 
         <nav aria-label="Society" className="flex-1 flex flex-col gap-0.5">

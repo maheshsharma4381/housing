@@ -2,6 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { Link } from '../../router/RouterContext';
+import { needsPicker } from '../../lib/society-picker';
 import { supabase } from '../../lib/supabase/client';
 import { contactText } from '../../lib/mobile';
 import { formatINR } from '../../lib/inr';
@@ -37,7 +39,8 @@ import { cn } from '../../components/ui/cn';
 type Tab = 'payments' | 'gst' | 'financials' | 'ledgers' | 'billtypes' | 'opening' | 'expenses' | 'assets' | 'bank' | 'adjustments' | 'documents' | 'remarks' | 'audit_trail' | 'my_societies';
 
 export const ProfessionalDashboardPage: React.FC = () => {
-  const { user, profile, professionalGrants, activeSociety, logout } = useAuth();
+  const { user, profile, professionalGrants, societyMemberships, activeSociety, logout } = useAuth();
+  const picker = needsPicker(societyMemberships, professionalGrants);
 
   const currentGrant = professionalGrants.find(g => activeSociety && g.society_id === activeSociety.id);
   const permissions = currentGrant?.permissions ?? [];
@@ -122,11 +125,14 @@ export const ProfessionalDashboardPage: React.FC = () => {
       <aside className="w-full md:w-[248px] shrink-0 flex flex-col gap-4 md:gap-5 bg-surface border-b md:border-b-0 md:border-r border-border px-3 py-4 md:py-5 print:hidden md:sticky md:top-0 md:h-screen md:overflow-y-auto">
         <div className="px-2 flex items-center justify-between gap-2"><Logo /><Badge tone="brand">CA portal</Badge></div>
         <div className="px-1 space-y-2">
-          <div className="px-2">
-            <div className="font-semibold text-fg truncate">{profile?.full_name || 'My profile'}</div>
-            <div className="text-xs text-fg-subtle">{currentGrant ? roleLabel(currentGrant.role) : 'CA & auditor'}</div>
+          <div className="px-2 flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-semibold text-fg truncate">{profile?.full_name || 'My profile'}</div>
+              <div className="text-xs text-fg-subtle">{currentGrant ? roleLabel(currentGrant.role) : 'CA & auditor'}</div>
+            </div>
+            {picker && <Link href="/choose-society" className="shrink-0 text-xs font-semibold text-brand hover:underline">Switch</Link>}
           </div>
-          <WorkspaceSelector />
+          {!picker && <WorkspaceSelector />}
         </div>
 
         <nav aria-label="CA portal" className="flex md:flex-col gap-1 md:gap-0.5 overflow-x-auto md:overflow-visible -mx-1 px-1 md:mx-0 md:px-0 md:flex-1">

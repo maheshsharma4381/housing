@@ -81,6 +81,7 @@ export const COMMITTEE_ROLES: SocietyRole[] = ['society_admin', 'secretary', 'ch
 /** Who approves and pays (the Manager and a plain member do not) */
 export { APPROVER_ROLES } from '../lib/committee-mode';
 import { portalFor, liveFirst } from '../lib/committee-mode';
+import { needsPicker } from '../lib/society-picker';
 
 type GrantRow = SocietyProfessionalAccess & { societies: Society | null };
 
@@ -113,6 +114,11 @@ function saveSociety(userId: string, societyId: string) {
 function computeRedirectPath({ isOwner, memberships, grants }: LoadedAuthorizations): string {
   if (isOwner) {
     return '/platform';
+  }
+
+  // Works in two or more societies (Manager, Accountant, CA): let them choose
+  if (needsPicker(memberships, grants)) {
+    return '/choose-society';
   }
 
   if (memberships.length > 0) {
