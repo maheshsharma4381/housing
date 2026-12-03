@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { Banner } from './Banner';
 import { usePeriodOptional } from '../context/PeriodContext';
+import { periodDates } from '../lib/period';
 import { CheckCircle2, Loader2, Store, Users, X } from 'lucide-react';
 
 type Kind = 'flat' | 'vendor';
@@ -98,6 +99,7 @@ export const PartyLedgers: React.FC<{ societyId: string }> = ({ societyId }) => 
         <div className="grid gap-4 lg:grid-cols-2">
           <section className="rounded-xl bg-surface border border-border overflow-hidden">
             <div className="p-3 font-semibold text-fg flex items-center gap-2"><Users className="w-3.5 h-3.5 text-brand" /> Members (flat-wise)</div>
+            <div className="px-3 pb-1 text-fg-subtle">Balances as of today</div>
             <table className="w-full">
               <thead className="text-fg-subtle text-left"><tr><th className="px-3 py-1">Flat</th><th className="px-3 py-1">Owner</th><th className="px-3 py-1 text-right">Dues</th><th className="px-3 py-1 text-right">Advance</th></tr></thead>
               <tbody className="divide-y divide-border">
@@ -124,6 +126,7 @@ export const PartyLedgers: React.FC<{ societyId: string }> = ({ societyId }) => 
 
           <section className="rounded-xl bg-surface border border-border overflow-hidden">
             <div className="p-3 font-semibold text-fg flex items-center gap-2"><Store className="w-3.5 h-3.5 text-brand" /> Vendors</div>
+            <div className="px-3 pb-1 text-fg-subtle">Balances as of today</div>
             <table className="w-full">
               <thead className="text-fg-subtle text-left"><tr><th className="px-3 py-1">Vendor</th><th className="px-3 py-1 text-right">Payable</th></tr></thead>
               <tbody className="divide-y divide-border">
@@ -152,7 +155,7 @@ export const PartyLedgers: React.FC<{ societyId: string }> = ({ societyId }) => 
           <div className="p-3 flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-fg">{statement?.name ?? 'Statement'}</div>
             <div className="flex items-center gap-2 text-fg-muted">
-              {periodCtx ? <span>{range.from} to {range.to}</span> : (
+              {periodCtx ? <span>{periodDates(range)}</span> : (
                 <>
                   From <input type="date" value={range.from} max={range.to} onChange={e => setRange(r => ({ ...r, from: e.target.value }))} className={inputClass} />
                   to <input type="date" value={range.to} min={range.from} onChange={e => setRange(r => ({ ...r, to: e.target.value }))} className={inputClass} />

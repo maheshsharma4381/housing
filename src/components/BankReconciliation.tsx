@@ -457,8 +457,10 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
           </div>
 
           {shown.length === 0 ? (
-            <EmptyState icon={Landmark} title={lines.length === 0 ? 'No statement uploaded yet' : 'Nothing here'}
-              description={lines.length === 0 ? 'Upload a CSV statement to see its lines and matches.' : 'Every line in this view is taken care of.'} />
+            lines.length === 0 && from && Number(summary?.lines ?? 0) > 0
+              ? <EmptyState icon={Landmark} title="No statement lines in this period." description="Pick another period to see the lines uploaded so far." />
+              : <EmptyState icon={Landmark} title={lines.length === 0 ? 'No statement uploaded yet' : 'Nothing here'}
+                  description={lines.length === 0 ? 'Upload a CSV statement to see its lines and matches.' : 'Every line in this view is taken care of.'} />
           ) : (
             <div className="space-y-2">
               {shown.map(l => {

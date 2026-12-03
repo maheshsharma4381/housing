@@ -296,12 +296,12 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
       <PageHeader
         title="Maintenance bills"
         description="Set the charges once, then issue every month's bills in one go."
-        actions={
+        actions={todayInPeriod ? (
           <Button variant="secondary" onClick={applyLateFees} loading={working === 'late'} leftIcon={<Clock className="w-4 h-4" />}
             title="Mark bills past their due date as overdue and add the late fee from Society settings">
             Apply late fees
           </Button>
-        }
+        ) : undefined}
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
