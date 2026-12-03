@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { Banner } from './Banner';
+import { usePeriodOptional } from '../context/PeriodContext';
 import { CheckCircle2, Loader2, Store, Users, X } from 'lucide-react';
 
 type Kind = 'flat' | 'vendor';
@@ -38,7 +39,11 @@ export const PartyLedgers: React.FC<{ societyId: string }> = ({ societyId }) => 
   const [flats, setFlats] = useState<FlatBalances | null>(null);
   const [vendors, setVendors] = useState<VendorBalances | null>(null);
   const [open, setOpen] = useState<{ kind: Kind; key: string } | null>(null);
-  const [range, setRange] = useState({ from: fyStart(), to: iso(new Date()) });
+  const periodCtx = usePeriodOptional();
+  const [ownRange, setRange] = useState({ from: fyStart(), to: iso(new Date()) });
+  const periodFrom = periodCtx?.period.from;
+  const periodTo = periodCtx?.period.to;
+  const range = useMemo(() => (periodFrom && periodTo ? { from: periodFrom, to: periodTo } : ownRange), [periodFrom, periodTo, ownRange]);
   const [statement, setStatement] = useState<Statement | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,8 +148,12 @@ export const PartyLedgers: React.FC<{ societyId: string }> = ({ societyId }) => 
           <div className="p-3 flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-fg">{statement?.name ?? 'Statement'}</div>
             <div className="flex items-center gap-2 text-fg-muted">
-              From <input type="date" value={range.from} max={range.to} onChange={e => setRange(r => ({ ...r, from: e.target.value }))} className={inputClass} />
-              to <input type="date" value={range.to} min={range.from} onChange={e => setRange(r => ({ ...r, to: e.target.value }))} className={inputClass} />
+              {periodCtx ? <span>{range.from} to {range.to}</span> : (
+                <>
+                  From <input type="date" value={range.from} max={range.to} onChange={e => setRange(r => ({ ...r, from: e.target.value }))} className={inputClass} />
+                  to <input type="date" value={range.to} min={range.from} onChange={e => setRange(r => ({ ...r, to: e.target.value }))} className={inputClass} />
+                </>
+              )}
               <button onClick={() => setOpen(null)} className="p-1 rounded-lg hover:bg-surface-muted cursor-pointer" title="Close"><X className="w-3.5 h-3.5" /></button>
             </div>
           </div>

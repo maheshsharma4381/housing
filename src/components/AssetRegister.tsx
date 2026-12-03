@@ -7,6 +7,8 @@ import { downloadCsv, toCsv } from '../lib/csv-export';
 import { assetTypeLabel, fyEndFor, fyLabel } from '../lib/tds';
 import { defaultBankId, fetchBankLedgers, type BankLedger } from '../lib/banks';
 import { Banner } from './Banner';
+import { usePeriodOptional } from '../context/PeriodContext';
+import { fyFor } from '../lib/period';
 import { EmptyState } from './EmptyState';
 import { AssetAccountCode, DepreciationPreviewRow, FixedAsset } from '../types/database';
 import { Boxes, Download, Loader2, Plus } from 'lucide-react';
@@ -28,7 +30,10 @@ const emptyExisting = { name: '', code: '1500' as AssetAccountCode, purchased: '
 export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canManage }) => {
   const currentFy = fyEndFor();
   const fyOptions = [currentFy, `${Number(currentFy.slice(0, 4)) - 1}-03-31`, `${Number(currentFy.slice(0, 4)) - 2}-03-31`];
-  const [fyEnd, setFyEnd] = useState(currentFy);
+  const periodCtx = usePeriodOptional();
+  const [ownFyEnd, setFyEnd] = useState(currentFy);
+  const fyEnd = periodCtx ? fyFor(periodCtx.period.to).to : ownFyEnd;
+  const fyLocked = !!periodCtx?.isLockedDate(fyEnd);
   const [assets, setAssets] = useState<FixedAsset[]>([]);
   const [preview, setPreview] = useState<DepreciationPreviewRow[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -124,9 +129,9 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
           <p className="text-fg-muted">Assets bought through approved bills appear here automatically. Depreciation is previewed now and posted once at year end.</p>
         </div>
         <div className="flex gap-2">
-          <select value={fyEnd} onChange={e => setFyEnd(e.target.value)} className="bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg">
+          {!periodCtx && <select value={fyEnd} onChange={e => setFyEnd(e.target.value)} className="bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg">
             {fyOptions.map(f => <option key={f} value={f}>{fyLabel(f)}</option>)}
-          </select>
+          </select>}
           <button onClick={exportCsv} disabled={preview.length === 0} className="flex items-center gap-1 px-3 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer disabled:opacity-50">
             <Download className="w-3.5 h-3.5" /> CSV
           </button>
@@ -235,7 +240,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
             ? <>Depreciation for {fyLabel(fyEnd)} posted on {posted.posted_at.slice(0, 10)}: <strong className="text-fg">{formatINR(posted.total)}</strong> (Dr Depreciation · Cr Accumulated Depreciation).</>
             : <>On posting: Dr Depreciation · Cr Accumulated Depreciation <strong className="text-fg">{formatINR(totals.dep)}</strong>. Defaults are Income-tax WDV rates — have your CA confirm them first.</>}
         </div>
-        {canManage && !posted && (
+        {canManage && !posted && !fyLocked && (
           <button onClick={() => rpc('post', 'post_depreciation', { p_society_id: societyId, p_fy_end: fyEnd }, `Depreciation for ${fyLabel(fyEnd)} posted.`)}
             disabled={busy !== null || totals.dep <= 0} className="px-4 py-2 rounded-lg bg-success hover:bg-success/90 text-on-brand font-semibold cursor-pointer disabled:opacity-50">
             {busy === 'post' ? <Loader2 className="w-4 h-4 animate-spin" /> : `Post depreciation for ${fyLabel(fyEnd)}`}
