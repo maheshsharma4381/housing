@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../../lib/supabase/client';
 import { formatINR } from '../../../lib/inr';
 import { deleteSocietyFile, openSocietyFile, uploadSocietyFile } from '../../../lib/storage';
@@ -16,6 +16,8 @@ import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote
 import { promptDialog } from '../../../components/ui/feedback';
 import { todayIST } from '../../../lib/payment-details';
 import { useEntryGuard } from '../../../context/useEntryGuard';
+import { usePeriodOptional } from '../../../context/PeriodContext';
+import { loadPeriodExpenses } from '../../../lib/period-expenses';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {
   draft: 'bg-surface-muted text-fg',
@@ -57,8 +59,38 @@ const gross = (e: Expense) => Number(e.subtotal) + Number(e.gst_amount);
 const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled ?? 0), 0);
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
 
-export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false, canGovern = false, focusId }) => {
+export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses: allExpenses, onChanged, canManage = false, canGovern = false, focusId }) => {
   const guard = useEntryGuard(societyId);
+  // Inside a period the list is the period's vendor bills plus older ones still waiting; without one, the dashboard's list
+  const periodState = usePeriodOptional();
+  const from = periodState?.period.from ?? null;
+  const to = periodState?.period.to ?? null;
+  const readOnly = !!periodState?.readOnly;
+  const [periodExpenses, setPeriodExpenses] = useState<(Expense & { yearTag?: string })[] | null>(null);
+  const [periodLoading, setPeriodLoading] = useState(false);
+  useEffect(() => {
+    if (!supabase || !from || !to) return;
+    const db = supabase;
+    let cancelled = false;
+    setPeriodLoading(true);
+    (async () => {
+      try {
+        const res = await loadPeriodExpenses<Expense>(db, societyId, '*', { from, to });
+        if (cancelled) return;
+        if (res.error) setError(res.error.message);
+        setPeriodExpenses(res.data);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load vendor bills');
+      } finally {
+        if (!cancelled) setPeriodLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  // allExpenses changes whenever the dashboard reloads after a change, which reloads this list too
+  }, [societyId, from, to, allExpenses]);
+  const usingPeriod = !!from && periodExpenses !== null;
+  const expenses: (Expense & { yearTag?: string })[] = usingPeriod ? periodExpenses : allExpenses;
+  const listLoading = !!from && (periodLoading || periodExpenses === null);
   const [showVendors, setShowVendors] = useState(false);
   const [lit, setLit] = useState<string | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -87,8 +119,11 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
     supabase.rpc('sole_committee_admin', { p_society_id: societyId }).then(({ data }) => setSoleAdmin(data === true));
   }, [societyId]);
 
+  // only the latest load may write state
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
     if (!supabase) return;
+    const seq = ++loadSeq.current;
     const [vRes, cRes, aRes, pRes, tRes, sRes] = await Promise.all([
       supabase.from('vendors').select('*').eq('society_id', societyId).order('name'),
       supabase.rpc('bill_types', { p_society_id: societyId }),
@@ -97,18 +132,20 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
       supabase.from('tds_challans').select('amount').eq('society_id', societyId),
       supabase.from('society_settings').select('require_two_step_expense_approval').eq('society_id', societyId).maybeSingle(),
     ]);
+    if (seq !== loadSeq.current) return;
     setVendors((vRes.data ?? []) as Vendor[]);
     setCategories((cRes.data ?? []) as BillType[]);
     setApprovals(((aRes.data ?? []) as unknown) as ApprovalRow[]);
     setPayments((pRes.data ?? []) as VendorPayment[]);
     setChallansTotal((tRes.data ?? []).reduce((s, r) => s + Number(r.amount), 0));
     setRequiredApprovals(sRes.data?.require_two_step_expense_approval ? 2 : 1);
-    setBanks(await fetchBankLedgers(supabase, societyId).catch(() => []));
+    const bk = await fetchBankLedgers(supabase, societyId).catch(() => []);
+    if (seq === loadSeq.current) setBanks(bk);
   }, [societyId]);
 
   useEffect(() => {
     load();
-  }, [load, expenses]);
+  }, [load, allExpenses]);
 
   const done = (msg: string) => {
     setError(null);
@@ -120,7 +157,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const live = expenses.filter(e => e.status !== 'voided' && e.status !== 'rejected');
   const payables = live.filter(e => e.status === 'approved');
   const payableTotal = payables.reduce((s, e) => s + outstanding(e), 0);
-  const tdsPayable = Math.max(live.reduce((s, e) => s + Number(e.tds_deducted ?? 0), 0) - challansTotal, 0);
+  // TDS to deposit is a running balance (deducted so far less deposited so far), so it uses every bill, not the period
+  const tdsPayable = Math.max(allExpenses.filter(e => e.status !== 'voided' && e.status !== 'rejected').reduce((s, e) => s + Number(e.tds_deducted ?? 0), 0) - challansTotal, 0);
   const invoicePending = live.filter(e => e.invoice_status === 'pending');
 
   // A notification about one bill: clear the filter, scroll to the bill and mark it for a few seconds
@@ -332,7 +370,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
       </div>
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{notice}</Banner>
-      {showVendors && <VendorList societyId={societyId} vendors={vendors} expenses={expenses} canEdit={canManage} onChanged={done} />}
+      {showVendors && <VendorList societyId={societyId} vendors={vendors} expenses={allExpenses} canEdit={canManage} onChanged={done} />}
 
       <div className={`grid grid-cols-1 gap-3 ${invoicePending.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
         <button onClick={() => setFilter('to_pay')} className="p-4 rounded-xl bg-surface border border-border text-left cursor-pointer hover:border-brand">
@@ -343,7 +381,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         <div className="p-4 rounded-xl bg-surface border border-border">
           <div className="text-fg-muted">TDS to deposit</div>
           <div className="text-xl font-semibold text-fg">{formatINR(tdsPayable)}</div>
-          {canGovern && <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: guard.defaultDate, month: guard.defaultDate.slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
+          {canGovern && !readOnly && <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: guard.defaultDate, month: guard.defaultDate.slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
             className="mt-1 text-brand hover:underline cursor-pointer">Record challan (due by the 7th of next month)</button>}
         </div>
         {invoicePending.length > 0 && (
@@ -356,7 +394,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         )}
       </div>
 
-      {challan && (
+      {challan && !readOnly && (
         <div className="p-3 rounded-xl bg-surface border border-border grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
           <label className="col-span-2 space-y-1"><span className="text-fg-muted">Challan no. (CIN)</span>
             <input value={challan.number} onChange={e => setChallan({ ...challan, number: e.target.value })} className={inputClass} /></label>
@@ -379,14 +417,14 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         </div>
       )}
 
-      <ExpenseBillForm
+      {!readOnly && <ExpenseBillForm
         societyId={societyId}
         vendors={vendors}
         categories={categories.filter(c => c.is_active)}
         requiredApprovals={requiredApprovals}
         onVendorsChanged={load}
         onCreated={done}
-      />
+      />}
 
       <div className="flex flex-wrap gap-1.5">
         {([['all', 'All'], ['approval', 'Needs approval'], ['to_pay', 'To pay'], ['invoice_pending', 'Invoice pending'], ['paid', 'Paid']] as [Filter, string][])
@@ -396,7 +434,9 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         ))}
       </div>
 
-      {shown.length === 0 ? (
+      {shown.length === 0 && listLoading ? (
+        <div className="flex justify-center py-10"><Loader2 className="w-5 h-5 animate-spin text-fg-subtle" /></div>
+      ) : shown.length === 0 ? (
         <EmptyState icon={Receipt} title={expenses.length ? 'Nothing here' : 'No Expenses Logged'} description="Add a bill above: type the details, or upload the invoice to fill them in." />
       ) : (
         <div className="space-y-2">
@@ -423,6 +463,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                     </div>
                     <div className="font-semibold text-fg text-sm truncate flex items-center gap-2">
                       {exp.title}
+                      {exp.yearTag && <span className="px-1.5 py-px rounded-full text-xs font-semibold bg-warning-soft text-warning">{exp.yearTag}</span>}
                       {exp.expense_type === 'capital' && <span className="px-1.5 py-px rounded-full text-xs font-semibold uppercase bg-brand-soft text-brand" title={assetTypeLabel(exp.asset_account_code)}>Asset</span>}
                       {exp.invoice_status === 'pending' && <span className="px-1.5 py-px rounded-full text-xs font-semibold uppercase bg-warning-soft text-warning">Invoice pending</span>}
                       {exp.invoice_status === 'none' && <span className="px-1.5 py-px rounded-full text-xs font-semibold uppercase bg-surface-muted text-fg">No invoice</span>}

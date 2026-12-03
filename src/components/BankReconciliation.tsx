@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { canUnlinkLine, parseBankStatement, ParsedStatement, suggestionButtonText } from '../lib/bank-statement';
 import { notify } from '../lib/notify';
+import { usePeriodOptional } from '../context/PeriodContext';
+import { fetchAll } from '../lib/fetch-all';
+import { isOpenBankLine, mergePeriodAndPending } from '../lib/pending';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../lib/banks';
 import { comesThroughBank, type PaymentMethod } from '../lib/payment-details';
 import { Banner } from './Banner';
@@ -13,6 +16,7 @@ import { ArrowDownLeft, ArrowUpRight, CheckCircle2, EyeOff, FileUp, Landmark, Li
 
 interface BankAccount { id: string; bank_name: string; account_number: string; ifsc_code: string; branch_name: string; is_primary: boolean; current_balance: number; ledger_id: string }
 interface Line {
+  yearTag?: string;
   id: string;
   transaction_date: string;
   description: string;
@@ -67,6 +71,13 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Inside a period: the period's statement lines plus older lines still open (tagged); without one, the latest 500
+  const periodState = usePeriodOptional();
+  const from = periodState?.period.from ?? null;
+  const to = periodState?.period.to ?? null;
+  const readOnly = !!periodState?.readOnly;
+  const [capped, setCapped] = useState(false);
+  const loadSeq = useRef(0);
 
   const loadAccounts = useCallback(async () => {
     if (!supabase) return;
@@ -86,38 +97,63 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
 
   const loadLines = useCallback(async () => {
     if (!supabase || !accountId) return;
-    const [sRes, lRes, pRes, vRes, cRes] = await Promise.all([
-      supabase.rpc('bank_reconciliation_summary', { p_bank_account_id: accountId }),
-      supabase.from('bank_transactions')
-        .select(`id, transaction_date, description, reference_number, type, amount, running_balance, match_kind, match_method, match_note,
+    const db = supabase;
+    // only the latest load may write state: a slower, older period must not overwrite a newer one
+    const seq = ++loadSeq.current;
+    try {
+      const lineSelect = `id, transaction_date, description, reference_number, type, amount, running_balance, match_kind, match_method, match_note,
                  suggested_kind, suggested_id,
                  payment:reconciled_payment_id (payment_number, status, transaction_reference_utr, unit:unit_id (unit_number)),
                  vendor_payment:reconciled_vendor_payment_id (payment_number, expense:expense_id (title)),
-                 challan:reconciled_challan_id (challan_number)`)
-        .eq('bank_account_id', accountId).order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).limit(500),
-      // cash never comes through the bank, so it is no candidate for a credit (link_bank_line refuses it)
-      supabase.from('payments').select('id, payment_number, amount, payment_date, transaction_reference_utr, payment_method, unit:unit_id (unit_number)')
-        .eq('society_id', societyId).in('status', ['pending_verification', 'verified']).neq('payment_method', 'cash')
-        .order('payment_date', { ascending: false }).limit(1000),
-      supabase.from('vendor_payments').select('id, payment_number, amount, paid_on, reference, expense:expense_id (title)')
-        .eq('society_id', societyId).eq('status', 'recorded').order('paid_on', { ascending: false }).limit(500),
-      supabase.from('tds_challans').select('id, challan_number, amount, paid_on').eq('society_id', societyId).order('paid_on', { ascending: false }).limit(200),
-    ]);
-    if (sRes.error) setError(sRes.error.message);
-    else setSummary(sRes.data as Summary);
-    setLines((lRes.data ?? []) as unknown as Line[]);
-    type P = { id: string; payment_number: string; amount: number; payment_date: string; transaction_reference_utr: string; payment_method: PaymentMethod; unit: { unit_number: string } | null };
-    type V = { id: string; payment_number: string; amount: number; paid_on: string; reference: string | null; expense: { title: string } | null };
-    type C = { id: string; challan_number: string; amount: number; paid_on: string };
-    setCandidates([
-      ...((pRes.data ?? []) as unknown as P[]).filter(p => comesThroughBank(p.payment_method)).map(p => ({ kind: 'payment' as const, id: p.id, amount: Number(p.amount), date: p.payment_date,
-        label: `Flat ${p.unit?.unit_number ?? '—'} · ${p.payment_number} · UTR ${p.transaction_reference_utr}` })),
-      ...((vRes.data ?? []) as unknown as V[]).map(v => ({ kind: 'vendor_payment' as const, id: v.id, amount: Number(v.amount), date: v.paid_on,
-        label: `${v.payment_number} · ${v.expense?.title ?? 'Vendor'}${v.reference ? ` · ${v.reference}` : ''}` })),
-      ...((cRes.data ?? []) as C[]).map(c => ({ kind: 'tds_challan' as const, id: c.id, amount: Number(c.amount), date: c.paid_on,
-        label: `TDS challan ${c.challan_number}` })),
-    ]);
-  }, [accountId, societyId]);
+                 challan:reconciled_challan_id (challan_number)`;
+      const linesPromise = from && to
+        ? Promise.all([
+            fetchAll<Line>(async (x, y) => (await db.from('bank_transactions').select(lineSelect).eq('bank_account_id', accountId)
+              .gte('transaction_date', from).lte('transaction_date', to)
+              .order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).range(x, y)) as never),
+            fetchAll<Line>(async (x, y) => (await db.from('bank_transactions').select(lineSelect).eq('bank_account_id', accountId)
+              .is('match_kind', null).lt('transaction_date', from)
+              .order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).range(x, y)) as never),
+          ]).then(([inRes, oldRes]) => ({
+            error: inRes.error ?? oldRes.error,
+            data: mergePeriodAndPending(inRes.data ?? [], (oldRes.data ?? []).filter(isOpenBankLine), l => l.transaction_date, { from, to }),
+            capped: false,
+          }))
+        : Promise.resolve(db.from('bank_transactions').select(lineSelect).eq('bank_account_id', accountId)
+            .order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).limit(500))
+            .then(r => ({ error: r.error, data: (r.data ?? []) as unknown as Line[], capped: (r.data ?? []).length === 500 }));
+      const [sRes, lRes, pRes, vRes, cRes] = await Promise.all([
+        db.rpc('bank_reconciliation_summary', { p_bank_account_id: accountId }),
+        linesPromise,
+        // cash never comes through the bank, so it is no candidate for a credit (link_bank_line refuses it)
+        db.from('payments').select('id, payment_number, amount, payment_date, transaction_reference_utr, payment_method, unit:unit_id (unit_number)')
+          .eq('society_id', societyId).in('status', ['pending_verification', 'verified']).neq('payment_method', 'cash')
+          .order('payment_date', { ascending: false }).limit(1000),
+        db.from('vendor_payments').select('id, payment_number, amount, paid_on, reference, expense:expense_id (title)')
+          .eq('society_id', societyId).eq('status', 'recorded').order('paid_on', { ascending: false }).limit(500),
+        db.from('tds_challans').select('id, challan_number, amount, paid_on').eq('society_id', societyId).order('paid_on', { ascending: false }).limit(200),
+      ]);
+      if (seq !== loadSeq.current) return;
+      if (sRes.error) setError(sRes.error.message);
+      else setSummary(sRes.data as Summary);
+      if (lRes.error) setError(lRes.error.message);
+      setLines(lRes.data);
+      setCapped(lRes.capped);
+      type P = { id: string; payment_number: string; amount: number; payment_date: string; transaction_reference_utr: string; payment_method: PaymentMethod; unit: { unit_number: string } | null };
+      type V = { id: string; payment_number: string; amount: number; paid_on: string; reference: string | null; expense: { title: string } | null };
+      type C = { id: string; challan_number: string; amount: number; paid_on: string };
+      setCandidates([
+        ...((pRes.data ?? []) as unknown as P[]).filter(p => comesThroughBank(p.payment_method)).map(p => ({ kind: 'payment' as const, id: p.id, amount: Number(p.amount), date: p.payment_date,
+          label: `Flat ${p.unit?.unit_number ?? '—'} · ${p.payment_number} · UTR ${p.transaction_reference_utr}` })),
+        ...((vRes.data ?? []) as unknown as V[]).map(v => ({ kind: 'vendor_payment' as const, id: v.id, amount: Number(v.amount), date: v.paid_on,
+          label: `${v.payment_number} · ${v.expense?.title ?? 'Vendor'}${v.reference ? ` · ${v.reference}` : ''}` })),
+        ...((cRes.data ?? []) as C[]).map(c => ({ kind: 'tds_challan' as const, id: c.id, amount: Number(c.amount), date: c.paid_on,
+          label: `TDS challan ${c.challan_number}` })),
+      ]);
+    } catch (err) {
+      if (seq === loadSeq.current) setError(err instanceof Error ? err.message : 'Could not load the statement lines');
+    }
+  }, [accountId, societyId, from, to]);
 
   useEffect(() => {
     loadAccounts();
@@ -128,7 +164,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
 
   const candidateById = useMemo(() => new Map(candidates.map(c => [c.id, c])), [candidates]);
   const shown = lines.filter(l => {
-    if (filter === 'open') return !l.match_kind;
+    if (filter === 'open') return isOpenBankLine(l);
     if (filter === 'suggested') return !l.match_kind && l.suggested_id;
     if (filter === 'matched') return l.match_kind && l.match_kind !== 'ignored';
     if (filter === 'ignored') return l.match_kind === 'ignored';
@@ -364,7 +400,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
             </div>
           )}
 
-          {canManage && (
+          {canManage && !readOnly && (
             <div className="p-4 rounded-xl bg-surface border border-dashed border-border-strong space-y-3">
               <label className="flex flex-wrap items-center gap-3 cursor-pointer">
                 <span className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold"><FileUp className="w-3.5 h-3.5" /> Upload statement</span>
@@ -404,10 +440,10 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
 
           <div role="tablist" className="flex flex-wrap gap-1 p-1 rounded-xl bg-surface border border-border w-fit">
             {([
-              ['open', `Open (${(summary?.open_credits ?? 0) + (summary?.open_debits ?? 0)})`],
-              ['suggested', `Suggested (${summary?.suggested ?? 0})`],
-              ['matched', `Matched (${summary?.matched ?? 0})`],
-              ['ignored', `No match needed (${summary?.ignored ?? 0})`],
+              ['open', `Open (${from ? lines.filter(isOpenBankLine).length : (summary?.open_credits ?? 0) + (summary?.open_debits ?? 0)})`],
+              ['suggested', `Suggested (${from ? lines.filter(l => !l.match_kind && l.suggested_id).length : summary?.suggested ?? 0})`],
+              ['matched', `Matched (${from ? lines.filter(l => l.match_kind && l.match_kind !== 'ignored').length : summary?.matched ?? 0})`],
+              ['ignored', `No match needed (${from ? lines.filter(l => l.match_kind === 'ignored').length : summary?.ignored ?? 0})`],
               ['all', 'All'],
             ] as const).map(([k, label]) => (
               <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
@@ -436,7 +472,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                         {l.type === 'credit' ? <ArrowDownLeft className="w-4 h-4 text-success shrink-0" /> : <ArrowUpRight className="w-4 h-4 text-danger shrink-0" />}
                         <div className="min-w-0">
                           <div className="text-fg break-words">{l.description}</div>
-                          <div className="text-fg-subtle">{fmtDate(l.transaction_date)}{l.reference_number && ` · ref ${l.reference_number}`}</div>
+                          <div className="text-fg-subtle">{fmtDate(l.transaction_date)}{l.reference_number && ` · ref ${l.reference_number}`}{l.yearTag && <> · <span className="text-warning">{l.yearTag}</span></>}</div>
                         </div>
                       </div>
                       <div className={`font-semibold text-sm ${l.type === 'credit' ? 'text-success' : 'text-danger'}`}>{l.type === 'credit' ? '+' : '−'}{formatINR(l.amount)}</div>
@@ -513,7 +549,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                   </div>
                 );
               })}
-              {lines.length === 500 && <p className="text-fg-subtle">Showing the latest 500 lines.</p>}
+              {capped && <p className="text-fg-subtle">Showing the latest 500 lines.</p>}
             </div>
           )}
         </>

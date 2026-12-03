@@ -30,7 +30,8 @@ import { Briefcase, FileSpreadsheet, Landmark, ReceiptIndianRupee as Receipt, Fo
 import { LogoutEverywhereButton } from '../../components/SignOutMenu';
 import { Logo } from '../../components/ui/Logo';
 import { Badge } from '../../components/ui/Badge';
-import { PeriodProvider } from '../../context/PeriodContext';
+import { PeriodProvider, usePeriodOptional } from '../../context/PeriodContext';
+import { loadPeriodExpenses } from '../../lib/period-expenses';
 import { PeriodButton } from '../../components/PeriodButton';
 import { PeriodLine } from '../../components/PeriodStrip';
 import { Button } from '../../components/ui/Button';
@@ -249,28 +250,42 @@ export const ProfessionalDashboardPage: React.FC = () => {
   return activeSociety && user ? <PeriodProvider societyId={activeSociety.id} userId={user.id}>{shell}</PeriodProvider> : shell;
 };
 
-type ExpenseRow = Expense & { vendors: { name: string; gstin: string | null } | null };
+type ExpenseRow = Expense & { vendors: { name: string; gstin: string | null } | null; yearTag?: string };
 
 const ExpensesReadOnly: React.FC<{ societyId: string }> = ({ societyId }) => {
   const [rows, setRows] = useState<ExpenseRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // Inside a period: the period's bills plus older ones still waiting (tagged); without one, the latest 300
+  const periodState = usePeriodOptional();
+  const from = periodState?.period.from ?? null;
+  const to = periodState?.period.to ?? null;
 
   useEffect(() => {
     if (!supabase) return;
+    const db = supabase;
+    let cancelled = false;
     setLoading(true);
-    supabase
-      .from('expenses')
-      .select('*, vendors (name, gstin)')
-      .eq('society_id', societyId)
-      .order('invoice_date', { ascending: false, nullsFirst: false })
-      .limit(300)
-      .then(({ data }) => {
-        setRows(((data ?? []) as unknown) as ExpenseRow[]);
-        setLoading(false);
-      });
-  }, [societyId]);
+    (async () => {
+      try {
+        if (from && to) {
+          const res = await loadPeriodExpenses<ExpenseRow>(db, societyId, '*, vendors (name, gstin)', { from, to });
+          if (!cancelled) setRows(res.data);
+        } else {
+          const { data } = await db.from('expenses').select('*, vendors (name, gstin)').eq('society_id', societyId)
+            .order('invoice_date', { ascending: false, nullsFirst: false }).limit(300);
+          if (!cancelled) setRows(((data ?? []) as unknown) as ExpenseRow[]);
+        }
+      } catch {
+        if (!cancelled) setRows([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [societyId, from, to]);
 
-  const live = rows.filter(r => r.status === 'approved' || r.status === 'paid');
+  // the cards are the period's own bills; older ones listed for follow-up belong to their own year
+  const live = rows.filter(r => !r.yearTag && (r.status === 'approved' || r.status === 'paid'));
   const totals = live.reduce((a, r) => ({ gst: a.gst + Number(r.gst_amount), tds: a.tds + Number(r.tds_deducted ?? 0) }), { gst: 0, tds: 0 });
 
   if (!loading && rows.length === 0) {
@@ -294,7 +309,7 @@ const ExpensesReadOnly: React.FC<{ societyId: string }> = ({ societyId }) => {
                 <td className="p-2"><div className="text-fg">{r.vendors?.name ?? r.payee_name ?? '—'}</div><div className="font-mono text-xs text-fg-subtle">{r.vendors?.gstin ?? 'No GSTIN'}</div></td>
                 <td className="p-2">
                   {r.invoice_status === 'none' ? 'No invoice (voucher)' : r.invoice_status === 'pending' ? <span className="text-warning">Invoice pending</span> : r.invoice_number ?? '—'}
-                  <div className="text-fg-subtle">{r.invoice_date ?? ''}{r.expense_type === 'capital' ? ' · asset' : ''}</div>
+                  <div className="text-fg-subtle">{r.invoice_date ?? ''}{r.expense_type === 'capital' ? ' · asset' : ''}{r.yearTag && <> <span className="text-warning">{r.yearTag}</span></>}</div>
                 </td>
                 <td className="p-2 text-right">{formatINR(r.subtotal)}</td>
                 <td className="p-2 text-right">{formatINR(r.gst_amount)}{r.gst_claimable && <div className="text-xs text-success">ITC</div>}</td>

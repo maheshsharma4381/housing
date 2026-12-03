@@ -1,11 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { fetchBankLedgers, type BankLedger } from '../lib/banks';
 import { formatINR } from '../lib/inr';
 import { Banner } from './Banner';
 import { useEntryGuard } from '../context/useEntryGuard';
+import { usePeriodOptional } from '../context/PeriodContext';
+import { fetchAll } from '../lib/fetch-all';
+import { fyFor, fyLabel } from '../lib/period';
 import { EmptyState } from './EmptyState';
 import { CheckCircle2, Loader2, Plus, Scale, Trash2, XCircle } from 'lucide-react';
 
@@ -15,6 +18,7 @@ type MoveType = 'payment' | 'vendor_payment' | 'tds_challan';
 interface MoveEntry { id: string; number: string; date: string; amount: number; bankId: string }
 
 interface Proposal {
+  yearTag?: string;
   id: string;
   proposal_number: string;
   kind: 'journal' | 'capitalise' | 'year_lock' | 'bank_move';
@@ -69,19 +73,43 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Inside a period: the period's proposals (by their entry date) plus every proposal still waiting for a decision, tagged
+  // when it falls outside the period; without one, the latest 200
+  const periodState = usePeriodOptional();
+  const from = periodState?.period.from ?? null;
+  const to = periodState?.period.to ?? null;
+  const readOnly = !!periodState?.readOnly;
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
     if (!supabase) return;
+    const db = supabase;
+    const seq = ++loadSeq.current;
+    const sel = '*, proposer:proposed_by (full_name), decider:decided_by (full_name)';
+    const proposalsPromise: Promise<{ data: Proposal[]; error: { message: string } | null }> = from && to
+      ? Promise.all([
+          fetchAll<Proposal>(async (a, b) => (await db.from('adjustment_proposals').select(sel).eq('society_id', societyId)
+            .gte('entry_date', from).lte('entry_date', to).order('proposed_at', { ascending: false }).order('id').range(a, b)) as never),
+          fetchAll<Proposal>(async (a, b) => (await db.from('adjustment_proposals').select(sel).eq('society_id', societyId)
+            .eq('status', 'pending').order('proposed_at', { ascending: false }).order('id').range(a, b)) as never),
+        ]).then(([inRes, waitRes]) => {
+          const seen = new Set((inRes.data ?? []).map(p => p.id));
+          const older = (waitRes.data ?? []).filter(p => p.status === 'pending' && !seen.has(p.id) && !(p.entry_date >= from && p.entry_date <= to))
+            .map(p => ({ ...p, yearTag: fyLabel(fyFor(p.entry_date)) }));
+          return { data: [...(inRes.data ?? []), ...older], error: inRes.error ?? waitRes.error };
+        })
+      : Promise.resolve(db.from('adjustment_proposals').select(sel).eq('society_id', societyId).order('proposed_at', { ascending: false }).limit(200))
+          .then(r => ({ data: ((r.data ?? []) as unknown) as Proposal[], error: r.error }));
     const [pRes, aRes, eRes, tRes] = await Promise.all([
-      supabase.from('adjustment_proposals').select('*, proposer:proposed_by (full_name), decider:decided_by (full_name)')
-        .eq('society_id', societyId).order('proposed_at', { ascending: false }).limit(200),
+      proposalsPromise,
       supabase.rpc('chart_of_accounts', { p_society_id: societyId }),
       supabase.from('expenses').select('id, expense_number, title, subtotal, gst_amount, gst_claimable, invoice_date')
         .eq('society_id', societyId).eq('expense_type', 'revenue').in('status', ['approved', 'paid'])
         .order('created_at', { ascending: false }).limit(300),
       supabase.rpc('asset_ledgers', { p_society_id: societyId }),
     ]);
+    if (seq !== loadSeq.current) return;
     if (pRes.error) setError(pRes.error.message);
-    setProposals((pRes.data ?? []) as unknown as Proposal[]);
+    setProposals(pRes.data);
     // Ledgers kept by their own register (members, vendors, advances, fixed assets) come back with adjustable = false
     const ledgers = ((aRes.data as { ledgers?: ChartLedgerRow[] } | null)?.ledgers ?? []);
     setAccounts(ledgers.map(l => ({ code: l.code, name: l.name, type: l.nature, is_active: l.is_active, adjustable: l.adjustable })));
@@ -89,7 +117,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
     const types = (tRes.data ?? []) as { code: string; name: string }[];
     setAssetTypes(types);
     setCap(c => (c.asset ? c : { ...c, asset: types[0]?.code ?? '' }));
-  }, [societyId]);
+  }, [societyId, from, to]);
 
   useEffect(() => {
     load();
@@ -194,7 +222,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{notice}</Banner>
 
-      {canPropose && (
+      {canPropose && !readOnly && (
         <form onSubmit={submit} className="p-4 rounded-xl bg-surface border border-border space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-fg">Propose an adjustment</div>
@@ -284,7 +312,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
               <div key={p.id} className="p-4 rounded-xl bg-surface border border-border space-y-2">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-mono text-fg-muted">{p.proposal_number} · {p.kind === 'year_lock' ? `lock the books up to ${new Date(`${p.entry_date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : `${p.entry_date} · ${p.kind === 'capitalise' ? 'move expense to assets' : p.kind === 'bank_move' ? 'move to another bank' : 'journal'}`}</div>
+                    <div className="font-mono text-fg-muted">{p.proposal_number}{p.yearTag && <span className="ml-1 px-1.5 py-px rounded-full text-xs font-semibold bg-warning-soft text-warning">{p.yearTag}</span>} · {p.kind === 'year_lock' ? `lock the books up to ${new Date(`${p.entry_date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : `${p.entry_date} · ${p.kind === 'capitalise' ? 'move expense to assets' : p.kind === 'bank_move' ? 'move to another bank' : 'journal'}`}</div>
                     <div className="font-semibold text-fg text-sm">{p.reason}</div>
                     <div className="text-fg-subtle">by {mine ? 'you' : p.proposer?.full_name ?? 'CA'} · {new Date(p.proposed_at).toLocaleDateString('en-IN')}</div>
                   </div>

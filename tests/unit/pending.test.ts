@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { expenseDate, isPendingBill, isPendingExpense, isPendingPayment, mergePeriodAndPending, periodTotals } from '../../src/lib/pending.ts';
+import { expenseDate, expensePeriodFilter, isOpenBankLine, isPendingBill, isPendingExpense, isPendingPayment, mergePeriodAndPending, periodTotals } from '../../src/lib/pending.ts';
 
 test('pending rules', () => {
   assert.equal(isPendingBill({ status: 'partially_paid' }), true);
@@ -34,4 +34,18 @@ test('period totals: billed and collected are the period; outstanding also count
     { yearTag: 'FY 2024-25', total_amount: 900, amount_paid: 0, balance_due: 900 },
   ]);
   assert.deepEqual(t, { billed: 2000, collected: 1400, outstanding: 1500, olderOutstanding: 900 });
+});
+
+test('vendor bill period filter: invoice date in range, or dateless bills by approval or creation in range (IST)', () => {
+  const f = expensePeriodFilter({ from: '2026-04-01', to: '2027-03-31' });
+  assert.equal(f,
+    'and(invoice_date.gte.2026-04-01,invoice_date.lte.2027-03-31),' +
+    'and(invoice_date.is.null,approved_at.gte.2026-04-01T00:00:00+05:30,approved_at.lte.2027-03-31T23:59:59+05:30),' +
+    'and(invoice_date.is.null,created_at.gte.2026-04-01T00:00:00+05:30,created_at.lte.2027-03-31T23:59:59+05:30)');
+});
+
+test('bank lines: only a line with no match is still open', () => {
+  assert.equal(isOpenBankLine({ match_kind: null }), true);
+  assert.equal(isOpenBankLine({ match_kind: 'ignored' }), false);
+  assert.equal(isOpenBankLine({ match_kind: 'payment' }), false);
 });

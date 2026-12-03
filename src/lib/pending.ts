@@ -54,3 +54,17 @@ export function periodTotals(rows: { yearTag?: string; status?: BillStatus; tota
   }
   return t;
 }
+
+/** PostgREST `or` filter for the vendor bills of a period: by invoice date, else (no invoice date) by approval or creation date, India time. */
+export function expensePeriodFilter(p: Period): string {
+  const a = `${p.from}T00:00:00+05:30`;
+  const b = `${p.to}T23:59:59+05:30`;
+  return `and(invoice_date.gte.${p.from},invoice_date.lte.${p.to}),`
+    + `and(invoice_date.is.null,approved_at.gte.${a},approved_at.lte.${b}),`
+    + `and(invoice_date.is.null,created_at.gte.${a},created_at.lte.${b})`;
+}
+
+/** A bank statement line still waiting for a match (the Open tab). */
+export function isOpenBankLine(l: { match_kind: string | null }): boolean {
+  return !l.match_kind;
+}
