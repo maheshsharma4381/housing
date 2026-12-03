@@ -30965,11 +30965,13 @@ REVOKE ALL ON FUNCTION public.trg_bill_type_ledger() FROM PUBLIC, anon, authenti
 --      has not run yet. society_is_writable() is false for it unless the
 --      caller is the platform admin, a system job (cron, migrations, service
 --      role) or an exempt function that set sahvaas.plan_guard = 'off' for its
---      transaction. One trigger, a_plan_guard (BEFORE INSERT OR UPDATE),
---      sits on every society table: societies, every table with a society_id
---      (except the platform and log tables) and every table that hangs off one
---      of those through a foreign key (except the "seen" marks). DELETE is not
---      guarded. Features are off while lapsed; reading follows the last plan
+--      transaction. One trigger, a_plan_guard (BEFORE INSERT OR UPDATE OR
+--      DELETE), sits on every society table: societies, every table with a
+--      society_id (except the platform and log tables) and every table that
+--      hangs off one of those through a foreign key (except the "seen" marks).
+--      View-only means nothing changes, deleting included (ruling N2); the
+--      platform admin still deletes (a whole society too: its cascades pass).
+--      Features are off while lapsed; reading follows the last plan
 --      (society_can_view_feature), so the CA, the auditor and the TDS
 --      register still read.
 --   B. No Free plan: the trial (trial_days, 0 = none), then view-only until a
@@ -31020,20 +31022,31 @@ GRANT EXECUTE ON FUNCTION public.society_is_writable(UUID) TO authenticated;
 -- ============================================================================
 -- A2. THE GUARD
 -- ============================================================================
--- A row of societies (its id) or of a table with society_id
+-- A row of societies (its id) or of a table with society_id; the old row when it is deleted
 CREATE OR REPLACE FUNCTION public.trg_plan_guard()
 RETURNS TRIGGER AS $$
 DECLARE
     v_society UUID;
 BEGIN
     IF TG_TABLE_NAME = 'societies' THEN
-        v_society := NEW.id;
+        IF TG_OP = 'DELETE' THEN
+            v_society := OLD.id;
+        ELSE
+            v_society := NEW.id;
+        END IF;
     END IF;
     IF TG_TABLE_NAME <> 'societies' THEN
-        v_society := NEW.society_id;
+        IF TG_OP = 'DELETE' THEN
+            v_society := OLD.society_id;
+        ELSE
+            v_society := NEW.society_id;
+        END IF;
     END IF;
     IF v_society IS NOT NULL AND NOT society_is_writable(v_society) THEN
         RAISE EXCEPTION 'This society''s Sahvaas plan has ended. The committee can choose a plan in Plan & billing.';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
     END IF;
     RETURN NEW;
 END;
@@ -31041,18 +31054,22 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.trg_plan_guard() FROM PUBLIC, anon, authenticated;
 
 -- A row of a table without society_id: the society of its parent row (TG_ARGV[0] the parent table,
--- TG_ARGV[1] the foreign-key column). Security definer, so a parent row the writer cannot see still counts.
+-- TG_ARGV[1] the foreign-key column). Security definer, so a parent row the writer cannot see still counts. A row
+-- deleted together with its parent (a cascade) finds no parent and passes: the parent's own delete was checked.
 CREATE OR REPLACE FUNCTION public.trg_plan_guard_via()
 RETURNS TRIGGER AS $$
 DECLARE
     v_society UUID;
-    v_ref TEXT := to_jsonb(NEW) ->> TG_ARGV[1];
+    v_ref TEXT := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END ->> TG_ARGV[1];
 BEGIN
     IF v_ref IS NOT NULL THEN
         EXECUTE format('SELECT society_id FROM %I WHERE id = $1', TG_ARGV[0]) INTO v_society USING v_ref::uuid;
     END IF;
     IF v_society IS NOT NULL AND NOT society_is_writable(v_society) THEN
         RAISE EXCEPTION 'This society''s Sahvaas plan has ended. The committee can choose a plan in Plan & billing.';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
     END IF;
     RETURN NEW;
 END;
@@ -31072,7 +31089,7 @@ DECLARE
     r RECORD;
 BEGIN
     DROP TRIGGER IF EXISTS a_plan_guard ON public.societies;
-    CREATE TRIGGER a_plan_guard BEFORE INSERT OR UPDATE ON public.societies
+    CREATE TRIGGER a_plan_guard BEFORE INSERT OR UPDATE OR DELETE ON public.societies
         FOR EACH ROW EXECUTE FUNCTION public.trg_plan_guard();
 
     FOR r IN
@@ -31085,7 +31102,7 @@ BEGIN
         ORDER BY c.relname
     LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS a_plan_guard ON public.%I', r.relname);
-        EXECUTE format('CREATE TRIGGER a_plan_guard BEFORE INSERT OR UPDATE ON public.%I '
+        EXECUTE format('CREATE TRIGGER a_plan_guard BEFORE INSERT OR UPDATE OR DELETE ON public.%I '
                        'FOR EACH ROW EXECUTE FUNCTION public.trg_plan_guard()', r.relname);
     END LOOP;
 
@@ -31109,7 +31126,7 @@ BEGIN
         ORDER BY c.relname, con.conname
     LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS a_plan_guard ON public.%I', r.child);
-        EXECUTE format('CREATE TRIGGER a_plan_guard BEFORE INSERT OR UPDATE ON public.%I '
+        EXECUTE format('CREATE TRIGGER a_plan_guard BEFORE INSERT OR UPDATE OR DELETE ON public.%I '
                        'FOR EACH ROW EXECUTE FUNCTION public.trg_plan_guard_via(%L, %L)', r.child, r.parent, r.col);
     END LOOP;
 END
@@ -31215,12 +31232,14 @@ REVOKE ALL ON FUNCTION public.tds_register(UUID, DATE, DATE) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.tds_register(UUID, DATE, DATE) TO authenticated;
 
 -- ============================================================================
--- A4. FILES: A LAPSED SOCIETY'S FOLDERS TAKE NO NEW OR CHANGED FILES
+-- A4. FILES: A LAPSED SOCIETY'S FOLDERS TAKE NO NEW, CHANGED OR DELETED FILES
 -- ============================================================================
 -- The buckets whose first folder is the society (society-files/<society>/…, staff-files/<society>/…,
--- request-files/<society>/…). Restrictive: on top of each bucket's own upload rules. Deleting is not guarded.
+-- request-files/<society>/…). Restrictive: on top of each bucket's own upload and delete rules (ruling N2: a delete
+-- in a lapsed society's folder finds no file).
 DROP POLICY IF EXISTS "society folders: plan guard (insert)" ON storage.objects;
 DROP POLICY IF EXISTS "society folders: plan guard (update)" ON storage.objects;
+DROP POLICY IF EXISTS "society folders: plan guard (delete)" ON storage.objects;
 CREATE POLICY "society folders: plan guard (insert)" ON storage.objects
     AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK (
         bucket_id IS DISTINCT FROM 'society-files' AND bucket_id IS DISTINCT FROM 'staff-files'
@@ -31235,6 +31254,12 @@ CREATE POLICY "society folders: plan guard (update)" ON storage.objects
         OR public.society_is_writable(public.storage_society_id(name))
     )
     WITH CHECK (
+        bucket_id IS DISTINCT FROM 'society-files' AND bucket_id IS DISTINCT FROM 'staff-files'
+        AND bucket_id IS DISTINCT FROM 'request-files'
+        OR public.society_is_writable(public.storage_society_id(name))
+    );
+CREATE POLICY "society folders: plan guard (delete)" ON storage.objects
+    AS RESTRICTIVE FOR DELETE TO authenticated USING (
         bucket_id IS DISTINCT FROM 'society-files' AND bucket_id IS DISTINCT FROM 'staff-files'
         AND bucket_id IS DISTINCT FROM 'request-files'
         OR public.society_is_writable(public.storage_society_id(name))
@@ -31543,7 +31568,11 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.start_trial(UUID) FROM PUBLIC, anon, authenticated;
 
 -- from 015_saas_billing.sql; + the guard is off for the rest of the society's creation (membership, settings,
--- accounts): with trial_days = 0 the society is view-only from its first row. create_society puts it back.
+-- accounts): with trial_days = 0 the society is view-only from its first row.
+-- NOTE: this trigger turns sahvaas.plan_guard off and does NOT put it back: the flag stays off for the rest of the
+-- transaction. That is safe only because a society row is inserted by create_society (which puts the previous value
+-- back before it returns) or by the platform admin / a system call (never refused by the guard anyway). Any new way
+-- of inserting a society must put the flag back the same way.
 CREATE OR REPLACE FUNCTION public.trg_society_start_trial()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -31776,8 +31805,26 @@ GRANT EXECUTE ON FUNCTION public.choose_plan(UUID, TEXT, TEXT) TO authenticated;
 -- ============================================================================
 -- B5. PAYING: THE SOCIETY OPENS AT ONCE
 -- ============================================================================
+-- The society's unpaid plan invoices (new, renewal, upgrade), except p_keep, are cancelled when a plan is paid or
+-- given: none of them can be paid afterwards (paying an old renewal would roll the period back).
+CREATE OR REPLACE FUNCTION public.void_open_plan_invoices(p_society_id UUID, p_keep UUID DEFAULT NULL)
+RETURNS INT AS $$
+DECLARE
+    v_n INT;
+BEGIN
+    UPDATE platform_invoices SET status = 'void'
+    WHERE society_id = p_society_id AND status = 'issued' AND kind IN ('new', 'renewal', 'upgrade')
+      AND id IS DISTINCT FROM p_keep;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    RETURN v_n;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.void_open_plan_invoices(UUID, UUID) FROM PUBLIC, anon, authenticated;
+
 -- from 015_saas_billing.sql; + exempt from the guard (the society's status mirror and its Sahvaas draft bill),
--- also from the gateway webhook (no user); a lapsed society becomes active
+-- also from the gateway webhook (no user); a lapsed society becomes active; a cancelled (void) invoice is never paid:
+-- a gateway payment that lands on one is kept on the invoice for the platform admin and changes nothing else; paying a
+-- new or renewal invoice cancels the society's other unpaid plan invoices
 CREATE OR REPLACE FUNCTION public.apply_platform_invoice_payment(
     p_invoice_id UUID, p_method TEXT, p_reference TEXT, p_paid_on DATE, p_gateway_payment_id TEXT DEFAULT NULL
 )
@@ -31796,6 +31843,21 @@ BEGIN
         PERFORM set_config('sahvaas.plan_guard', v_guard, true);
         RETURN jsonb_build_object('status', 'paid', 'already', true);
     END IF;
+    IF v_inv.status = 'void' THEN
+        IF p_gateway_payment_id IS NULL THEN
+            RAISE EXCEPTION 'This invoice was cancelled.';
+        END IF;
+        -- the money has moved: keep it on record (Billing & Plans shows it) for the platform admin to refund or apply
+        UPDATE platform_invoices
+        SET paid_on = coalesce(p_paid_on, current_date), payment_method = p_method,
+            payment_reference = nullif(trim(coalesce(p_reference, '')), ''), gateway_payment_id = p_gateway_payment_id
+        WHERE id = p_invoice_id;
+        RAISE WARNING 'Gateway payment % landed on cancelled invoice % (society %): refund or apply it',
+            p_gateway_payment_id, v_inv.invoice_number, v_inv.society_id;
+        PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+        RETURN jsonb_build_object('status', 'void', 'already', false, 'invoice_number', v_inv.invoice_number,
+            'message', 'This invoice was cancelled. Your payment is recorded; Sahvaas will refund or adjust it.');
+    END IF;
 
     UPDATE platform_invoices
     SET status = 'paid', paid_on = coalesce(p_paid_on, current_date), payment_method = p_method,
@@ -31811,6 +31873,10 @@ BEGIN
             current_period_start = v_inv.period_start, current_period_end = v_inv.period_end,
             next_plan_id = NULL, unit_count = v_inv.billable_units, updated_at = timezone('utc'::text, now())
         WHERE society_id = v_inv.society_id;
+    END IF;
+    -- a plan period is paid: the other unpaid plan invoices (an old renewal, a replaced choice) are cancelled
+    IF v_inv.kind IN ('new', 'renewal') THEN
+        PERFORM void_open_plan_invoices(v_inv.society_id, p_invoice_id);
     END IF;
     -- (an old upgrade invoice paid after the society lapsed changes the plan, not the lapse)
     UPDATE societies SET subscription_status = 'active', updated_at = timezone('utc'::text, now())
@@ -31839,6 +31905,38 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.apply_platform_invoice_payment(UUID, TEXT, TEXT, DATE, TEXT) FROM PUBLIC, anon, authenticated;
+
+-- from 015_saas_billing.sql; + the same payment again answers with the invoice's status (a cancelled invoice stays void)
+CREATE OR REPLACE FUNCTION public.gateway_record_payment(
+    p_secret TEXT, p_invoice_id UUID, p_order_id TEXT, p_payment_id TEXT, p_amount_paise BIGINT
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_hash TEXT;
+    v_inv platform_invoices%ROWTYPE;
+BEGIN
+    SELECT value_sha256 INTO v_hash FROM platform_secrets WHERE key = 'gateway';
+    IF v_hash IS NULL OR sha256_hex(coalesce(p_secret, '')) <> v_hash THEN
+        RAISE EXCEPTION 'Not authorised';
+    END IF;
+    SELECT * INTO v_inv FROM platform_invoices WHERE id = p_invoice_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Invoice not found';
+    END IF;
+    IF v_inv.gateway_payment_id = p_payment_id THEN
+        RETURN jsonb_build_object('status', v_inv.status, 'already', true);
+    END IF;
+    IF v_inv.gateway_order_id IS NOT NULL AND v_inv.gateway_order_id <> p_order_id THEN
+        RAISE EXCEPTION 'Order does not match this invoice';
+    END IF;
+    IF p_amount_paise <> round(v_inv.total * 100) THEN
+        RAISE EXCEPTION 'Amount % paise does not match invoice total', p_amount_paise;
+    END IF;
+    RETURN apply_platform_invoice_payment(p_invoice_id, 'gateway', p_payment_id, current_date, p_payment_id);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.gateway_record_payment(TEXT, UUID, TEXT, TEXT, BIGINT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.gateway_record_payment(TEXT, UUID, TEXT, TEXT, BIGINT) TO anon, authenticated;
 
 -- ============================================================================
 -- B6. THE DAILY LIFECYCLE: VIEW-ONLY INSTEAD OF FREE
@@ -31923,7 +32021,9 @@ GRANT EXECUTE ON FUNCTION public.run_subscription_lifecycle(DATE) TO authenticat
 -- B7. THE PLAN SUMMARY
 -- ============================================================================
 -- from 052_manager_role.sql; + lapsed: 'Plan ended', the last plan's features to read (without the Manager), no ads;
--- the trial is called 'Trial'; open_invoice.moves_to_free_on is now view_only_on (the same date)
+-- the trial is called 'Trial'; open_invoice.moves_to_free_on is now view_only_on: the day the unpaid renewal of the
+-- current period makes the society view-only (as run_subscription_lifecycle counts it), whichever invoice is newest;
+-- null when no such renewal is open
 CREATE OR REPLACE FUNCTION public.society_plan(p_society_id UUID)
 RETURNS JSONB AS $$
 DECLARE
@@ -31933,6 +32033,7 @@ DECLARE
     v_trial BOOLEAN;
     v_lapsed BOOLEAN;
     v_inv platform_invoices%ROWTYPE;
+    v_view_only DATE;
     v_all TEXT[] := ARRAY['ca_portal', 'asset_register', 'gst_recon', 'tds_register', 'bank_match', 'tally_export', 'manager'];
 BEGIN
     IF NOT (is_platform_admin() OR is_committee_viewer(p_society_id)) THEN
@@ -31947,6 +32048,11 @@ BEGIN
     v_lapsed := society_is_lapsed(p_society_id);
     v_trial := NOT v_lapsed AND society_in_trial(p_society_id);
     SELECT * INTO v_inv FROM platform_invoices WHERE society_id = p_society_id AND status = 'issued' ORDER BY issued_on DESC LIMIT 1;
+    SELECT i.issued_on + coalesce(billing_setting('downgrade_days')::int, 30) + 1 INTO v_view_only
+    FROM platform_invoices i
+    WHERE i.society_id = p_society_id AND i.status = 'issued' AND i.kind = 'renewal'
+      AND i.period_start = v_sub.current_period_end + 1
+    ORDER BY i.issued_on LIMIT 1;
 
     RETURN jsonb_build_object(
         'plan_code', CASE WHEN v_lapsed THEN 'lapsed' WHEN v_trial AND v_sub.status = 'trial' THEN 'trial' ELSE v_plan.tier_code END,
@@ -31963,7 +32069,7 @@ BEGIN
             'id', v_inv.id, 'invoice_number', v_inv.invoice_number, 'total', v_inv.total, 'kind', v_inv.kind,
             'issued_on', v_inv.issued_on, 'due_on', v_inv.due_on, 'period_start', v_inv.period_start, 'period_end', v_inv.period_end,
             'overdue', v_inv.due_on < current_date,
-            'view_only_on', CASE WHEN v_inv.kind = 'renewal' THEN v_inv.issued_on + coalesce(billing_setting('downgrade_days')::int, 30) + 1 END
+            'view_only_on', v_view_only
         ) END
     );
 END;
@@ -32191,6 +32297,88 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.platform_announce(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.platform_announce(TEXT, TEXT, TEXT, TEXT) TO authenticated;
+
+-- from 010_launch.sql; + a lapsed society is not reopened by its status (it would work without a plan): the platform
+-- admin gives it a plan instead (platform_assign_plan); suspending and cancelling still work
+CREATE OR REPLACE FUNCTION public.platform_set_society_status(p_society_id UUID, p_status TEXT, p_reason TEXT DEFAULT NULL)
+RETURNS VOID AS $$
+DECLARE
+    v_old TEXT;
+BEGIN
+    IF NOT is_platform_admin() THEN
+        RAISE EXCEPTION 'Platform admin only';
+    END IF;
+    IF p_status NOT IN ('trial', 'active', 'suspended', 'cancelled') THEN
+        RAISE EXCEPTION 'Invalid status %', p_status;
+    END IF;
+    IF p_status IN ('suspended', 'cancelled') AND length(trim(coalesce(p_reason, ''))) = 0 THEN
+        RAISE EXCEPTION 'A reason is required to suspend or cancel a society';
+    END IF;
+    SELECT subscription_status INTO v_old FROM societies WHERE id = p_society_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Society not found';
+    END IF;
+    IF p_status IN ('trial', 'active') AND society_is_lapsed(p_society_id) THEN
+        RAISE EXCEPTION 'Assign a plan to reopen this society.';
+    END IF;
+
+    UPDATE societies
+    SET subscription_status = p_status,
+        is_active = p_status IN ('trial', 'active'),
+        updated_at = timezone('utc'::text, now())
+    WHERE id = p_society_id;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, old_value, new_value, reason)
+    VALUES (p_society_id, auth.uid(), 'platform.society_status', 'society', p_society_id::text,
+            jsonb_build_object('status', v_old), jsonb_build_object('status', p_status), p_reason);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.platform_set_society_status(UUID, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.platform_set_society_status(UUID, TEXT, TEXT) TO authenticated;
+
+-- from 010_launch.sql; + a lapsed or past-due society's unpaid plan invoices (its renewal, a plan it chose) are
+-- cancelled: the complimentary plan replaces them, and paying one later would change the plan again
+CREATE OR REPLACE FUNCTION public.platform_assign_plan(
+    p_society_id UUID, p_tier_code TEXT, p_billing_term TEXT DEFAULT 'annual', p_period_end DATE DEFAULT NULL
+)
+RETURNS VOID AS $$
+DECLARE
+    v_plan UUID;
+    v_units INT;
+BEGIN
+    IF NOT is_platform_admin() THEN
+        RAISE EXCEPTION 'Platform admin only';
+    END IF;
+    SELECT id INTO v_plan FROM subscription_plans WHERE tier_code = p_tier_code AND is_active;
+    IF v_plan IS NULL THEN
+        RAISE EXCEPTION 'Unknown plan %', p_tier_code;
+    END IF;
+    SELECT total_units INTO v_units FROM societies WHERE id = p_society_id;
+
+    IF society_is_lapsed(p_society_id)
+       OR EXISTS (SELECT 1 FROM subscriptions WHERE society_id = p_society_id AND status = 'past_due') THEN
+        PERFORM void_open_plan_invoices(p_society_id);
+    END IF;
+
+    INSERT INTO subscriptions (society_id, plan_id, billing_term, status, current_period_start, current_period_end, unit_count)
+    VALUES (p_society_id, v_plan, p_billing_term, 'active', current_date,
+            coalesce(p_period_end, (current_date + CASE WHEN p_billing_term = 'monthly' THEN interval '1 month' ELSE interval '1 year' END)::date),
+            coalesce(v_units, 0))
+    ON CONFLICT (society_id) DO UPDATE SET
+        plan_id = EXCLUDED.plan_id, billing_term = EXCLUDED.billing_term, status = 'active',
+        current_period_start = EXCLUDED.current_period_start, current_period_end = EXCLUDED.current_period_end,
+        unit_count = EXCLUDED.unit_count;
+
+    UPDATE societies SET subscription_status = 'active', is_active = true, updated_at = timezone('utc'::text, now())
+    WHERE id = p_society_id;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'platform.plan_assigned', 'society', p_society_id::text,
+            jsonb_build_object('tier', p_tier_code, 'term', p_billing_term));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.platform_assign_plan(UUID, TEXT, TEXT, DATE) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.platform_assign_plan(UUID, TEXT, TEXT, DATE) TO authenticated;
 
 -- from 041_tenancy.sql; + a lapsed society gets no tenancy reminders (the daily job has no JWT: a system call)
 CREATE OR REPLACE FUNCTION public.tenancy_reminders()

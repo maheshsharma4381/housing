@@ -1,5 +1,5 @@
 // 054: a society without a paid, current plan and outside its trial is "lapsed" (view-only). One guard,
-// a_plan_guard, refuses inserts and updates on every society table; reading keeps working for everyone.
+// a_plan_guard, refuses inserts, updates and deletes on every society table; reading keeps working for everyone.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
@@ -77,6 +77,10 @@ test('every society table is guarded, except the platform and log tables', async
   const guarded = (await db.query(`SELECT c.relname t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND g.tgname = 'a_plan_guard'`)).rows.map((r) => r.t).sort();
   assert.deepEqual(guarded, expected);
+  // every one of them fires on INSERT, UPDATE and DELETE (ruling N2: view-only means nothing changes)
+  const partial = (await db.query(`SELECT c.relname t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+    WHERE g.tgname = 'a_plan_guard' AND (g.tgtype & 28) <> 28`)).rows.map((r) => r.t);
+  assert.deepEqual(partial, []);
   // 053's year-close tables are society tables too
   for (const t of ['tds_returns', 'year_end_bank_confirmations', 'year_end_let_goes', 'year_audits']) assert.ok(guarded.includes(t), t);
 
@@ -226,7 +230,8 @@ test('a lapsed society cannot upload or replace files in its folders', async () 
   assert.equal(Number((await db.query(`SELECT count(*) n FROM storage.objects WHERE name LIKE $1`, [`${ids.sid}/documents/%`])).rows[0].n), 1);
   const policies = (await db.query(`SELECT cmd, permissive FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects'
     AND policyname LIKE 'society folders: plan guard%' ORDER BY cmd`)).rows;
-  assert.deepEqual(policies, [{ cmd: 'INSERT', permissive: 'RESTRICTIVE' }, { cmd: 'UPDATE', permissive: 'RESTRICTIVE' }]);
+  assert.deepEqual(policies, [{ cmd: 'DELETE', permissive: 'RESTRICTIVE' }, { cmd: 'INSERT', permissive: 'RESTRICTIVE' },
+    { cmd: 'UPDATE', permissive: 'RESTRICTIVE' }]);
 });
 
 test('the year-end checklist of a lapsed Pro society shows the bank item its plan had', async () => {
@@ -265,4 +270,54 @@ test('a child table is guarded through its parent: a vote in a lapsed society', 
   }
   await q(ids.resident, 'SELECT public.cast_poll_vote($1,$2,0)', [poll, ids.unit]);
   assert.equal(Number((await db.query('SELECT count(*) n FROM poll_votes WHERE poll_id = $1', [poll])).rows[0].n), 1);
+});
+
+// Ruling N2: view-only means nothing changes, deleting included
+test('a lapsed society cannot delete rows or files either', async () => {
+  const file = `${ids.sid}/documents/delete-me.pdf`;
+  await q(ids.secretary, `INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('society-files',$1,$2)`, [file, ids.secretary]);
+  const notice = (await q(ids.secretary,
+    `INSERT INTO notices (society_id, title, content, published_by) VALUES ($1,'Old','Old notice',$2) RETURNING id`,
+    [ids.sid, ids.secretary]))[0].id;
+  const deleteFile = () => q(ids.secretary, `DELETE FROM storage.objects WHERE bucket_id = 'society-files' AND name = $1 RETURNING id`, [file]);
+  await lapse(ids.sid);
+  try {
+    await assert.rejects(q(ids.secretary, 'DELETE FROM notices WHERE id = $1', [notice]), GUARD, 'a notice');
+    assert.deepEqual(await deleteFile(), [], 'a document file stays');
+  } finally {
+    await activate(ids.sid);
+  }
+  assert.equal(Number((await db.query('SELECT count(*) n FROM notices WHERE id = $1', [notice])).rows[0].n), 1);
+  assert.equal(Number((await db.query('SELECT count(*) n FROM storage.objects WHERE name = $1', [file])).rows[0].n), 1);
+  assert.equal((await deleteFile()).length, 1, 'deleting works again once the plan is paid');
+  await q(ids.secretary, 'DELETE FROM notices WHERE id = $1', [notice]);
+  assert.equal(Number((await db.query('SELECT count(*) n FROM notices WHERE id = $1', [notice])).rows[0].n), 0);
+  const policies = (await db.query(`SELECT cmd FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects'
+    AND policyname LIKE 'society folders: plan guard%' AND permissive = 'RESTRICTIVE' ORDER BY cmd`)).rows.map((r) => r.cmd);
+  assert.deepEqual(policies, ['DELETE', 'INSERT', 'UPDATE']);
+});
+
+test('the platform admin can delete a lapsed society with everything in it', async () => {
+  const sec = await createUser(db, 'gone@guard.test');
+  const sid = await asUser(db, sec, async (tx) => {
+    const id = (await tx.query(`SELECT public.create_society('Gone Heights','Road','Pune','Maharashtra','411001','gone@guard.test','9876543210') AS id`)).rows[0].id;
+    await tx.query('SELECT public.bulk_upsert_units($1,$2)', [id, JSON.stringify([{ unit_number: '101' }, { unit_number: '102' }])]);
+    await tx.query(`INSERT INTO notices (society_id, title, content, published_by) VALUES ($1,'Hello','First notice',$2)`, [id, sec]);
+    const poll = (await tx.query(`SELECT public.create_poll($1,'Paint?','',ARRAY['Yes','No']::text[], now() + interval '2 days') AS id`, [id])).rows[0].id;
+    return { id, poll };
+  });
+  await db.query(`INSERT INTO poll_votes (poll_id, unit_id, option_index, voted_by)
+    SELECT $1, id, 0, $2 FROM units WHERE society_id = $3 AND unit_number = '101'`, [sid.poll, sec, sid.id]);
+  await lapse(sid.id);
+  await db.transaction(async (tx) => {
+    const { rows } = await tx.query('SELECT email FROM auth.users WHERE id = $1', [ids.owner]);
+    await tx.query(`SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claims', $2, true)`,
+      [ids.owner, JSON.stringify({ sub: ids.owner, email: rows[0].email, role: 'authenticated' })]);
+    await tx.query('DELETE FROM societies WHERE id = $1', [sid.id]);
+  });
+  for (const t of ['societies', 'units', 'notices', 'polls', 'subscriptions']) {
+    const col = t === 'societies' ? 'id' : 'society_id';
+    assert.equal(Number((await db.query(`SELECT count(*) n FROM ${t} WHERE ${col} = $1`, [sid.id])).rows[0].n), 0, t);
+  }
+  assert.equal(Number((await db.query('SELECT count(*) n FROM poll_votes WHERE poll_id = $1', [sid.poll])).rows[0].n), 0);
 });

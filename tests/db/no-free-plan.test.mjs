@@ -163,7 +163,106 @@ test('a lapsed society can choose the plan it had before', async () => {
   await addFlat(S.admin, S.id, '201');
 });
 
+// A paid Basic society in grace: its period ended 5 days ago and the renewal issued 15 days ago is unpaid
+async function inGrace(email, name) {
+  const S = await society(email, name);
+  await paidBasic(S);
+  await db.query(`UPDATE subscriptions SET trial_ends_on = current_date - 400, current_period_start = current_date - 370,
+                    current_period_end = current_date - 5 WHERE society_id = $1`, [S.id]);
+  await db.query(`UPDATE platform_invoices SET period_start = current_date - 370, period_end = current_date - 5 WHERE society_id = $1`, [S.id]);
+  await runOn(addDays(today, -15));
+  await runOn(today);
+  assert.deepEqual([(await sub(S.id)).tier_code, (await sub(S.id)).status], ['basic', 'past_due']);
+  const ren = (await db.query(`SELECT id, total FROM platform_invoices WHERE society_id = $1 AND kind = 'renewal' AND status = 'issued'`, [S.id])).rows;
+  assert.equal(ren.length, 1);
+  return { ...S, renewal: ren[0] };
+}
+const issued = async (sid) => (await db.query(`SELECT kind FROM platform_invoices WHERE society_id = $1 AND status = 'issued' ORDER BY kind`, [sid])).rows.map((r) => r.kind);
+const invoiceStatus = async (id) => (await db.query('SELECT status FROM platform_invoices WHERE id = $1', [id])).rows[0].status;
+
+test('grace: a plan chosen and paid replaces the unpaid renewal, which can no longer be paid', async () => {
+  const S = await inGrace('grace@nofree.test', 'Grace CHS');
+  const r = await val(S.admin, `SELECT public.choose_plan($1,'pro','annual')`, [S.id]);
+  assert.deepEqual([r.kind, r.period_start], ['new', today]);
+  assert.equal(await invoiceStatus(S.renewal.id), 'issued', 'choosing does not void the renewal (the nightly job would issue it again)');
+
+  // the banner date comes from the renewal that causes the lapse, not from the newer invoice
+  const plan = await val(S.admin, 'SELECT public.society_plan($1)', [S.id]);
+  assert.equal(plan.open_invoice.kind, 'new');
+  assert.equal(plan.open_invoice.view_only_on, addDays(today, 16));
+
+  await q(owner, `SELECT public.platform_mark_invoice_paid($1,'NEFT-GRACE')`, [r.invoice_id]);
+  const s = await sub(S.id);
+  assert.deepEqual([s.tier_code, s.status, s.ps], ['pro', 'active', today]);
+  assert.equal(await invoiceStatus(S.renewal.id), 'void', 'the stale renewal is cancelled once the new plan is paid');
+  assert.deepEqual(await issued(S.id), []);
+  assert.equal((await val(S.admin, 'SELECT public.society_plan($1)', [S.id])).open_invoice, null, 'no Pay button left');
+
+  // the platform admin cannot mark the cancelled renewal paid
+  await assert.rejects(q(owner, `SELECT public.platform_mark_invoice_paid($1,'NEFT-OLD')`, [S.renewal.id]), /This invoice was cancelled\./);
+  // a gateway payment that lands on it anyway is recorded, and changes nothing
+  const bills = async () => (await db.query(`SELECT count(*)::int n FROM expenses WHERE society_id = $1 AND category = 'software'`, [S.id])).rows[0].n;
+  const before = await bills();
+  const paid = await asAnon(async (tx) => (await tx.query('SELECT public.gateway_record_payment($1,$2,$3,$4,$5) AS r',
+    [SECRET, S.renewal.id, 'order_G1', 'pay_G1', Math.round(Number(S.renewal.total) * 100)])).rows[0].r);
+  assert.equal(paid.status, 'void');
+  const inv = (await db.query('SELECT status, gateway_payment_id FROM platform_invoices WHERE id = $1', [S.renewal.id])).rows[0];
+  assert.deepEqual(inv, { status: 'void', gateway_payment_id: 'pay_G1' }, 'the payment is on record for the platform admin');
+  const after = await sub(S.id);
+  assert.deepEqual([after.tier_code, after.status, after.ps], ['pro', 'active', today], 'the period is not rolled back');
+  assert.equal(await bills(), before, 'no second Sahvaas bill');
+  // the same webhook again: still void
+  const again = await asAnon(async (tx) => (await tx.query('SELECT public.gateway_record_payment($1,$2,$3,$4,$5) AS r',
+    [SECRET, S.renewal.id, 'order_G1', 'pay_G1', Math.round(Number(S.renewal.total) * 100)])).rows[0].r);
+  assert.equal(again.status, 'void');
+});
+
+test('the renewal banner date needs an unpaid renewal', async () => {
+  const S = await society('noren@nofree.test', 'No Renewal CHS');
+  await paidBasic(S);
+  await db.query(`UPDATE subscriptions SET status = 'past_due', trial_ends_on = current_date - 10, current_period_start = current_date - 9
+                  WHERE society_id = $1`, [S.id]);
+  const r = await val(S.admin, `SELECT public.choose_plan($1,'pro','annual')`, [S.id]);
+  assert.equal(r.kind, 'upgrade');
+  const plan = await val(S.admin, 'SELECT public.society_plan($1)', [S.id]);
+  assert.deepEqual([plan.open_invoice.kind, plan.open_invoice.view_only_on], ['upgrade', null]);
+});
+
+test('the platform admin cannot reopen a lapsed society by its status; giving a plan cancels its open invoices', async () => {
+  const S = await society('status@nofree.test', 'Status CHS');
+  await lapse(S.id);
+  for (const st of ['active', 'trial']) {
+    await assert.rejects(q(owner, 'SELECT public.platform_set_society_status($1,$2)', [S.id, st]), /Assign a plan to reopen this society\./, st);
+  }
+  assert.equal(await val(S.admin, 'SELECT public.society_is_lapsed($1)', [S.id]), true);
+  // the trial-over case the nightly job has not moved yet counts too
+  const T = await society('status2@nofree.test', 'Status Two CHS');
+  await db.query(`UPDATE subscriptions SET trial_ends_on = current_date - 1 WHERE society_id = $1`, [T.id]);
+  await assert.rejects(q(owner, `SELECT public.platform_set_society_status($1,'active')`, [T.id]), /Assign a plan to reopen this society\./);
+  // suspending still works, and an open society can still be set active
+  await q(owner, `SELECT public.platform_set_society_status($1,'suspended','Fraud check')`, [S.id]);
+  const P = await society('status3@nofree.test', 'Status Three CHS');
+  await q(owner, `SELECT public.platform_set_society_status($1,'active')`, [P.id]);
+
+  // lapsed with an unpaid new invoice: the complimentary plan cancels it
+  const L = await society('compnew@nofree.test', 'Comp New CHS');
+  await lapse(L.id);
+  const chosen = await val(L.admin, `SELECT public.choose_plan($1,'basic','annual')`, [L.id]);
+  assert.deepEqual(await issued(L.id), ['new']);
+  await q(owner, `SELECT public.platform_assign_plan($1,'pro')`, [L.id]);
+  assert.equal(await invoiceStatus(chosen.invoice_id), 'void');
+  assert.deepEqual(await issued(L.id), []);
+
+  // in grace: the unpaid renewal is cancelled too
+  const G = await inGrace('compgrace@nofree.test', 'Comp Grace CHS');
+  await q(owner, `SELECT public.platform_assign_plan($1,'basic')`, [G.id]);
+  assert.equal(await invoiceStatus(G.renewal.id), 'void');
+  assert.deepEqual(await issued(G.id), []);
+  assert.equal((await sub(G.id)).status, 'active');
+});
+
 test('trial_days 0: a new society starts view-only and its creator is still set up', async () => {
+  const saved = (await db.query(`SELECT value -> 'trial_days' AS d FROM platform_settings WHERE key = 'billing'`)).rows[0].d;
   try {
     await db.query(`UPDATE platform_settings SET value = value || '{"trial_days":0}' WHERE key = 'billing'`);
     const admin = await createUser(db, 'zero@nofree.test');
@@ -187,7 +286,11 @@ test('trial_days 0: a new society starts view-only and its creator is still set 
     const r = await val(admin, `SELECT public.choose_plan($1,'pro','annual')`, [sid]);
     assert.deepEqual([r.kind, r.period_start], ['new', today]);
   } finally {
-    await db.query(`UPDATE platform_settings SET value = value || '{"trial_days":30}' WHERE key = 'billing'`);
+    // put back the value read first (none: the key is removed again)
+    await db.query(saved === null || saved === undefined
+      ? `UPDATE platform_settings SET value = value - 'trial_days' WHERE key = 'billing'`
+      : `UPDATE platform_settings SET value = jsonb_set(value, '{trial_days}', $1::jsonb) WHERE key = 'billing'`,
+    saved === null || saved === undefined ? [] : [JSON.stringify(saved)]);
   }
 });
 
