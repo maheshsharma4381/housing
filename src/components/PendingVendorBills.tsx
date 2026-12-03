@@ -13,6 +13,7 @@ import { promptDialog, toast } from './ui/feedback';
 interface Row {
   id: string; expense_number: string; title: string; payee_name: string | null; subtotal: number; gst_amount: number;
   tds_amount: number; net_payable: number; created_by: string | null; last_edited_by: string | null; invoice_date: string | null; document_url: string | null;
+  invoice_status: 'invoice' | 'pending' | 'none';
   vendors: { name: string } | { name: string }[] | null;
 }
 interface Approval { expense_id: string; approver_id: string; decision: string; superseded_at: string | null; profiles: { full_name: string } | { full_name: string }[] | null }
@@ -36,7 +37,7 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
     if (!supabase) return;
     const [r, a, s, st] = await Promise.all([
       supabase.from('expenses')
-        .select('id, expense_number, title, payee_name, subtotal, gst_amount, tds_amount, net_payable, created_by, last_edited_by, invoice_date, document_url, vendors:vendor_id (name)')
+        .select('id, expense_number, title, payee_name, subtotal, gst_amount, tds_amount, net_payable, created_by, last_edited_by, invoice_date, document_url, invoice_status, vendors:vendor_id (name)')
         .eq('society_id', societyId).eq('status', 'pending_approval').order('created_at'),
       supabase.from('expense_approvals').select('expense_id, approver_id, decision, superseded_at, profiles:approver_id (full_name)').eq('society_id', societyId),
       supabase.rpc('sole_committee_admin', { p_society_id: societyId }),
@@ -111,10 +112,10 @@ export const PendingVendorBills: React.FC<{ societyId: string; currentUserId?: s
                 </div>
               </div>
               <div className="text-[13px] text-fg-muted flex flex-wrap items-center gap-x-4 gap-y-1">
-                {r.invoice_date && <span>Invoice {r.invoice_date}</span>}
+                {r.invoice_date && <span>{r.invoice_status === 'none' ? 'Voucher' : 'Invoice'} {r.invoice_date}</span>}
                 {r.document_url && (
                   <button onClick={() => openFile(r.document_url!)} className="flex items-center gap-1 text-brand hover:underline cursor-pointer">
-                    <Paperclip className="w-4 h-4" aria-hidden="true" /> Open invoice
+                    <Paperclip className="w-4 h-4" aria-hidden="true" /> {r.invoice_status === 'none' ? 'Open proof' : 'Open invoice'}
                   </button>
                 )}
                 {approvedBy.length > 0 && (
