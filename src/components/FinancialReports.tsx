@@ -8,6 +8,9 @@ import { downloadCsv, downloadFile, toCsv } from '../lib/csv-export';
 import { buildTallyXml, splitPartyLines, type PartyLine } from '../lib/tally-xml';
 import { EMPTY_CHART, groupTree, nodeRows, nodeSum, type Chart, type GroupNode } from '../lib/chart';
 import { fyLabel } from '../lib/tds';
+import { usePeriodOptional } from '../context/PeriodContext';
+import type { JournalRow } from '../lib/day-book';
+import { DayBook } from './DayBook';
 import { Download, Loader2, AlertCircle, RefreshCw, Printer, FileCode2, Lock } from 'lucide-react';
 
 type ReportKey = 'pnl' | 'balance' | 'rp' | 'trial' | 'ledger' | 'dues' | 'payables' | 'tds' | 'gst' | 'journal';
@@ -20,14 +23,6 @@ interface DuesRow { unit_number: string; wing: string; owner_name: string | null
 interface PayableRow { expense_id: string; expense_number: string; payee: string; title: string; bill_date: string; outstanding: number; days: number; bucket: string }
 interface TdsRow { paid_on: string; reference: string; expense_number: string; vendor: string | null; pan: string | null; entity: string | null; section: string | null; rate: number | null; taxable: number; amount_paid: number; tds: number }
 interface GstSummary { output_gst: number; input_claimed: number; input_not_claimed: number; net_payable: number }
-interface JournalRow {
-  id: string;
-  entry_number: string;
-  entry_date: string;
-  reference_event_type: string;
-  narration: string;
-  ledger_entries: { id: string; amount: number; accounts: { code: string; name: string } | null }[];
-}
 
 const REPORTS: { key: ReportKey; label: string }[] = [
   { key: 'pnl', label: 'Income & Expenditure' },
@@ -39,7 +34,7 @@ const REPORTS: { key: ReportKey; label: string }[] = [
   { key: 'payables', label: 'Payables' },
   { key: 'tds', label: 'TDS Register' },
   { key: 'gst', label: 'GST Summary' },
-  { key: 'journal', label: 'Journal' },
+  { key: 'journal', label: 'Day Book' },
 ];
 const RANGE_REPORTS: ReportKey[] = ['pnl', 'rp', 'ledger', 'tds', 'gst', 'journal'];
 
@@ -67,9 +62,14 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
   const has = (key: string) => !features || features.includes(key);
   const fy = financialYear();
   const [report, setReport] = useState<ReportKey>('pnl');
-  const [from, setFrom] = useState(fy.from);
-  const [to, setTo] = useState(fy.to);
-  const [asOf, setAsOf] = useState(today());
+  const periodCtx = usePeriodOptional();
+  const [localFrom, setFrom] = useState(fy.from);
+  const [localTo, setTo] = useState(fy.to);
+  const [localAsOf, setAsOf] = useState(today());
+  // inside a society the period selector decides; the date inputs only remain without one
+  const from = periodCtx ? periodCtx.period.from : localFrom;
+  const to = periodCtx ? periodCtx.period.to : localTo;
+  const asOf = periodCtx ? periodCtx.period.to : localAsOf;
   const [ledgerCode, setLedgerCode] = useState('1000');
 
   const [chart, setChart] = useState<Chart>(EMPTY_CHART);
@@ -319,7 +319,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
             {accounts.map(a => <option key={a.code} value={a.code}>{a.code} · {a.name}</option>)}
           </select>
         )}
-        {usesRange ? (
+        {!periodCtx && (usesRange ? (
           <>
             <span>From</span><input type="date" value={from} onChange={e => setFrom(e.target.value)} className={inputClass} />
             <span>to</span><input type="date" value={to} onChange={e => setTo(e.target.value)} className={inputClass} />
@@ -327,7 +327,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
           </>
         ) : (
           <><span>As of</span><input type="date" value={asOf} onChange={e => setAsOf(e.target.value)} className={inputClass} /></>
-        )}
+        ))}
       </div>
 
       {error && (
@@ -513,32 +513,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
         </div>
       )}
 
-      {show && report === 'journal' && (
-        <div className="space-y-2">
-          {journal.length === 0 && <div className="p-4 rounded-xl bg-surface border border-border text-fg-muted">No journal entries in this period.</div>}
-          {journal.slice(0, 200).map(j => (
-            <div key={j.id} className="p-3 rounded-xl bg-surface border border-border space-y-2">
-              <div className="min-w-0">
-                <span className="font-mono text-brand">{j.entry_number}</span> <span className="text-fg-subtle">• {j.entry_date}</span>
-                {j.reference_event_type === 'adjustment.approved' && <span className="ml-2 px-1.5 py-px rounded-full text-xs font-semibold uppercase bg-brand-soft text-brand-ink">CA adjustment</span>}
-                <div className="text-fg truncate">{j.narration}</div>
-              </div>
-              <table className="w-full">
-                <tbody className="text-fg-muted">
-                  {[...j.ledger_entries].sort((a, b) => n(b.amount) - n(a.amount)).map((l, i) => (
-                    <tr key={i}>
-                      <td className={`py-0.5 ${n(l.amount) < 0 ? 'pl-6' : ''}`}>{n(l.amount) > 0 ? 'Dr' : 'Cr'} {l.accounts?.name ?? 'Account'}</td>
-                      <td className="py-0.5 text-right w-28">{n(l.amount) > 0 ? formatINR(l.amount) : ''}</td>
-                      <td className="py-0.5 text-right w-28">{n(l.amount) < 0 ? formatINR(-n(l.amount)) : ''}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
-          {journal.length > 200 && <div className="text-fg-subtle">Showing 200 of {journal.length} — export CSV or Tally XML for the full period.</div>}
-        </div>
-      )}
+      {show && report === 'journal' && <DayBook journal={journal} from={from} to={to} />}
     </div>
   );
 };
