@@ -536,7 +536,8 @@ export const ResidentDashboardPage: React.FC = () => {
               </Card>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            {/* 054: nothing new is raised or asked while the society's plan has ended */}
+            {!planEnded && <div className="grid grid-cols-2 gap-3">
               <button type="button" onClick={() => setActiveTab('complaints')}
                 className="flex flex-col items-start gap-2 p-4 min-h-11 rounded-xl bg-surface border border-border shadow-card text-left font-medium cursor-pointer hover:border-border-strong">
                 <MessageSquare className="w-5 h-5 text-brand" aria-hidden="true" /> Raise a complaint
@@ -545,7 +546,7 @@ export const ResidentDashboardPage: React.FC = () => {
                 className="flex flex-col items-start gap-2 p-4 min-h-11 rounded-xl bg-surface border border-border shadow-card text-left font-medium cursor-pointer hover:border-border-strong">
                 <FileSignature className="w-5 h-5 text-brand" aria-hidden="true" /> Ask for an NOC
               </button>
-            </div>
+            </div>}
 
             {isOwner && latestBill && (
               <Link href={`/bill/${latestBill.id}`} className="flex items-center justify-between gap-3 p-4 rounded-xl bg-surface border border-border shadow-card hover:border-border-strong">
@@ -666,6 +667,7 @@ export const ResidentDashboardPage: React.FC = () => {
             complaints={myComplaints}
             loading={loading}
             onChanged={loadResidentData}
+            readOnly={planEnded}
           />
         )}
 
@@ -680,11 +682,11 @@ export const ResidentDashboardPage: React.FC = () => {
 
         {activeTab === 'requests' && activeSociety && (
           <MyRequests societyId={activeSociety.id} userId={user?.id ?? ''}
-            flats={flatMemberships.filter(m => m.unit_id).map(m => ({ unit_id: m.unit_id as string, role: m.role }))} />
+            flats={flatMemberships.filter(m => m.unit_id).map(m => ({ unit_id: m.unit_id as string, role: m.role }))} readOnly={planEnded} />
         )}
 
         {activeTab === 'polls' && activeSociety && (
-          <PollsList societyId={activeSociety.id} isCommittee={false} canManage={false} />
+          <PollsList societyId={activeSociety.id} isCommittee={false} canManage={false} readOnly={planEnded} />
         )}
       </main>
       </div>

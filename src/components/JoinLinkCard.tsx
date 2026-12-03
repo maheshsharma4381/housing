@@ -7,20 +7,22 @@ import { Banner } from './Banner';
 import { Link2, Copy, MessageCircle, RefreshCw, Check } from 'lucide-react';
 import { confirmDialog } from './ui/feedback';
 
-/** The society's one joining link (031), shared in the residents' WhatsApp group. */
-export const JoinLinkCard: React.FC<{ societyId: string; societyName?: string; canChange: boolean }> = ({ societyId, societyName, canChange }) => {
+/** The society's one joining link (031), shared in the residents' WhatsApp group. `planEnded`: the society is view-only
+ *  (054), so nobody joins and the code is not asked for (making one would be a write). */
+export const JoinLinkCard: React.FC<{ societyId: string; societyName?: string; canChange: boolean; planEnded?: boolean }> = ({ societyId, societyName, canChange, planEnded = false }) => {
   const [code, setCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!supabase) return;
+    setCode(null);
+    if (!supabase || planEnded) return;
     supabase.rpc('society_join_code', { p_society_id: societyId }).then(({ data, error: err }) => {
       if (err) setError(err.message);
       else setCode(data as string);
     });
-  }, [societyId]);
+  }, [societyId, planEnded]);
 
   const link = code && typeof window !== 'undefined' ? `${window.location.origin}/join/${code}` : '';
 
@@ -48,11 +50,15 @@ export const JoinLinkCard: React.FC<{ societyId: string; societyName?: string; c
       <div className="flex items-center gap-2 font-semibold text-fg text-sm">
         <Link2 className="w-4 h-4 text-brand" /> Joining link
       </div>
-      <p className="text-fg-muted">
-        Post this link in your society&apos;s WhatsApp group. Owners whose mobile you entered join their flat straight away; anyone else comes to Approvals.
-      </p>
+      {planEnded ? (
+        <p role="status" className="text-fg-muted">Joining is closed while the society&apos;s plan has ended.</p>
+      ) : (
+        <p className="text-fg-muted">
+          Post this link in your society&apos;s WhatsApp group. Owners whose mobile you entered join their flat straight away; anyone else comes to Approvals.
+        </p>
+      )}
       <Banner tone="error">{error}</Banner>
-      {link && (
+      {link && !planEnded && (
         <>
           <div className="px-3 py-2 rounded-lg bg-canvas border border-border-strong font-mono text-brand break-all select-all">{link}</div>
           <div className="flex flex-wrap gap-2">

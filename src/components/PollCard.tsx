@@ -19,7 +19,7 @@ interface FlatStatus { wing: string | null; unit_number: string; voted: boolean 
 
 const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export const PollCard: React.FC<{ poll: PollRow; isCommittee: boolean; canManage: boolean; onChanged: () => void }> = ({ poll, isCommittee, canManage, onChanged }) => {
+export const PollCard: React.FC<{ poll: PollRow; isCommittee: boolean; canManage: boolean; readOnly?: boolean; onChanged: () => void }> = ({ poll, isCommittee, canManage, readOnly = false, onChanged }) => {
   const [view, setView] = useState<PollView | null>(null);
   const [flats, setFlats] = useState<FlatStatus[] | null>(null);
   const [picked, setPicked] = useState<Record<string, number>>({});
@@ -131,7 +131,7 @@ export const PollCard: React.FC<{ poll: PollRow; isCommittee: boolean; canManage
             Flat {myLabels[i]}
             {f.choice !== null && <span className="ml-2 text-success font-normal"><CheckCircle2 className="inline w-3.5 h-3.5" /> Your flat chose “{poll.options[f.choice]}”</span>}
           </div>
-          {open && (
+          {open && !readOnly && (
             <>
               <div className="grid gap-1.5">
                 {poll.options.map((o, oi) => (

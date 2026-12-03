@@ -11,7 +11,8 @@ const FIELDS = [
   ['move_out_charge', 'Moving out: charge (not refundable)'], ['move_out_deposit', 'Moving out: refundable deposit'],
 ] as const;
 
-export const ShiftingSettings: React.FC<{ societyId: string }> = ({ societyId }) => {
+/** `readOnly`: the society's plan has ended (054) — the settings can be read, not changed. */
+export const ShiftingSettings: React.FC<{ societyId: string; readOnly?: boolean }> = ({ societyId, readOnly = false }) => {
   const [v, setV] = useState<Record<string, string>>({ move_in_charge: '0', move_in_deposit: '0', move_out_charge: '0', move_out_deposit: '0', shifting_from: '08:00', shifting_to: '20:00' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +42,7 @@ export const ShiftingSettings: React.FC<{ societyId: string }> = ({ societyId })
   };
 
   return (
-    <div className="p-4 rounded-xl bg-surface border border-border space-y-2 text-xs">
+    <fieldset disabled={readOnly} className="min-w-0 p-4 rounded-xl bg-surface border border-border space-y-2 text-xs">
       <div className="font-semibold text-fg">Shifting charges and hours</div>
       <Banner tone="info">{SHIFTING_WARNING}</Banner>
       <Banner tone="error">{error}</Banner>
@@ -56,7 +57,7 @@ export const ShiftingSettings: React.FC<{ societyId: string }> = ({ societyId })
         <label className="text-fg-muted">until<input type="time" value={v.shifting_to} onChange={e => setV({ ...v, shifting_to: e.target.value })} className="w-full mt-1 bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg" /></label>
       </div>
       <p className="text-fg-muted">The refundable deposit is kept in the ledger &ldquo;Deposits received&rdquo; until it is refunded; any amount kept goes to &ldquo;Damage recovery&rdquo;.</p>
-      <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>
-    </div>
+      {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+    </fieldset>
   );
 };

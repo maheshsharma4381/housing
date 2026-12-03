@@ -17,7 +17,8 @@ import type { ChecklistItem } from '../lib/requests';
 interface NocType { id: string; name: string; checklist: ChecklistItem[]; tenant_can_ask: boolean; is_active: boolean }
 export interface MyFlat { unit_id: string; role: string }
 
-export const MyRequests: React.FC<{ societyId: string; userId: string; flats: MyFlat[] }> = ({ societyId, userId, flats }) => {
+/** `readOnly`: the society's plan has ended (054) — requests, tenants and letters can be read, nothing new asked or changed. */
+export const MyRequests: React.FC<{ societyId: string; userId: string; flats: MyFlat[]; readOnly?: boolean }> = ({ societyId, userId, flats, readOnly = false }) => {
   const [requests, setRequests] = useState<RequestRow[]>([]);
   const [types, setTypes] = useState<NocType[]>([]);
   const [form, setForm] = useState<{ unit: string; type: string; purpose: string; addressee: string } | null>(null);
@@ -75,7 +76,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
           <h2 className="text-base font-semibold text-fg">Requests</h2>
           <p className="text-fg-muted">Ask the committee for a NOC. You get the letter here once it is approved.</p>
         </div>
-        <div className="flex flex-wrap gap-2 justify-end">
+        {!readOnly && <div className="flex flex-wrap gap-2 justify-end">
           {!form && !tenantFor && unitIds.length > 0 && (
             <button onClick={() => { const unit = unitIds[0]; setForm({ unit, type: allowed(unit)[0]?.id ?? '', purpose: '', addressee: '' }); setDone(null); }}
               className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer"><Plus className="w-4 h-4" /> New NOC request</button>
@@ -92,11 +93,11 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
             <button onClick={() => { setTenantFor({ unit: ownedUnits[0], renews: null }); setDone(null); }}
               className="px-3 py-2 rounded-lg bg-surface-muted hover:bg-border text-fg font-semibold flex items-center gap-1.5 cursor-pointer"><Plus className="w-4 h-4" /> Register a tenant</button>
           )}
-        </div>
+        </div>}
       </div>
       <Banner tone="success">{done}</Banner>
 
-      {shiftFor && (
+      {shiftFor && !readOnly && (
         <>
           {unitIds.length > 1 && (
             <select value={shiftFor} onChange={e => setShiftFor(e.target.value)} className="w-full bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg">
@@ -108,7 +109,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
         </>
       )}
 
-      {sellFor && (
+      {sellFor && !readOnly && (
         <>
           {ownedUnits.length > 1 && (
             <select value={sellFor} onChange={e => setSellFor(e.target.value)} className="w-full bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg">
@@ -120,7 +121,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
         </>
       )}
 
-      {tenantFor && (
+      {tenantFor && !readOnly && (
         <>
           {ownedUnits.length > 1 && !tenantFor.renews && (
             <select value={tenantFor.unit} onChange={e => setTenantFor({ unit: e.target.value, renews: null })}
@@ -137,13 +138,13 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
       {ownedUnits.length > 0 && (
         <div className="space-y-2">
           <h3 className="font-semibold text-fg text-sm">Tenants</h3>
-          <OldTenants unitIds={ownedUnits} labels={labels} />
-          <Tenancies societyId={societyId} unitIds={ownedUnits} labels={labels} canEnd showPast={false} refreshKey={refresh}
-            onRenew={t => { setTenantFor({ unit: t.unit_id, renews: t }); setDone(null); setRefresh(x => x + 1); }} />
+          <OldTenants unitIds={ownedUnits} labels={labels} readOnly={readOnly} />
+          <Tenancies societyId={societyId} unitIds={ownedUnits} labels={labels} canEnd={!readOnly} showPast={false} refreshKey={refresh}
+            onRenew={readOnly ? undefined : t => { setTenantFor({ unit: t.unit_id, renews: t }); setDone(null); setRefresh(x => x + 1); }} />
         </div>
       )}
 
-      {form && (
+      {form && !readOnly && (
         <div className="p-4 rounded-xl bg-surface border border-brand/40 space-y-2">
           <Banner tone="error">{error}</Banner>
           {unitIds.length > 1 && (
@@ -168,7 +169,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
       {loading && <Loader2 className="w-4 h-4 animate-spin text-fg-subtle" />}
       {!loading && requests.length === 0 && !form && <EmptyState icon={FileSignature} title="No requests yet" description="Ask for a NOC for a loan, a sale, the electricity meter, a passport and more." />}
       {requests.map(r => (
-        <RequestDetail key={r.id} request={r} title={typeName(r)} flatLabel={labels[r.unit_id] ?? ''} canDecide={false} canEdit isCommittee={false} onChanged={load} />
+        <RequestDetail key={r.id} request={r} title={typeName(r)} flatLabel={labels[r.unit_id] ?? ''} canDecide={false} canEdit={!readOnly} isCommittee={false} onChanged={load} />
       ))}
     </div>
   );

@@ -102,6 +102,9 @@ export const ProfessionalDashboardPage: React.FC = () => {
     return () => { live = false; };
   }, [activeSociety?.id]);
 
+  // What the grant lets the CA change: nothing while the society's plan has ended (054: view-only), reading stays
+  const canWrite = permissions.includes('manage_accounts') && !planEnded;
+
   // Access log: the committee sees which modules their professional opened
   useEffect(() => {
     if (!supabase || !user || !activeSociety || !currentGrant || activeTab === 'my_societies') return;
@@ -199,44 +202,44 @@ export const ProfessionalDashboardPage: React.FC = () => {
         {showPeriod && <PeriodLine />}
 
         {activeTab === 'payments' && activeSociety && allowed.payments && (
-          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={proUnits} onChanged={() => undefined} canVerify={permissions.includes('manage_accounts')} />
+          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={proUnits} onChanged={() => undefined} canVerify={canWrite} />
         )}
         {activeTab === 'financials' && activeSociety && allowed.financials && (
           <FinancialReports societyId={activeSociety.id} societyName={activeSociety.name} />
         )}
         {activeTab === 'ledgers' && activeSociety && allowed.ledgers && (
           <div className="space-y-6">
-            <ChartOfAccounts societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} />
+            <ChartOfAccounts societyId={activeSociety.id} canManage={canWrite} />
             <PartyLedgers societyId={activeSociety.id} />
           </div>
         )}
         {activeTab === 'billtypes' && activeSociety && allowed.billtypes && (
-          <BillTypes societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} />
+          <BillTypes societyId={activeSociety.id} canManage={canWrite} />
         )}
         {activeTab === 'opening' && activeSociety && allowed.opening && (
-          <OpeningBalanceEditor societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} />
+          <OpeningBalanceEditor societyId={activeSociety.id} canManage={canWrite} />
         )}
         {activeTab === 'gst' && activeSociety && allowed.gst && (
           <Gstr2bPanel societyId={activeSociety.id} societyName={activeSociety.name} />
         )}
         {activeTab === 'expenses' && activeSociety && allowed.expenses && <ExpensesReadOnly societyId={activeSociety.id} />}
-        {activeTab === 'assets' && activeSociety && allowed.assets && <AssetRegister societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} />}
+        {activeTab === 'assets' && activeSociety && allowed.assets && <AssetRegister societyId={activeSociety.id} canManage={canWrite} />}
         {activeTab === 'bank' && activeSociety && allowed.bank && (
-          <BankReconciliation societyId={activeSociety.id} canManage={permissions.includes('manage_accounts')} canVerify={permissions.includes('manage_accounts')} />
+          <BankReconciliation societyId={activeSociety.id} canManage={canWrite} canVerify={canWrite} />
         )}
         {activeTab === 'adjustments' && activeSociety && allowed.adjustments && (
           <div className="space-y-8">
-            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={false} canPropose />
-            <YearClosePanel societyId={activeSociety.id} portal="professional" readOnly={!permissions.includes('manage_accounts')}
+            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={false} canPropose={!planEnded} planEnded={planEnded} />
+            <YearClosePanel societyId={activeSociety.id} portal="professional" readOnly={!canWrite}
               onOpenTab={t => { if (allowed[t as Tab]) setActiveTab(t as Tab); }}
               canOpen={t => Boolean(allowed[t as Tab])} currentTab="adjustments" planEnded={planEnded} />
-            <PriorYearEditor societyId={activeSociety.id} canEdit={permissions.includes('manage_accounts')} />
+            <PriorYearEditor societyId={activeSociety.id} canEdit={canWrite} />
           </div>
         )}
         {activeTab === 'documents' && activeSociety && allowed.documents && <DocumentsVault societyId={activeSociety.id} canManage={false} />}
         {activeTab === 'audit_trail' && activeSociety && allowed.audit_trail && <AuditTrail societyId={activeSociety.id} />}
         {activeTab === 'remarks' && activeSociety && currentGrant && (
-          <RemarksPanel societyId={activeSociety.id} currentUserId={user?.id} mode="professional" />
+          <RemarksPanel societyId={activeSociety.id} currentUserId={user?.id} mode="professional" readOnly={planEnded} />
         )}
 
         {activeTab === 'my_societies' && (

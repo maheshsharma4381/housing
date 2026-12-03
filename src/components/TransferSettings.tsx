@@ -6,7 +6,8 @@ import { supabase } from '../lib/supabase/client';
 import { Banner } from './Banner';
 import { TRANSFER_WARNING, transferFeeError } from '../lib/transfer';
 
-export const TransferSettings: React.FC<{ societyId: string }> = ({ societyId }) => {
+/** `readOnly`: the society's plan has ended (054) — the settings can be read, not changed. */
+export const TransferSettings: React.FC<{ societyId: string; readOnly?: boolean }> = ({ societyId, readOnly = false }) => {
   const [v, setV] = useState({ transfer_fee: '500', transfer_premium: '0', shifting_required: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +39,7 @@ export const TransferSettings: React.FC<{ societyId: string }> = ({ societyId })
   const inputClass = 'w-full mt-1 bg-canvas border border-border-strong rounded-lg px-3 py-2 text-fg';
 
   return (
-    <div className="p-4 rounded-xl bg-surface border border-border space-y-2 text-xs">
+    <fieldset disabled={readOnly} className="min-w-0 p-4 rounded-xl bg-surface border border-border space-y-2 text-xs">
       <div className="font-semibold text-fg">Sale and transfer</div>
       <Banner tone="info">{TRANSFER_WARNING}</Banner>
       <Banner tone="error">{error}</Banner>
@@ -52,7 +53,7 @@ export const TransferSettings: React.FC<{ societyId: string }> = ({ societyId })
         <input type="checkbox" checked={v.shifting_required} onChange={e => setV({ ...v, shifting_required: e.target.checked })} />
         Require a shifting booking first: moving in before a tenant is approved, moving out before a sale is approved
       </label>
-      <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>
-    </div>
+      {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+    </fieldset>
   );
 };

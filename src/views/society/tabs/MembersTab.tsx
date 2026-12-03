@@ -53,6 +53,8 @@ interface MembersTabProps {
   canGovern?: boolean;
   /** open the Plan page (a Manager needs the Basic or Pro plan) */
   onGoPlan?: () => void;
+  /** the society's plan has ended (054): joining is closed */
+  planEnded?: boolean;
   /** called after an Accountant switch or a role change, so the menu can refresh */
   onAccountantChanged?: (userId: string) => void;
 }
@@ -101,7 +103,7 @@ function groupPeople(members: MemberRow[]): Person[] {
   return people.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, canGovern = false, onGoPlan, onAccountantChanged }) => {
+export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, canGovern = false, onGoPlan, onAccountantChanged, planEnded = false }) => {
   const [history, setHistory] = useState<Term[] | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -637,7 +639,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
         </div>
       )}
 
-      <JoinLinkCard societyId={societyId} societyName={societyName} canChange={canGovern} />
+      <JoinLinkCard societyId={societyId} societyName={societyName} canChange={canGovern} planEnded={planEnded} />
 
       {/* Committee history (045) */}
       <div className="rounded-xl bg-surface border border-border">

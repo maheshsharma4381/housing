@@ -32,7 +32,7 @@ export function useFlatLabels(societyId: string) {
   return labels;
 }
 
-const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () => void }> = ({ societyId, types, onSaved }) => {
+const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () => void; readOnly?: boolean }> = ({ societyId, types, onSaved, readOnly = false }) => {
   const [edit, setEdit] = useState<(Omit<NocType, 'id' | 'code'> & { id: string | null }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,16 +59,17 @@ const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () 
           {types.map(t => (
             <div key={t.id} className={`p-3 rounded-xl bg-canvas border border-border flex items-center justify-between ${t.is_active ? '' : 'opacity-50'}`}>
               <div><div className="text-fg font-semibold">{t.name}</div><div className="text-fg-subtle">{t.checklist.length} document{t.checklist.length === 1 ? '' : 's'}{t.tenant_can_ask ? ' · tenants can ask' : ''}{t.is_active ? '' : ' · switched off'}</div></div>
-              <button onClick={() => setEdit({ ...t })} className="text-brand cursor-pointer">Edit</button>
+              <button onClick={() => setEdit({ ...t })} className="text-brand cursor-pointer">{readOnly ? 'View' : 'Edit'}</button>
             </div>
           ))}
-          <button onClick={() => setEdit({ id: null, name: '', title: 'No Objection Certificate', body: '{addressee}\n\nThis is to certify that flat {flat} of {society_name} stands in the name of {member_name}.\n\n{dues_line}', signatory: 'secretary', checklist: [], tenant_can_ask: false, is_active: true })}
-            className="flex items-center gap-1 text-brand cursor-pointer"><Plus className="w-4 h-4" /> Add a NOC type</button>
+          {!readOnly && <button onClick={() => setEdit({ id: null, name: '', title: 'No Objection Certificate', body: '{addressee}\n\nThis is to certify that flat {flat} of {society_name} stands in the name of {member_name}.\n\n{dues_line}', signatory: 'secretary', checklist: [], tenant_can_ask: false, is_active: true })}
+            className="flex items-center gap-1 text-brand cursor-pointer"><Plus className="w-4 h-4" /> Add a NOC type</button>}
         </>
       )}
       {edit && (
         <div className="p-4 rounded-xl bg-surface border border-brand/40 space-y-2">
           <Banner tone="error">{error}</Banner>
+          <fieldset disabled={readOnly} className="min-w-0 space-y-2">
           <input value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} maxLength={80} placeholder="Name, e.g. Bank account opening" className={inputClass} />
           <input value={edit.title} onChange={e => setEdit({ ...edit, title: e.target.value })} maxLength={120} placeholder="Letter title" className={inputClass} />
           <textarea rows={10} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} maxLength={4000} className={`${inputClass} font-mono`} />
@@ -87,16 +88,17 @@ const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () 
               <div key={i} className="flex gap-2 items-center">
                 <input value={c.label} maxLength={120} onChange={e => setEdit({ ...edit, checklist: edit.checklist.map((x, j) => j === i ? { ...x, label: e.target.value } : x) })} className={inputClass} />
                 <label className="flex items-center gap-1 text-fg shrink-0"><input type="checkbox" checked={c.required} onChange={e => setEdit({ ...edit, checklist: edit.checklist.map((x, j) => j === i ? { ...x, required: e.target.checked } : x) })} /> Required</label>
-                <button onClick={() => setEdit({ ...edit, checklist: edit.checklist.filter((_, j) => j !== i) })} className="text-fg-subtle hover:text-danger cursor-pointer">Remove</button>
+                {!readOnly && <button onClick={() => setEdit({ ...edit, checklist: edit.checklist.filter((_, j) => j !== i) })} className="text-fg-subtle hover:text-danger cursor-pointer">Remove</button>}
               </div>
             ))}
-            {edit.checklist.length < 10 && (
+            {edit.checklist.length < 10 && !readOnly && (
               <button onClick={() => setEdit({ ...edit, checklist: [...edit.checklist, { key: '', label: '', required: false }] })} className="flex items-center gap-1 text-brand cursor-pointer"><Plus className="w-4 h-4" /> Add a document</button>
             )}
           </div>
+          </fieldset>
           <div className="flex gap-2">
-            <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>
-            <button onClick={() => setEdit(null)} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>
+            {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+            <button onClick={() => setEdit(null)} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">{readOnly ? 'Close' : 'Cancel'}</button>
           </div>
         </div>
       )}
@@ -104,7 +106,11 @@ const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () 
   );
 };
 
-export const FlatRequests: React.FC<{ societyId: string; canManage: boolean }> = ({ societyId, canManage }) => {
+/** `canManage`: the committee decides and changes the settings. `readOnly`: the same people while the society's plan has
+ *  ended (054) — every tab and setting stays readable, nothing changes. */
+export const FlatRequests: React.FC<{ societyId: string; canManage: boolean; readOnly?: boolean }> = ({ societyId, canManage, readOnly = false }) => {
+  // the settings tabs are the committee's: shown to change them, or to read them while the plan has ended
+  const canSeeSettings = canManage || readOnly;
   const [view, setView] = useState<'inbox' | 'tenants' | 'shifting' | 'sale' | 'register' | 'letters'>('inbox');
   const [pastTenants, setPastTenants] = useState(false);
   const [requests, setRequests] = useState<RequestRow[]>([]);
@@ -150,7 +156,7 @@ export const FlatRequests: React.FC<{ societyId: string; canManage: boolean }> =
         <h2 className="text-2xl font-semibold tracking-tight text-fg">Requests &amp; NOCs</h2>
         <p className="text-fg-muted">NOC requests, tenant registrations, shifting bookings and flat sales, with their documents. Approved NOCs get a number and go in the register.</p>
       </div>
-      <div className="flex flex-wrap gap-2">{tab('inbox', 'Requests')}{tab('tenants', 'Tenants')}{tab('shifting', 'Shifting')}{canManage && tab('sale', 'Sale settings')}{tab('register', 'NOC register')}{canManage && tab('letters', 'NOC letters')}</div>
+      <div className="flex flex-wrap gap-2">{tab('inbox', 'Requests')}{tab('tenants', 'Tenants')}{tab('shifting', 'Shifting')}{canSeeSettings && tab('sale', 'Sale settings')}{tab('register', 'NOC register')}{canSeeSettings && tab('letters', 'NOC letters')}</div>
       {loading && <Loader2 className="w-4 h-4 animate-spin text-fg-subtle" />}
 
       {view === 'inbox' && !loading && (
@@ -186,18 +192,18 @@ export const FlatRequests: React.FC<{ societyId: string; canManage: boolean }> =
         <div className="space-y-4">
           <label className="flex items-center gap-1.5 text-fg"><input type="checkbox" checked={pastTenants} onChange={e => setPastTenants(e.target.checked)} /> Show past tenancies</label>
           <Tenancies societyId={societyId} labels={labels} canEnd={canManage} showPast={pastTenants} />
-          {canManage && <TenancySettings societyId={societyId} />}
+          {canSeeSettings && <TenancySettings societyId={societyId} readOnly={!canManage} />}
         </div>
       )}
 
       {view === 'shifting' && !loading && (
         <div className="space-y-4">
           <Shiftings societyId={societyId} labels={labels} canManage={canManage} />
-          {canManage && <ShiftingSettings societyId={societyId} />}
+          {canSeeSettings && <ShiftingSettings societyId={societyId} readOnly={!canManage} />}
         </div>
       )}
 
-      {view === 'sale' && canManage && !loading && <TransferSettings societyId={societyId} />}
+      {view === 'sale' && canSeeSettings && !loading && <TransferSettings societyId={societyId} readOnly={!canManage} />}
 
       {view === 'register' && !loading && (
         letters.length === 0
@@ -220,7 +226,7 @@ export const FlatRequests: React.FC<{ societyId: string; canManage: boolean }> =
           )
       )}
 
-      {view === 'letters' && canManage && !loading && <NocTemplates societyId={societyId} types={types} onSaved={load} />}
+      {view === 'letters' && canSeeSettings && !loading && <NocTemplates societyId={societyId} types={types} onSaved={load} readOnly={!canManage} />}
     </div>
   );
 };

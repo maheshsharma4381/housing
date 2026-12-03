@@ -8,7 +8,7 @@ import { confirmDialog } from './ui/feedback';
 
 interface OldTenant { membership_id: string; name: string }
 
-export const OldTenants: React.FC<{ unitIds: string[]; labels: Record<string, string> }> = ({ unitIds, labels }) => {
+export const OldTenants: React.FC<{ unitIds: string[]; labels: Record<string, string>; readOnly?: boolean }> = ({ unitIds, labels, readOnly = false }) => {
   const [byUnit, setByUnit] = useState<Record<string, OldTenant[]>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,9 +47,11 @@ export const OldTenants: React.FC<{ unitIds: string[]; labels: Record<string, st
           <span className="text-fg">
             {byUnit[u].map(t => t.name).join(', ')} still {byUnit[u].length === 1 ? 'has' : 'have'} access to flat {labels[u] ?? ''} from an earlier tenancy.
           </span>
-          <button onClick={() => remove(u, byUnit[u])} disabled={busy !== null} className="text-danger font-medium cursor-pointer disabled:opacity-50">
-            {busy === u ? 'Removing…' : 'Remove access'}
-          </button>
+          {!readOnly && (
+            <button onClick={() => remove(u, byUnit[u])} disabled={busy !== null} className="text-danger font-medium cursor-pointer disabled:opacity-50">
+              {busy === u ? 'Removing…' : 'Remove access'}
+            </button>
+          )}
         </div>
       ))}
     </div>

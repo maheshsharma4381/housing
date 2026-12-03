@@ -26,9 +26,11 @@ interface ResidentTicketsProps {
   complaints: Complaint[];
   loading: boolean;
   onChanged: () => void;
+  /** 054: the society's plan has ended — tickets can be read, not raised or answered */
+  readOnly?: boolean;
 }
 
-export const ResidentTickets: React.FC<ResidentTicketsProps> = ({ societyId, unitId, userId, complaints, loading, onChanged }) => {
+export const ResidentTickets: React.FC<ResidentTicketsProps> = ({ societyId, unitId, userId, complaints, loading, onChanged, readOnly = false }) => {
   const [showForm, setShowForm] = useState(false);
   const [category, setCategory] = useState<Complaint['category']>('plumbing');
   const [priority, setPriority] = useState<Complaint['priority']>('medium');
@@ -75,14 +77,16 @@ export const ResidentTickets: React.FC<ResidentTicketsProps> = ({ societyId, uni
     <div className="space-y-4 text-xs">
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold text-fg">My Helpdesk Tickets</h2>
-        <button onClick={() => setShowForm(v => !v)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
-          {showForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{showForm ? 'Close' : 'New Ticket'}</span>
-        </button>
+        {!readOnly && (
+          <button onClick={() => setShowForm(v => !v)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
+            {showForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{showForm ? 'Close' : 'New Ticket'}</span>
+          </button>
+        )}
       </div>
       <Banner tone="success">{notice}</Banner>
 
-      {showForm && (
+      {showForm && !readOnly && (
         <form onSubmit={submit} className="p-4 rounded-xl bg-surface border border-border space-y-3">
           <Banner tone="error">{error}</Banner>
           <div className="grid grid-cols-2 gap-2">
@@ -121,7 +125,7 @@ export const ResidentTickets: React.FC<ResidentTicketsProps> = ({ societyId, uni
                 {openId === c.id ? <ChevronUp className="w-4 h-4 text-fg-muted" /> : <ChevronDown className="w-4 h-4 text-fg-muted" />}
               </div>
             </button>
-            {openId === c.id && <ComplaintThread complaint={c} currentUserId={userId} canManage={false} onChanged={onChanged} />}
+            {openId === c.id && <ComplaintThread complaint={c} currentUserId={userId} canManage={false} readOnly={readOnly} onChanged={onChanged} />}
           </div>
         ))
       )}

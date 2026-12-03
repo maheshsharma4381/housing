@@ -206,7 +206,8 @@ export const SocietyDashboardPage: React.FC = () => {
   // The Sahvaas plan (society_plan). A lapsed society (054: trial or renewal grace over, nothing paid) is view-only:
   // reading, export and download stay, every create / edit control goes, and only Plan & billing still works.
   const [plan, setPlan] = useState<SocietyPlan | null>(null);
-  const planLapsed = isLapsed(plan);
+  // the platform owner (no committee role) keeps every write control: the database lets the platform admin write
+  const planLapsed = isLapsed(plan) && Boolean(role);
   // no committee row (the platform owner looking in): today's full view
   const canDoWork = !role || (mode.showSwitch ? workPick === 'work' : mode.canWork);
   const viewOnly = !canDoWork || planLapsed;
@@ -677,7 +678,7 @@ export const SocietyDashboardPage: React.FC = () => {
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}
                 canChooseAccountant={governWrites} canGovern={governWrites} canManage={!viewOnly} onGoPlan={canGovern ? () => goTo('plan') : undefined}
-                canChangeRoles={canChangeCommitteeRoles(role) && !planLapsed} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
+                canChangeRoles={canChangeCommitteeRoles(role) && !planLapsed} planEnded={planLapsed} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
             )}
           </div>
         )}
@@ -731,7 +732,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* POLLS (Phase 10) */}
         {activeTab === 'polls' && activeSociety && (
-          <PollsList societyId={activeSociety.id} isCommittee canManage={!viewOnly} />
+          <PollsList societyId={activeSociety.id} isCommittee canManage={!viewOnly} readOnly={planLapsed} />
         )}
 
         {/* STAFF (Phase 10) */}
@@ -741,7 +742,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* REQUESTS & NOCs (Phase 11A) */}
         {activeTab === 'requests' && activeSociety && (
-          <FlatRequests societyId={activeSociety.id} canManage={governWrites} />
+          <FlatRequests societyId={activeSociety.id} canManage={governWrites} readOnly={canGovern && planLapsed} />
         )}
 
         {/* DOCUMENTS */}

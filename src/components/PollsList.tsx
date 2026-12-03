@@ -14,7 +14,8 @@ const localInput = (d: Date) => {
 };
 const defaultClose = () => { const d = new Date(Date.now() + 3 * 86400_000); d.setHours(20, 0, 0, 0); return localInput(d); };
 
-export const PollsList: React.FC<{ societyId: string; isCommittee: boolean; canManage: boolean }> = ({ societyId, isCommittee, canManage }) => {
+/** `readOnly`: the society's plan has ended (054) — polls and results can be read, not voted on. */
+export const PollsList: React.FC<{ societyId: string; isCommittee: boolean; canManage: boolean; readOnly?: boolean }> = ({ societyId, isCommittee, canManage, readOnly = false }) => {
   const [polls, setPolls] = useState<PollRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [question, setQuestion] = useState('');
@@ -96,7 +97,7 @@ export const PollsList: React.FC<{ societyId: string; isCommittee: boolean; canM
       {!loading && sorted.length === 0 && (
         <EmptyState icon={Vote} title="No polls yet" description={canManage ? 'Open a poll to hear owners before the AGM.' : 'The committee has not opened a poll yet.'} />
       )}
-      {sorted.map(p => <PollCard key={p.id} poll={p} isCommittee={isCommittee} canManage={canManage} onChanged={load} />)}
+      {sorted.map(p => <PollCard key={p.id} poll={p} isCommittee={isCommittee} canManage={canManage} readOnly={readOnly} onChanged={load} />)}
     </div>
   );
 };

@@ -6,7 +6,8 @@ import { supabase } from '../lib/supabase/client';
 import { Banner } from './Banner';
 import type { ChecklistItem } from '../lib/requests';
 
-export const TenancySettings: React.FC<{ societyId: string }> = ({ societyId }) => {
+/** `readOnly`: the society's plan has ended (054) — the settings can be read, not changed. */
+export const TenancySettings: React.FC<{ societyId: string; readOnly?: boolean }> = ({ societyId, readOnly = false }) => {
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [pct, setPct] = useState('0');
   const [busy, setBusy] = useState<string | null>(null);
@@ -42,7 +43,7 @@ export const TenancySettings: React.FC<{ societyId: string }> = ({ societyId }) 
   const inputClass = 'w-full bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg outline-none focus:border-brand';
 
   return (
-    <div className="space-y-4 text-xs">
+    <fieldset disabled={readOnly} className="min-w-0 space-y-4 text-xs">
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{done}</Banner>
       <div className="p-4 rounded-xl bg-surface border border-border space-y-2">
@@ -51,11 +52,11 @@ export const TenancySettings: React.FC<{ societyId: string }> = ({ societyId }) 
           <div key={i} className="flex gap-2 items-center">
             <input value={c.label} maxLength={120} onChange={e => setItems(items.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} className={inputClass} />
             <label className="flex items-center gap-1 text-fg shrink-0"><input type="checkbox" checked={c.required} onChange={e => setItems(items.map((x, j) => j === i ? { ...x, required: e.target.checked } : x))} /> Required</label>
-            <button onClick={() => setItems(items.filter((_, j) => j !== i))} className="text-fg-subtle hover:text-danger cursor-pointer">Remove</button>
+            {!readOnly && <button onClick={() => setItems(items.filter((_, j) => j !== i))} className="text-fg-subtle hover:text-danger cursor-pointer">Remove</button>}
           </div>
         ))}
-        {items.length < 10 && <button onClick={() => setItems([...items, { key: '', label: '', required: false }])} className="flex items-center gap-1 text-brand cursor-pointer"><Plus className="w-4 h-4" /> Add a document</button>}
-        <button onClick={saveList} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'list' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save list'}</button>
+        {items.length < 10 && !readOnly && <button onClick={() => setItems([...items, { key: '', label: '', required: false }])} className="flex items-center gap-1 text-brand cursor-pointer"><Plus className="w-4 h-4" /> Add a document</button>}
+        {!readOnly && <button onClick={saveList} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'list' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save list'}</button>}
       </div>
       <div className="p-4 rounded-xl bg-surface border border-border space-y-2">
         <div className="font-semibold text-fg">Non-occupancy charges</div>
@@ -63,9 +64,9 @@ export const TenancySettings: React.FC<{ societyId: string }> = ({ societyId }) 
         <div className="flex gap-2 items-center">
           <input type="number" min={0} max={10} step={0.5} value={pct} onChange={e => setPct(e.target.value)} className="w-24 bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg" />
           <span className="text-fg">%</span>
-          <button onClick={savePct} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'pct' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>
+          {!readOnly && <button onClick={savePct} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'pct' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
         </div>
       </div>
-    </div>
+    </fieldset>
   );
 };
