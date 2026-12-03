@@ -8,10 +8,11 @@ import { EMPTY_CHART, type Chart } from '../lib/chart';
 import { readXlsx, writeXlsx } from '../lib/xlsx';
 import {
   CHUNK_SIZE, HEADS, buildImportTemplate, chunks, ledgerRowsFirst, ledgersForHead, matchFilter, parseImportWorkbook,
-  type ImportProblem, type LedgerRow, type LineRow, type TemplateData,
+  type ImportProblem, type LedgerRow, type LineRow, type ParsedImport, type TemplateData,
 } from '../lib/books-import';
 import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import { Banner } from './Banner';
+import { BooksImportDetails } from './BooksImportDetails';
 import { BooksImportVouchers } from './BooksImportVouchers';
 import { Card, CardBody, CardHeader } from './ui/Card';
 import { Button } from './ui/Button';
@@ -31,6 +32,8 @@ interface BooksImportState {
   submitted_at: string | null; decided_at: string | null; decision_note: string | null; submitted_by_name: string | null;
 }
 interface Parsed { ledgers: LedgerRow[]; lines: LineRow[] }
+// a v2 file read but not saved: the rows that need details, and the society's flats and asset types to pick from
+interface Details { fileName: string; result: ParsedImport; rows: number[]; flats: string[]; assetTypes: string[] }
 
 const SHOWN = 200;
 // as import_norm: letters and digits of any script, lower case
@@ -60,6 +63,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
   const [chart, setChart] = useState<Chart>(EMPTY_CHART);
   const [parsed, setParsed] = useState<Parsed | null>(null);
   const [fileProblems, setFileProblems] = useState<ImportProblem[]>([]);
+  const [details, setDetails] = useState<Details | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<'all' | 'problems'>('all');
@@ -104,33 +108,31 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
     setBusy(false);
   };
 
-  const upload = async (file: File) => {
+  // Saves the ledgers and trial balance, then sends the lines in parts
+  const send = async (fileName: string, result: ParsedImport, ledgers: LedgerRow[]) => {
     if (!supabase) return;
-    setError(null);
-    setFileProblems([]);
-    setProgress('Reading the file…');
+    const { data: id, error: err } = await supabase.rpc('save_books_import', {
+      p_society_id: societyId, p_as_of: result.asOf, p_file_name: fileName, p_ledgers: ledgers, p_tb: result.tb,
+    });
+    if (err) throw new Error(err.message);
+    let done = 0;
+    for (const part of chunks(result.lines, CHUNK_SIZE)) {
+      setProgress(`Uploading lines ${num(done + 1)}–${num(done + part.length)} of ${num(result.lines.length)}`);
+      const { error: e2 } = await supabase.rpc('add_books_import_lines', { p_import_id: id, p_lines: part });
+      if (e2) throw new Error(e2.message);
+      done += part.length;
+    }
+    setParsed({ ledgers, lines: result.lines });
+    setDetails(null);
+    setOpen(null);
+    await load();
+    onChanged?.();
+  };
+
+  const guarded = async (label: string, work: () => Promise<void>) => {
+    setProgress(label);
     try {
-      await new Promise(r => setTimeout(r, 0)); // let the page paint before the heavy parse
-      const result = parseImportWorkbook(await readXlsx(new Uint8Array(await file.arrayBuffer())));
-      if (result.problems.length > 0) {
-        setFileProblems(result.problems);
-        return;
-      }
-      const { data: id, error: err } = await supabase.rpc('save_books_import', {
-        p_society_id: societyId, p_as_of: result.asOf, p_file_name: file.name, p_ledgers: result.ledgers, p_tb: result.tb,
-      });
-      if (err) throw new Error(err.message);
-      let done = 0;
-      for (const part of chunks(result.lines, CHUNK_SIZE)) {
-        setProgress(`Uploading lines ${num(done + 1)}–${num(done + part.length)} of ${num(result.lines.length)}`);
-        const { error: e2 } = await supabase.rpc('add_books_import_lines', { p_import_id: id, p_lines: part });
-        if (e2) throw new Error(e2.message);
-        done += part.length;
-      }
-      setParsed({ ledgers: result.ledgers, lines: result.lines });
-      setOpen(null);
-      await load();
-      onChanged?.();
+      await work();
     } catch (e) {
       // the server may hold a partial draft: show its real state and drop the old rows
       setParsed(null);
@@ -140,6 +142,39 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
       setProgress(null);
       if (fileRef.current) fileRef.current.value = '';
     }
+  };
+
+  const upload = (file: File) => {
+    if (!supabase) return;
+    const db = supabase;
+    setError(null);
+    setFileProblems([]);
+    setDetails(null);
+    return guarded('Reading the file…', async () => {
+      await new Promise(r => setTimeout(r, 0)); // let the page paint before the heavy parse
+      // the society's flats find each member's flat in its name (a v2 file); its asset types are the choices
+      const [sheets, tRes] = await Promise.all([
+        file.arrayBuffer().then(b => readXlsx(new Uint8Array(b))),
+        db.rpc('books_import_template_data', { p_society_id: societyId }),
+      ]);
+      if (tRes.error) throw new Error(tRes.error.message);
+      const td = tRes.data as TemplateData;
+      const result = parseImportWorkbook(sheets, { flats: td.flats });
+      if (result.problems.length > 0) {
+        setFileProblems(result.problems);
+        return;
+      }
+      if (result.missing.length > 0) {
+        setDetails({ fileName: file.name, result, rows: result.missing.map(m => m.row), flats: td.flats, assetTypes: td.asset_types });
+        return;
+      }
+      await send(file.name, result, result.ledgers);
+    });
+  };
+
+  const saveDetails = (ledgers: LedgerRow[]) => {
+    if (!details) return;
+    void guarded('Saving…', () => send(details.fileName, details.result, ledgers));
   };
 
   const mapLedger = async (l: ImportLedger, code: string) => {
@@ -224,7 +259,12 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         </CardBody>
       </Card>
 
-      {problemCount > 0 && (
+      {details && (
+        <BooksImportDetails drafts={details.result.drafts} rows={details.rows} flats={details.flats} assetTypes={details.assetTypes}
+          asOf={details.result.asOf} busy={uploading} onSave={saveDetails} onCancel={() => setDetails(null)} />
+      )}
+
+      {!details && problemCount > 0 && (
         <Card>
           <CardHeader title={`Fix these in the Excel file and upload it again (${problemCount})`} />
           <CardBody className="overflow-x-auto">
@@ -241,7 +281,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         </Card>
       )}
 
-      {fileProblems.length === 0 && data.ledgers.length > 0 && (
+      {!details && fileProblems.length === 0 && data.ledgers.length > 0 && (
         <Card>
           <CardHeader title="3. Ledgers" description="Each ledger in the file is matched to a Sahvaas ledger or created. Pick an existing ledger to change the choice." />
           <CardBody className="overflow-x-auto">
@@ -280,7 +320,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         </Card>
       )}
 
-      {fileProblems.length === 0 && match && (
+      {!details && fileProblems.length === 0 && match && (
         <Card>
           <CardHeader title="4. Trial balance match" description={`Old software: Dr ${formatINR(match.their_debit)} / Cr ${formatINR(match.their_credit)}. Sahvaas: Dr ${formatINR(match.our_debit)} / Cr ${formatINR(match.our_credit)}. Total difference ${formatINR(match.total_difference)}.`} />
           <CardBody className="space-y-3">
@@ -341,7 +381,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
 
       {data.status === 'approved' && <BooksImportVouchers societyId={societyId} canManage={canManage} />}
 
-      {canManage && (data.status === 'draft' || data.status === 'submitted') && (
+      {canManage && !details && (data.status === 'draft' || data.status === 'submitted') && (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
             {data.status === 'draft' && (
