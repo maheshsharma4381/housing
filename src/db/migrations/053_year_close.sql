@@ -202,11 +202,11 @@ BEGIN
     IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
-    -- 6. No vendor bill stuck: waiting, rejected, or approved and unpaid
+    -- 6. No vendor bill stuck in approval: waiting or rejected (approved and unpaid are the year's creditors, fine)
     SELECT count(*) INTO v_n FROM expenses e
     WHERE e.society_id = p_society_id
       AND coalesce(e.invoice_date, e.approved_at::date, e.created_at::date) BETWEEN v_start AND p_fy_end
-      AND e.status IN ('pending_approval', 'rejected', 'approved');
+      AND e.status IN ('pending_approval', 'rejected');
     item_key := 'vendor_bills'; open_count := v_n; amount := NULL;
     state := CASE WHEN v_n > 0 THEN 'open' ELSE 'done' END;
     IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;

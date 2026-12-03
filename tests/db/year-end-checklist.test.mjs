@@ -73,7 +73,15 @@ test('each Open item counts what is left', async () => {
     await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, payment_method, transaction_reference_utr,
       payment_date) VALUES ($1,$2,$3,$4,1000,'upi',$5,$6)`, [s, ids.u101, ids.resident, `PAY-T${n}`, `12345678901${n}`, date]);
   }
-  // a vendor bill waiting for approval
+  // an approved bill not paid yet is a normal year-end creditor, not a stuck bill: still Done
+  const owed = await val(ids.manager, `INSERT INTO expenses (society_id, category, title, subtotal, invoice_date)
+    VALUES ($1,'security','Lift AMC',5000,'2025-08-15') RETURNING id`, [s]);
+  await q(ids.secretary, 'SELECT public.decide_expense($1, true)', [owed]);
+  assert.deepEqual((await db.query('SELECT status, payment_status FROM expenses WHERE id=$1', [owed])).rows[0],
+    { status: 'approved', payment_status: 'unpaid' });
+  const bills = item(await checklist(ids.manager, s), 'vendor_bills');
+  assert.deepEqual([bills.state, bills.count], ['done', 0]);
+  // a vendor bill waiting for approval: Open, count 1
   await q(ids.manager, `INSERT INTO expenses (society_id, category, title, subtotal, invoice_date)
     VALUES ($1,'security','Night guards',10000,'2025-07-01')`, [s]);
   // a journal waiting for the committee (and a year lock proposal, which is not a decision on this list)
