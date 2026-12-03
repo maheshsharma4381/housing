@@ -76,7 +76,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
   const [search, setSearch] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Inside a period the list is the period's bills plus older unpaid ones; without one, today's list
+  // Inside a period the list is the period's bills plus unpaid ones of other years; without one, today's list
   const periodState = usePeriodOptional();
   const period = periodState?.period ?? null;
   const from = period?.from ?? null;
@@ -93,7 +93,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
         fetchAll<Bill>(async (a, b) => await db.from('bills').select('*').eq('society_id', societyId)
           .gte('bill_date', from).lte('bill_date', to).order('bill_date', { ascending: false }).order('id').range(a, b)),
         fetchAll<Bill>(async (a, b) => await db.from('bills').select('*').eq('society_id', societyId)
-          .in('status', ['issued', 'partially_paid', 'overdue']).lt('bill_date', from).order('bill_date', { ascending: false }).order('id').range(a, b)),
+          .in('status', ['issued', 'partially_paid', 'overdue']).or(`bill_date.lt.${from},bill_date.gt.${to}`).order('bill_date', { ascending: false }).order('id').range(a, b)),
       ]);
       if (cancelled) return;
       if (inRes.error || oldRes.error) setError((inRes.error ?? oldRes.error)?.message ?? 'Could not load bills');
@@ -264,7 +264,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
   const pt = periodTotals(bills);
   const totalRows = usingPeriod ? bills.filter(b => !b.yearTag) : bills;
   const listTotals = { billed: pt.billed, collected: pt.collected, due: pt.outstanding };
-  // inside a period: billed and collected are the period's; outstanding also counts older unpaid bills listed below
+  // inside a period: billed and collected are the period's; outstanding also counts unpaid bills of other years listed below
   const totals = usingPeriod ? listTotals : (totalsOverride ?? listTotals);
 
   const activeRules = rules.filter(r => r.is_active);
@@ -303,7 +303,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <StatCard label="Total billed" value={formatINR(totals.billed)} sub={`${totalRows.filter(b => b.status !== 'cancelled').length} bills`} />
         <StatCard label="Collected" value={formatINR(totals.collected)} tone="success" />
-        <StatCard label="Outstanding" value={formatINR(totals.due)} tone={totals.due > 0 ? 'warning' : 'default'} sub={usingPeriod && pt.olderOutstanding > 0 ? 'incl. earlier years' : undefined} />
+        <StatCard label="Outstanding" value={formatINR(totals.due)} tone={totals.due > 0 ? 'warning' : 'default'} sub={usingPeriod && pt.otherYearsOutstanding > 0 ? 'incl. other years' : undefined} />
       </div>
 
       <Banner tone="error">{error}</Banner>

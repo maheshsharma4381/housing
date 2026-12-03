@@ -71,7 +71,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Inside a period: the period's statement lines plus older lines still open (tagged); without one, the latest 500
+  // Inside a period: the period's statement lines plus open lines of other dates (tagged); without one, the latest 500
   const periodState = usePeriodOptional();
   const from = periodState?.period.from ?? null;
   const to = periodState?.period.to ?? null;
@@ -112,7 +112,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
               .gte('transaction_date', from).lte('transaction_date', to)
               .order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).range(x, y)) as never),
             fetchAll<Line>(async (x, y) => (await db.from('bank_transactions').select(lineSelect).eq('bank_account_id', accountId)
-              .is('match_kind', null).lt('transaction_date', from)
+              .is('match_kind', null).or(`transaction_date.lt.${from},transaction_date.gt.${to}`)
               .order('transaction_date', { ascending: false }).order('line_no', { ascending: false }).range(x, y)) as never),
           ]).then(([inRes, oldRes]) => ({
             error: inRes.error ?? oldRes.error,

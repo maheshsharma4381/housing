@@ -1,4 +1,4 @@
-// Vendor bills of a period plus older ones still waiting (approval, correction, payment), once each, older ones tagged.
+// Vendor bills of a period plus ones of other years still waiting (approval, correction, payment), once each, those tagged.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchAll } from './fetch-all';
 import { expenseDate, expensePeriodFilter, isPendingExpense, mergePeriodAndPending } from './pending';
@@ -14,7 +14,7 @@ export async function loadPeriodExpenses<T extends Row>(
     fetchAll<T>(async (a, b) => (await db.from('expenses').select(select).eq('society_id', societyId)
       .or(expensePeriodFilter(p)).order('created_at', { ascending: false }).order('id').range(a, b)) as never),
     fetchAll<T>(async (a, b) => (await db.from('expenses').select(select).eq('society_id', societyId)
-      .in('status', ['pending_approval', 'rejected', 'approved']).or(`invoice_date.lt.${p.from},invoice_date.is.null`)
+      .in('status', ['pending_approval', 'rejected', 'approved']).or(`invoice_date.lt.${p.from},invoice_date.gt.${p.to},invoice_date.is.null`)
       .order('created_at', { ascending: false }).order('id').range(a, b)) as never),
   ]);
   const error = inRes.error ?? oldRes.error;

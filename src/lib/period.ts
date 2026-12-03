@@ -15,7 +15,8 @@ function fmt(iso: string): string {
   return `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`;
 }
 
-function dayAfter(iso: string): string {
+/** The next calendar day, "2025-03-31" -> "2025-04-01". */
+export function dayAfter(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
 }

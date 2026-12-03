@@ -81,12 +81,13 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
     let rows: PaymentRow[];
     let loadErr: { message: string } | null;
     if (from && to) {
-      // the period's payments, then older ones still waiting (to verify, or a cheque not cleared)
+      // the period's payments, then waiting ones (to verify, or a cheque not cleared) of any other date, before or after the period;
+      // the waiting query has no date filter, the merge keeps only the ones outside the period
       const db = supabase;
       const [inRes, oldRes] = await Promise.all([
         fetchAll<PaymentRow>(async (a, b) => (await db.from('payments').select(select).eq('society_id', societyId)
           .gte('payment_date', from).lte('payment_date', to).order('created_at', { ascending: false }).order('id').range(a, b)) as never),
-        fetchAll<PaymentRow>(async (a, b) => (await db.from('payments').select(select).eq('society_id', societyId).lt('payment_date', from)
+        fetchAll<PaymentRow>(async (a, b) => (await db.from('payments').select(select).eq('society_id', societyId)
           .or('status.eq.pending_verification,and(payment_method.eq.cheque,cleared_at.is.null,status.not.in.(rejected,refunded))')
           .order('created_at', { ascending: false }).order('id').range(a, b)) as never),
       ]);

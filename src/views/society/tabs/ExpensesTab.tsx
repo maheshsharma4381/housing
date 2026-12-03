@@ -61,7 +61,7 @@ const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_ded
 
 export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses: allExpenses, onChanged, canManage = false, canGovern = false, focusId }) => {
   const guard = useEntryGuard(societyId);
-  // Inside a period the list is the period's vendor bills plus older ones still waiting; without one, the dashboard's list
+  // Inside a period the list is the period's vendor bills plus waiting ones of other years; without one, the dashboard's list
   const periodState = usePeriodOptional();
   const from = periodState?.period.from ?? null;
   const to = periodState?.period.to ?? null;
