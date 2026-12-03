@@ -449,6 +449,14 @@ const DoneStep: React.FC<{ societyId: string; societyName: string; billsAlready:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [period, setPeriod] = useState<{ start: string; end: string; due: string } | null>(null);
+  // 054: a society that starts without a trial is view-only; its join link is closed (null while unknown)
+  const [planEnded, setPlanEnded] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!supabase) return;
+    let live = true;
+    supabase.rpc('society_is_lapsed', { p_society_id: societyId }).then(({ data }) => { if (live) setPlanEnded(data === true); });
+    return () => { live = false; };
+  }, [societyId]);
 
   useEffect(() => {
     if (!supabase || billsAlready > 0) return;
@@ -493,7 +501,7 @@ const DoneStep: React.FC<{ societyId: string; societyName: string; billsAlready:
         </div>
       )}
       {sent && <p className="text-success">Bills are issued. Now share the joining link in your society&apos;s WhatsApp group.</p>}
-      <JoinLinkCard societyId={societyId} societyName={societyName} canChange />
+      {planEnded !== null && <JoinLinkCard societyId={societyId} societyName={societyName} canChange={!planEnded} planEnded={planEnded} />}
       <div className="grid sm:grid-cols-2 gap-2">
         <a href="/society?tab=professionals" className={secondary + ' text-center'}>Invite your CA (opening balances and ledgers)</a>
         <a href="/society?tab=members" className={secondary + ' text-center'}>Add your treasurer or chairman</a>

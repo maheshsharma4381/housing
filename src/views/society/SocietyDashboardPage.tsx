@@ -678,7 +678,8 @@ export const SocietyDashboardPage: React.FC = () => {
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}
                 canChooseAccountant={governWrites} canGovern={governWrites} canManage={!viewOnly} onGoPlan={canGovern ? () => goTo('plan') : undefined}
-                canChangeRoles={canChangeCommitteeRoles(role) && !planLapsed} planEnded={planLapsed} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
+                canChangeRoles={canChangeCommitteeRoles(role) && !planLapsed} planEnded={planLapsed}
+                canRemoveMembers={canDoWork} canRemoveManager={canGovern} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
             )}
           </div>
         )}

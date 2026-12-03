@@ -106,7 +106,8 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
 
   const cancelInvite = async (id: string) => {
     if (!supabase) return;
-    const { error: delErr } = await supabase.from('professional_invites').delete().eq('id', id);
+    // a function (054, ruling N3): it still works while the society's plan has ended
+    const { error: delErr } = await supabase.rpc('cancel_professional_invite', { p_invite_id: id });
     if (delErr) setError(delErr.message);
     load();
   };
@@ -132,7 +133,10 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
       if (reason === null) return;
     }
     setBusy(g.id);
-    const { error: updErr } = await supabase.from('society_professional_access').update({ status, revocation_reason: reason }).eq('id', g.id);
+    // revoking goes through a function (054, ruling N3: it still works while the plan has ended); restoring gives access
+    const { error: updErr } = status === 'revoked'
+      ? await supabase.rpc('revoke_professional_access', { p_access_id: g.id, p_reason: reason })
+      : await supabase.from('society_professional_access').update({ status }).eq('id', g.id);
     setBusy(null);
     if (updErr) return setError(updErr.message);
     setNotice(status === 'revoked' ? 'Access revoked.' : 'Access restored.');
@@ -187,7 +191,8 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
                 <div className="font-semibold text-fg truncate">{[i.invited_mobile ? formatMobile(i.invited_mobile) : null, i.invited_email].filter(Boolean).join(' · ')}</div>
                 <div className="text-fg-muted">{roleLabel(i.role)} • {i.permissions.length} permissions • invite expires {new Date(i.expires_at).toLocaleDateString('en-IN')}</div>
               </div>
-              {!viewOnly && <button onClick={() => cancelInvite(i.id)} className="flex items-center gap-1 text-danger hover:text-danger cursor-pointer shrink-0"><XCircle className="w-3.5 h-3.5" /> Cancel</button>}
+              {/* taking access away stays possible while the plan has ended (ruling N3) */}
+              <button onClick={() => cancelInvite(i.id)} className="flex items-center gap-1 text-danger hover:text-danger cursor-pointer shrink-0"><XCircle className="w-3.5 h-3.5" /> Cancel</button>
             </div>
           ))}
         </section>
@@ -230,16 +235,17 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
                 </div>
               )}
 
-              {!viewOnly && <div className="flex flex-wrap gap-3">
-                {draft ? (
+              <div className="flex flex-wrap gap-3">
+                {!viewOnly && (draft ? (
                   <button onClick={() => savePermissions(g)} disabled={busy !== null} className="flex items-center gap-1 text-brand hover:underline cursor-pointer"><Save className="w-3.5 h-3.5" /> Save permissions</button>
                 ) : (
                   <button onClick={() => setEditing({ ...editing, [g.id]: g.permissions })} className="text-brand hover:underline cursor-pointer">Edit permissions</button>
-                )}
+                ))}
+                {/* revoking stays possible while the plan has ended (ruling N3); restoring gives access, so it does not */}
                 {g.status === 'active'
                   ? <button onClick={() => setStatus(g, 'revoked')} disabled={busy !== null} className="text-danger hover:underline cursor-pointer">Revoke access</button>
-                  : <button onClick={() => setStatus(g, 'active')} disabled={busy !== null} className="text-success hover:underline cursor-pointer">Restore access</button>}
-              </div>}
+                  : !viewOnly && <button onClick={() => setStatus(g, 'active')} disabled={busy !== null} className="text-success hover:underline cursor-pointer">Restore access</button>}
+              </div>
             </div>
           );
         })}

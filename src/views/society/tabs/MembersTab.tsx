@@ -55,6 +55,10 @@ interface MembersTabProps {
   onGoPlan?: () => void;
   /** the society's plan has ended (054): joining is closed */
   planEnded?: boolean;
+  /** may remove a resident from a flat; stays on while the plan has ended (ruling N3). Default: canManage */
+  canRemoveMembers?: boolean;
+  /** may remove the Manager; stays on while the plan has ended (ruling N3). Default: canGovern */
+  canRemoveManager?: boolean;
   /** called after an Accountant switch or a role change, so the menu can refresh */
   onAccountantChanged?: (userId: string) => void;
 }
@@ -103,7 +107,9 @@ function groupPeople(members: MemberRow[]): Person[] {
   return people.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, canGovern = false, onGoPlan, onAccountantChanged, planEnded = false }) => {
+export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, currentUserId, units, canChooseAccountant = false, canManage = false, canChangeRoles = false, canGovern = false, onGoPlan, onAccountantChanged, planEnded = false, canRemoveMembers, canRemoveManager }) => {
+  const removesMembers = canRemoveMembers ?? canManage;
+  const removesManager = canRemoveManager ?? canGovern;
   const [history, setHistory] = useState<Term[] | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -287,7 +293,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
 
   const revokeInvite = async (id: string) => {
     if (!supabase) return;
-    const { error: updErr } = await supabase.from('member_invites').update({ status: 'revoked' }).eq('id', id);
+    // a function (054, ruling N3): it still works while the society's plan has ended
+    const { error: updErr } = await supabase.rpc('cancel_member_invite', { p_invite_id: id });
     if (updErr) setError(updErr.message);
     load();
   };
@@ -481,7 +488,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
               // flats only: a Manager row has its own Remove (the committee's), not "Remove from flat"
               const residentRows = person.rows.filter(r => !COMMITTEE_ROLES.includes(r.role) && r.role !== 'manager');
               const hasMore = (person.committee && (canChooseAccountant || (canManage && units.length > 0)))
-                || (canManage && person.user_id !== currentUserId && residentRows.length > 0);
+                || (removesMembers && person.user_id !== currentUserId && residentRows.length > 0);
               return (
                 <div key={person.user_id} className="px-4 py-3 space-y-2">
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_repeat(4,5.5rem)_2.5rem] items-center gap-2">
@@ -514,7 +521,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                       );
                     })}
                     <div className="hidden md:flex justify-end">
-                      {canGovern && person.manager && (
+                      {removesManager && person.manager && (
                         <button type="button" onClick={() => deactivateMember(person.manager!)} aria-label={`Remove Manager ${name}`}
                           className="p-1.5 rounded-lg text-danger hover:bg-danger-soft cursor-pointer"><XCircle className="w-4 h-4" /></button>
                       )}
@@ -540,7 +547,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                         </label>
                       );
                     })}
-                    {canGovern && person.manager && (
+                    {removesManager && person.manager && (
                       <button type="button" onClick={() => deactivateMember(person.manager!)} className="flex items-center gap-1 text-danger hover:underline cursor-pointer">
                         <XCircle className="w-3.5 h-3.5" /> Remove Manager
                       </button>
@@ -586,7 +593,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                           </button>
                         )
                       )}
-                      {canManage && person.user_id !== currentUserId && residentRows.map(r => (
+                      {removesMembers && person.user_id !== currentUserId && residentRows.map(r => (
                         <button key={r.id} type="button" onClick={() => deactivateMember(r)} className="flex items-center gap-1 text-danger hover:underline cursor-pointer">
                           <XCircle className="w-3.5 h-3.5" /> Remove from flat {unitLabel(r.unit_id)}
                         </button>
