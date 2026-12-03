@@ -9,6 +9,8 @@ import { defaultBankId, fetchBankLedgers, type BankLedger } from '../lib/banks';
 import { Banner } from './Banner';
 import { usePeriodOptional } from '../context/PeriodContext';
 import { fyFor } from '../lib/period';
+import { todayIST } from '../lib/payment-details';
+import { useEntryGuard } from '../context/useEntryGuard';
 import { EmptyState } from './EmptyState';
 import { AssetAccountCode, DepreciationPreviewRow, FixedAsset } from '../types/database';
 import { Boxes, Download, Loader2, Plus } from 'lucide-react';
@@ -24,7 +26,6 @@ interface AssetType { code: string; name: string; dep_rate: number }
 type RowEdit = { id: string; kind: 'rate'; rate: number; method: 'wdv' | 'slm'; reason: string }
   | { id: string; kind: 'dispose'; date: string; amount: number; mode: 'bank' | 'cash'; bankId: string; reason: string };
 
-const today = () => new Date().toISOString().slice(0, 10);
 const emptyExisting = { name: '', code: '1500' as AssetAccountCode, purchased: '', cost: 0, wdv: 0, asOf: '', location: '' };
 
 export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canManage }) => {
@@ -33,7 +34,10 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
   const periodCtx = usePeriodOptional();
   const [ownFyEnd, setFyEnd] = useState(currentFy);
   const fyEnd = periodCtx ? fyFor(periodCtx.period.to).to : ownFyEnd;
-  const fyLocked = !!periodCtx?.isLockedDate(fyEnd);
+  // only the year lock stops depreciation: a run dated on the books import's own 31 March is allowed (046)
+  const lockedUntil = periodCtx?.locks.lockedUntil ?? null;
+  const fyLocked = !!lockedUntil && fyEnd <= lockedUntil;
+  const guard = useEntryGuard(societyId);
   const [assets, setAssets] = useState<FixedAsset[]>([]);
   const [preview, setPreview] = useState<DepreciationPreviewRow[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -176,7 +180,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
                           {a.status === 'active' && (
                             <>
                               <button onClick={() => setEdit({ id: a.id, kind: 'rate', rate: Number(a.dep_rate), method: a.dep_method, reason: '' })} className="text-brand hover:underline cursor-pointer mr-2">Rate</button>
-                              <button onClick={() => setEdit({ id: a.id, kind: 'dispose', date: today(), amount: 0, mode: 'bank', bankId: defaultBankId(banks, 'receipt') ?? '', reason: '' })} className="text-fg-muted hover:text-danger cursor-pointer">Dispose</button>
+                              <button onClick={() => setEdit({ id: a.id, kind: 'dispose', date: todayIST(), amount: 0, mode: 'bank', bankId: defaultBankId(banks, 'receipt') ?? '', reason: '' })} className="text-fg-muted hover:text-danger cursor-pointer">Dispose</button>
                             </>
                           )}
                         </td>
@@ -199,7 +203,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
                           ) : (
                             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
                               <label className="space-y-1"><span className="text-fg-muted">Date</span>
-                                <input type="date" max={today()} value={edit.date} onChange={e => setEdit({ ...edit, date: e.target.value })} className={inputClass} /></label>
+                                <input type="date" max={todayIST()} value={edit.date} onChange={e => setEdit({ ...edit, date: e.target.value })} className={inputClass} /></label>
                               <label className="space-y-1"><span className="text-fg-muted">Sold for (₹, 0 = scrapped)</span>
                                 <input type="number" min={0} value={edit.amount || ''} onChange={e => setEdit({ ...edit, amount: Number(e.target.value) })} className={inputClass} /></label>
                               <label className="space-y-1"><span className="text-fg-muted">Money received in</span>
@@ -212,7 +216,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
                                   </select></label>
                               )}
                               <input value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder="Reason (e.g. sold as scrap)" className={`col-span-2 ${inputClass}`} />
-                              <button onClick={() => rpc(a.id, 'dispose_asset', { p_asset_id: a.id, p_disposed_on: edit.date, p_sale_amount: edit.amount, p_mode: edit.mode, p_reason: edit.reason, p_bank_ledger_id: edit.mode === 'bank' && edit.bankId ? edit.bankId : null }, `${a.asset_number} disposed; gain or loss posted.`)}
+                              <button onClick={() => { const block = guard.check(edit.date); if (block) { setNotice(null); setError(block); return; } rpc(a.id, 'dispose_asset', { p_asset_id: a.id, p_disposed_on: edit.date, p_sale_amount: edit.amount, p_mode: edit.mode, p_reason: edit.reason, p_bank_ledger_id: edit.mode === 'bank' && edit.bankId ? edit.bankId : null }, `${a.asset_number} disposed; gain or loss posted.`); }}
                                 disabled={busy !== null || !edit.reason.trim()} className="py-2 rounded-lg bg-danger-solid hover:bg-danger text-on-brand font-semibold cursor-pointer disabled:opacity-50">Dispose</button>
                             </div>
                           )}

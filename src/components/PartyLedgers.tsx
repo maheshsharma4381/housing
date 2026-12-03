@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { Banner } from './Banner';
@@ -65,10 +65,14 @@ export const PartyLedgers: React.FC<{ societyId: string }> = ({ societyId }) => 
     load();
   }, [load]);
 
+  // only the latest statement request may fill the screen: an older one finishing late is dropped
+  const statementSeq = useRef(0);
   useEffect(() => {
+    const seq = ++statementSeq.current;
     if (!supabase || !open) return;
     supabase.rpc('party_statement', { p_society_id: societyId, p_kind: open.kind, p_key: open.key, p_from: range.from, p_to: range.to })
       .then(({ data, error: err }) => {
+        if (seq !== statementSeq.current) return;
         if (err) setError(err.message);
         else setStatement(data as Statement);
       });

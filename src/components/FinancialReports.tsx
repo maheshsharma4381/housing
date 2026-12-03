@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { fetchAll } from '../lib/fetch-all';
 import { formatINR } from '../lib/inr';
@@ -9,6 +9,7 @@ import { buildTallyXml, splitPartyLines, type PartyLine } from '../lib/tally-xml
 import { EMPTY_CHART, groupTree, nodeRows, nodeSum, type Chart, type GroupNode } from '../lib/chart';
 import { fyLabel } from '../lib/tds';
 import { usePeriodOptional } from '../context/PeriodContext';
+import { todayIST } from '../lib/payment-details';
 import type { JournalRow } from '../lib/day-book';
 import { DayBook } from './DayBook';
 import { Download, Loader2, AlertCircle, RefreshCw, Printer, FileCode2, Lock } from 'lucide-react';
@@ -69,7 +70,8 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
   // inside a society the period selector decides; the date inputs only remain without one
   const from = periodCtx ? periodCtx.period.from : localFrom;
   const to = periodCtx ? periodCtx.period.to : localTo;
-  const asOf = periodCtx ? periodCtx.period.to : localAsOf;
+  // single-date reports stop at today: the current year's 31 March is still in the future
+  const asOf = periodCtx ? (periodCtx.period.to < todayIST() ? periodCtx.period.to : todayIST()) : localAsOf;
   const [ledgerCode, setLedgerCode] = useState('1000');
 
   const [chart, setChart] = useState<Chart>(EMPTY_CHART);
@@ -106,13 +108,17 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
     .order('id')
     .range(a, b)), [societyId, from, to]);
 
+  // only the latest request may fill the screen: an older one finishing late is dropped
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
     if (!supabase) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     const failure = { message: '' };
     const run = async <T,>(p: PromiseLike<{ data: unknown; error: { message: string } | null }>, set: (v: T) => void) => {
       const res = await p;
+      if (seq !== loadSeq.current) return;
       if (res.error) failure.message = res.error.message;
       else set(res.data as T);
     };
@@ -136,6 +142,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
       case 'gst': await run<GstSummary>(supabase.rpc('gst_summary', { p_society_id: societyId, p_from: from, p_to: to }), v => setGst(v)); break;
       case 'journal': await run<JournalRow[]>(loadJournal(), v => setJournal(v ?? [])); break;
     }
+    if (seq !== loadSeq.current) return;
     if (failure.message) setError(failure.message);
     setLoading(false);
   }, [report, societyId, from, to, asOf, ledgerCode, loadJournal]);
