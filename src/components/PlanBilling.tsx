@@ -189,6 +189,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
               {p.description && <div className="text-fg-muted">{p.description}</div>}
               <ul className="space-y-1 text-fg flex-1">
                 {(p.features_included ?? []).map(f => <li key={f}>✓ {f}</li>)}
+                {(p.tier_code === 'basic' || p.tier_code === 'pro') && !(p.features_included ?? []).includes('Manager login (staff or agency)') && <li>✓ Manager login (staff or agency)</li>}
                 {p.show_ads && <li className="text-warning">• Residents see local offers</li>}
               </ul>
               {qt && Number(qt.total) > 0 && (

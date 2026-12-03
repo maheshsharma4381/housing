@@ -37,3 +37,12 @@ test('the period button shows only on the screens that follow the period', () =>
   assert.deepEqual(MONEY_TABS, ['billing', 'payments', 'expenses', 'reports', 'ledgers', 'assets', 'bank', 'audit']);
   assert.deepEqual(CA_PERIOD_TABS, ['payments', 'financials', 'ledgers', 'expenses', 'assets', 'bank', 'adjustments', 'gst']);
 });
+
+test('a plain committee member (cannot govern) has no settings, CA & auditor or plan screens', () => {
+  const ids = (n: ReturnType<typeof societyNav>) => n.map(i => i.id);
+  const plain = ids(societyNav({ isAccountant: false, canGovern: false }));
+  for (const gone of ['settings', 'professionals', 'plan']) assert.ok(!plain.includes(gone as never), gone);
+  assert.ok(plain.includes('approvals') && plain.includes('audittrail'));
+  assert.ok(ids(societyNav({ isAccountant: false })).includes('settings'), 'default keeps them');
+  assert.ok(ids(societyNav({ isAccountant: true, canGovern: false })).includes('audit'), 'Accounts group stays');
+});

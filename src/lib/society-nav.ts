@@ -53,9 +53,14 @@ export const PHONE_BAR: SocietyTab[] = ['home', 'billing', 'payments', 'complain
 /** In Work mode (the Manager, or a ticked member who chose Work) the committee-only screens are gone. */
 const COMMITTEE_ONLY: SocietyTab[] = ['approvals', 'settings', 'professionals', 'plan'];
 
-/** `mode` 'approve' (default): the committee's menu; Home there is the committee's inbox. */
-export function societyNav({ isAccountant, mode = 'approve' }: { isAccountant: boolean; mode?: 'approve' | 'work' }): NavItem[] {
-  const main = mode === 'work' ? MAIN.filter(i => !COMMITTEE_ONLY.includes(i.id)) : MAIN;
+/** Settings screens the database refuses to anyone but the Secretary, Chairman, Treasurer or Society Admin. */
+const GOVERN_ONLY: SocietyTab[] = ['settings', 'professionals', 'plan'];
+
+/** `mode` 'approve' (default): the committee's menu; Home there is the committee's inbox.
+ *  `canGovern` false (a plain committee member): no settings, CA & auditor or plan screens. */
+export function societyNav({ isAccountant, mode = 'approve', canGovern = true }: { isAccountant: boolean; mode?: 'approve' | 'work'; canGovern?: boolean }): NavItem[] {
+  let main = mode === 'work' ? MAIN.filter(i => !COMMITTEE_ONLY.includes(i.id)) : MAIN;
+  if (!canGovern) main = main.filter(i => !GOVERN_ONLY.includes(i.id));
   return isAccountant ? [...main, ...ACCOUNTS] : main;
 }
 

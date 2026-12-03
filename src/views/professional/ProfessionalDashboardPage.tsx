@@ -249,7 +249,7 @@ export const ProfessionalDashboardPage: React.FC = () => {
       </main>
     </div>
   );
-  return activeSociety && user ? <PeriodProvider societyId={activeSociety.id} userId={user.id}>{shell}</PeriodProvider> : shell;
+  return <PeriodProvider societyId={activeSociety?.id ?? null} userId={user?.id ?? null}>{shell}</PeriodProvider>;
 };
 
 type ExpenseRow = Expense & { vendors: { name: string; gstin: string | null } | null; yearTag?: string };

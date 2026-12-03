@@ -39,9 +39,10 @@ export async function loadLocks(db: NonNullable<typeof supabase>, societyId: str
 
 interface Loaded { societyId: string; locks: Locks; firstDate: string | null }
 
-export const PeriodProvider: React.FC<{ societyId: string; userId: string; children: React.ReactNode }> = ({ societyId, userId, children }) => {
+/** Always rendered, so the shell below it never remounts; inert (no period state offered) until both ids exist. */
+export const PeriodProvider: React.FC<{ societyId: string | null; userId: string | null; children: React.ReactNode }> = ({ societyId, userId, children }) => {
   const today = todayIST();
-  const [period, setPeriodState] = useState<Period>(() => readPeriod(userId, societyId, today));
+  const [period, setPeriodState] = useState<Period>(() => readPeriod(userId ?? '', societyId ?? '', today));
   const [keyOf, setKeyOf] = useState(`${userId}:${societyId}`);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
 
@@ -49,12 +50,12 @@ export const PeriodProvider: React.FC<{ societyId: string; userId: string; child
   const key = `${userId}:${societyId}`;
   if (key !== keyOf) {
     setKeyOf(key);
-    setPeriodState(readPeriod(userId, societyId, today));
+    setPeriodState(readPeriod(userId ?? '', societyId ?? '', today));
   }
 
   useEffect(() => {
     const db = supabase;
-    if (!db) return;
+    if (!db || !societyId) return;
     let cancelled = false;
     (async () => {
       const [lk, firstRes] = await Promise.all([
@@ -71,7 +72,7 @@ export const PeriodProvider: React.FC<{ societyId: string; userId: string; child
 
   const setPeriod = useCallback((p: Period) => {
     setPeriodState(p);
-    savePeriod(userId, societyId, p);
+    if (userId && societyId) savePeriod(userId, societyId, p);
   }, [userId, societyId]);
 
   const cur = loaded && loaded.societyId === societyId ? loaded : null;
@@ -92,7 +93,7 @@ export const PeriodProvider: React.FC<{ societyId: string; userId: string; child
     };
   }, [period, setPeriod, locks, ready, firstDate, today]);
 
-  return <PeriodContext.Provider value={value}>{children}</PeriodContext.Provider>;
+  return <PeriodContext.Provider value={userId && societyId ? value : null}>{children}</PeriodContext.Provider>;
 };
 
 export function usePeriod(): PeriodState {

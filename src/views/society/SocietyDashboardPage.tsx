@@ -214,7 +214,7 @@ export const SocietyDashboardPage: React.FC = () => {
   const planEnded = isManager && managerValid === false;
   // A committee member who also lives in a flat can jump to their own flat's page
   const hasFlat = societyMemberships.some(m => activeSociety && m.society_id === activeSociety.id && m.is_active && m.unit_id);
-  const NAV_ITEMS = societyNav({ isAccountant, mode: navMode }).map(item => ({ ...item, icon: ICONS[item.id] }));
+  const NAV_ITEMS = societyNav({ isAccountant, mode: navMode, canGovern }).map(item => ({ ...item, icon: ICONS[item.id] }));
 
   const [activeTab, setActiveTab] = useState<Tab>('home');
   const greeting = useGreeting();
@@ -367,7 +367,7 @@ export const SocietyDashboardPage: React.FC = () => {
   useEffect(() => {
     if (!NAV_ITEMS.some(item => item.id === activeTab)) setActiveTab('home');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAccountant, activeTab, navMode]);
+  }, [isAccountant, activeTab, navMode, canGovern]);
 
   // A link such as /society?tab=members (from the setup wizard) opens that screen
   useEffect(() => {
@@ -667,7 +667,7 @@ export const SocietyDashboardPage: React.FC = () => {
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}
                 canChooseAccountant={canGovern} canGovern={canGovern} canManage={!viewOnly} onGoPlan={() => goTo('plan')}
-                canChangeRoles={navMode === 'approve' && ['society_admin', 'secretary', 'chairman'].includes(role ?? '')} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
+                canChangeRoles={['society_admin', 'secretary', 'chairman'].includes(role ?? '')} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
             )}
           </div>
         )}
@@ -866,5 +866,5 @@ export const SocietyDashboardPage: React.FC = () => {
       )}
     </div>
   );
-  return activeSociety && user ? <PeriodProvider societyId={activeSociety.id} userId={user.id}>{shell}</PeriodProvider> : shell;
+  return <PeriodProvider societyId={activeSociety?.id ?? null} userId={user?.id ?? null}>{shell}</PeriodProvider>;
 };
