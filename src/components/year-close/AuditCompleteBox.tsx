@@ -43,8 +43,14 @@ export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklis
                   Audit report
                 </Button>
               )}
+              {waiting.mine && c.can.self_approve_lock && waiting.proposal_id && (
+                <ApproveLockButton proposalId={waiting.proposal_id} label={label} onChanged={onChanged} />
+              )}
               {waiting.mine && <WithdrawButton auditId={waiting.id} onChanged={onChanged} />}
             </div>
+            {waiting.mine && c.can.self_approve_lock && (
+              <p className="text-xs text-fg-muted">You are the society&apos;s only committee member, so you approve the lock yourself. Approve it here or in Approvals.</p>
+            )}
           </div>
         ) : block ? (
           <div className="space-y-1">
@@ -59,6 +65,26 @@ export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklis
       </CardBody>
     </Card>
   );
+};
+
+/** The society's only committee member (no auditor) approves the lock they marked (ruling Y1; recorded as self-approved). */
+const ApproveLockButton: React.FC<{ proposalId: string; label: string; onChanged(): void }> = ({ proposalId, label, onChanged }) => {
+  const [busy, setBusy] = useState(false);
+  const approve = async () => {
+    const ok = await confirmDialog({
+      title: `Lock ${label}?`, body: 'Nothing can be dated in the year after this. It is recorded as self-approved.',
+      confirmText: 'Approve and lock',
+    });
+    if (!ok) return;
+    setBusy(true);
+    const done = await runYearClose('decide_adjustment', { p_proposal_id: proposalId, p_approve: true, p_note: null });
+    setBusy(false);
+    if (done) {
+      toast.success(`${label} is locked`);
+      onChanged();
+    }
+  };
+  return <Button size="md" loading={busy} onClick={approve}>Approve</Button>;
 };
 
 const WithdrawButton: React.FC<{ auditId: string; onChanged(): void }> = ({ auditId, onChanged }) => {

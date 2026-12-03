@@ -758,7 +758,8 @@ export const SocietyDashboardPage: React.FC = () => {
         {activeTab === 'audit' && activeSociety && (
           <div className="space-y-8">
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={isAccountant || !viewOnly} />
-            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(isAccountant || !viewOnly)} onOpenTab={t => goTo(t as Tab)} />
+            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(isAccountant || !viewOnly)} onOpenTab={t => goTo(t as Tab)}
+              currentTab="audit" />
             <PriorYearEditor societyId={activeSociety.id} canEdit={isAccountant || !viewOnly} />
           </div>
         )}

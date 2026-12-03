@@ -6,7 +6,7 @@ import { supabase } from '../../lib/supabase/client';
 import { fmt } from '../../lib/period';
 import { todayIST } from '../../lib/payment-details';
 import { openSocietyFile } from '../../lib/storage';
-import { ITEM_LABELS, STATE_LABELS, itemTab, openLine, type Checklist, type ChecklistItem, type ItemState } from '../../lib/year-close';
+import { ITEM_LABELS, STATE_LABELS, itemGoTo, openLine, type Checklist, type ChecklistItem, type ItemState } from '../../lib/year-close';
 import { Badge, type BadgeTone } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Card, CardHeader } from '../ui/Card';
@@ -49,8 +49,12 @@ export const YearEndChecklist: React.FC<{
   portal: 'society' | 'professional';
   readOnly: boolean;
   onOpenTab(tab: string): void;
+  /** whether this user can open a tab here (a CA grant lacks some); no go-to button when false */
+  canOpen?(tab: string): boolean;
+  /** the tab this screen is on: no go-to button pointing back at it */
+  currentTab?: string;
   onChanged(): void;
-}> = ({ societyId, checklist: c, portal, readOnly, onOpenTab, onChanged }) => {
+}> = ({ societyId, checklist: c, portal, readOnly, onOpenTab, canOpen, currentTab, onChanged }) => {
   const [busy, setBusy] = useState<string | null>(null);
   const canLetGo = c.can.let_go && !c.locked;
   const canConfirmBank = c.can.keep_books && !readOnly && !c.locked;
@@ -88,7 +92,7 @@ export const YearEndChecklist: React.FC<{
       <CardHeader title="Year-end checklist" description="Everything here is Done, Not needed or Let go before the audit can be marked complete." />
       <ul className="divide-y divide-border text-[13px]">
         {c.items.map(item => {
-          const tab = itemTab(item.key, portal);
+          const tab = itemGoTo(item.key, portal, { canOpen, currentTab });
           const pending = item.state === 'open' || item.state === 'let_go';
           const bankManual = item.key === 'bank' && !c.bank.statement_match;
           return (

@@ -11,18 +11,28 @@ export interface ChecklistItem { key: ItemKey; state: ItemState; count: number |
 export interface TdsReturn { id: string; quarter: number; filed_on: string; ack_number: string; file_path: string | null; recorded_by: string | null }
 export interface AuditMark {
   id: string; status: 'waiting' | 'locked' | 'rejected' | 'withdrawn'; auditor_name: string | null; audit_date: string | null;
-  report_path: string | null; marked_by: string | null; marked_as: string | null; marked_at: string; proposal_number: string | null; mine: boolean;
+  report_path: string | null; marked_by: string | null; marked_as: string | null; marked_at: string;
+  proposal_id: string | null; proposal_number: string | null; mine: boolean;
 }
-export interface YearLock { locked_at: string; auditor_name: string | null; audit_date: string | null; report_path: string | null; let_goes: unknown }
+export interface YearLock {
+  locked_at: string; auditor_name: string | null; audit_date: string | null; report_path: string | null; let_goes: unknown;
+  /** approved by whoever marked (a society's only committee member) */
+  self_approved: boolean;
+}
 export interface Checklist {
   fy_end: string; ended: boolean; locked: boolean; clear: boolean;
   items: ChecklistItem[];
   bank: { statement_match: boolean; lines: number; confirmed_by: string | null; confirmed_at: string | null };
   tds_returns: TdsReturn[];
+  /** the quarters in which TDS was deducted: only these need a 26Q */
+  required_quarters: number[];
   auditor: { name: string | null } | null;
   audit: AuditMark | null;
   lock: YearLock | null;
-  can: { keep_books: boolean; let_go: boolean; mark: boolean };
+  /** a lock proposed before Audit complete (053) still waiting */
+  legacy_lock: { id: string; proposal_number: string } | null;
+  /** self_approve_lock: the society's only committee member, no auditor, approves their own lock (ruling Y1) */
+  can: { keep_books: boolean; let_go: boolean; mark: boolean; self_approve_lock: boolean };
 }
 
 export const ITEM_LABELS: Record<ItemKey, string> = {
@@ -60,11 +70,22 @@ export function itemTab(key: ItemKey, portal: 'society' | 'professional'): strin
   }
 }
 
+/** A tab's go-to button: the item's tab, unless that tab cannot be opened here or is the one already open. */
+export function itemGoTo(key: ItemKey, portal: 'society' | 'professional',
+  opts: { canOpen?: (tab: string) => boolean; currentTab?: string } = {}): string | null {
+  const tab = itemTab(key, portal);
+  if (!tab || tab === opts.currentTab || (opts.canOpen && !opts.canOpen(tab))) return null;
+  return tab;
+}
+
+export const LEGACY_LOCK_LINE = 'A lock proposed earlier is waiting — the committee should reject it, then mark the audit complete.';
+
 /** Why Audit complete cannot be marked right now (the first reason), or null when it can. */
 export function markBlock(c: Checklist): string | null {
   const label = fyLabel(fyFor(c.fy_end));
   if (c.locked) return `${label} is locked`;
   if (!c.ended) return `${label} ends on ${fmt(c.fy_end)}`;
+  if (c.legacy_lock) return LEGACY_LOCK_LINE;
   if (c.audit?.status === 'waiting') return 'Waiting for the committee to approve the lock';
   if (!c.clear) return 'Finish the checklist first';
   if (!c.can.mark) return c.auditor ? 'The auditor marks this in the CA portal' : 'Only the Secretary can mark this';
@@ -80,6 +101,18 @@ export function quarterEnd(fyEnd: string, q: 1 | 2 | 3 | 4): string {
   return `${q === 4 ? endYear : endYear - 1}${Q_END[q - 1]}`;
 }
 export function quarterLabel(q: 1 | 2 | 3 | 4): string { return Q_LABEL[q - 1]; }
+
+/** A quarter with no 26Q on record: not over yet, Not recorded (TDS was deducted in it), or Not needed. */
+export function unrecordedQuarterLine(fyEnd: string, q: 1 | 2 | 3 | 4, required: number[], today: string): string {
+  const ends = quarterEnd(fyEnd, q);
+  if (ends >= today) return `Quarter ends on ${fmt(ends)}`;
+  return required.includes(q) ? 'Not recorded' : 'Not needed';
+}
+
+/** The 31 March of the last financial year that has ended by `today` (a 31 March itself has not ended yet). */
+export function lastEndedFyEnd(today: string): string {
+  return fyFor(`${Number(today.slice(0, 4)) - 1}${today.slice(4)}`).to;
+}
 
 export const PRIOR_PERIOD_CODE = '5950';
 

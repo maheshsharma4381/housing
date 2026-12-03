@@ -217,7 +217,8 @@ export const ProfessionalDashboardPage: React.FC = () => {
           <div className="space-y-8">
             <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={false} canPropose />
             <YearClosePanel societyId={activeSociety.id} portal="professional" readOnly={!permissions.includes('manage_accounts')}
-              onOpenTab={t => { if (allowed[t as Tab]) setActiveTab(t as Tab); }} />
+              onOpenTab={t => { if (allowed[t as Tab]) setActiveTab(t as Tab); }}
+              canOpen={t => Boolean(allowed[t as Tab])} currentTab="adjustments" />
             <PriorYearEditor societyId={activeSociety.id} canEdit={permissions.includes('manage_accounts')} />
           </div>
         )}

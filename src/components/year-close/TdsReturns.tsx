@@ -5,7 +5,7 @@ import { Paperclip } from 'lucide-react';
 import { dayAfter, fmt } from '../../lib/period';
 import { todayIST } from '../../lib/payment-details';
 import { deleteSocietyFile, uploadSocietyFile } from '../../lib/storage';
-import { quarterEnd, quarterLabel, type Checklist, type TdsReturn } from '../../lib/year-close';
+import { quarterEnd, quarterLabel, unrecordedQuarterLine, type Checklist, type TdsReturn } from '../../lib/year-close';
 import { Button } from '../ui/Button';
 import { Card, CardHeader } from '../ui/Card';
 import { fieldClass } from '../ui/Field';
@@ -26,7 +26,7 @@ export const TdsReturns: React.FC<{ societyId: string; checklist: Checklist; rea
           const r = c.tds_returns.find(t => t.quarter === q) ?? null;
           return (
             <QuarterRow key={`${q}:${r?.id ?? ''}:${r?.filed_on ?? ''}:${r?.ack_number ?? ''}:${r?.file_path ?? ''}`}
-              societyId={societyId} fyEnd={c.fy_end} quarter={q} saved={r} editable={editable} onChanged={onChanged} />
+              societyId={societyId} fyEnd={c.fy_end} quarter={q} saved={r} required={c.required_quarters ?? []} editable={editable} onChanged={onChanged} />
           );
         })}
       </ul>
@@ -35,8 +35,8 @@ export const TdsReturns: React.FC<{ societyId: string; checklist: Checklist; rea
 };
 
 const QuarterRow: React.FC<{
-  societyId: string; fyEnd: string; quarter: 1 | 2 | 3 | 4; saved: TdsReturn | null; editable: boolean; onChanged(): void;
-}> = ({ societyId, fyEnd, quarter, saved, editable, onChanged }) => {
+  societyId: string; fyEnd: string; quarter: 1 | 2 | 3 | 4; saved: TdsReturn | null; required: number[]; editable: boolean; onChanged(): void;
+}> = ({ societyId, fyEnd, quarter, saved, required, editable, onChanged }) => {
   const [filedOn, setFiledOn] = useState(saved?.filed_on ?? '');
   const [ack, setAck] = useState(saved?.ack_number ?? '');
   const [file, setFile] = useState<File | null>(null);
@@ -82,7 +82,7 @@ const QuarterRow: React.FC<{
             Filed on {fmt(saved.filed_on)} · Ack {saved.ack_number}{saved.recorded_by ? ` · recorded by ${saved.recorded_by}` : ''}
           </span>
         ) : (
-          <span className="text-fg-muted">{ended ? 'Not recorded' : `Quarter ends on ${fmt(ends)}`}</span>
+          <span className={ended && required.includes(quarter) ? 'text-danger' : 'text-fg-muted'}>{unrecordedQuarterLine(fyEnd, quarter, required, today)}</span>
         )}
       </div>
       {saved?.file_path && (
