@@ -6,6 +6,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, asUser } from './harness.mjs';
 import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear, lockProbe } from './books-import-helpers.mjs';
+import { lockYear } from './year-close-helpers.mjs';
 
 let db;
 let tags = 0;
@@ -351,8 +352,7 @@ test('the summary opening and the import exclude each other', async () => {
 test('a locked year refuses import journals', async () => {
   const s = await society();
   await approve(s, shiftYear(SAMPLE, -1));
-  const proposal = await val(s.secretary, `SELECT public.lock_financial_year($1,'2026-03-31','Audited by the CA')`, [s.societyId]);
-  await val(s.treasurer, 'SELECT public.decide_adjustment($1,true)', [proposal.id]);
+  await lockYear(db, s.societyId, '2026-03-31');
   assert.equal((await db.query('SELECT public.books_locked_until($1)::text AS d', [s.societyId])).rows[0].d, '2026-03-31');
   for (const type of ['import.opening', 'import.voucher', 'import.round_off', 'import.advance_moved', 'import.voucher_reversed',
     'import.voucher_corrected', 'import.undone', 'import.asset_netting']) {

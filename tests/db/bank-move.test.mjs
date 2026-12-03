@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
 import { inviteProfessional } from './opening-helpers.mjs';
 import { submitPayment } from './payment-helpers.mjs';
+import { lockYear } from './year-close-helpers.mjs';
 
 let db;
 let ids;
@@ -174,7 +175,6 @@ test('an entry dated in a locked year cannot be moved', async () => {
   const old = (await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, transaction_reference_utr, payment_method, payment_date, status)
     VALUES ($1,$2,$3,'PAY-OLD',1000,'412345678999','upi','2026-03-15','pending_verification') RETURNING id`, [ids.societyId, ids.unit, ids.resident])).rows[0].id;
   await q(ids.treasurer, 'SELECT public.verify_payment($1, true)', [old]);
-  const lock = await val(ids.ca, `SELECT public.lock_financial_year($1,'2026-03-31','Audited')`, [ids.societyId]);
-  await q(ids.secretary, 'SELECT public.decide_adjustment($1,true)', [lock.id]);
+  await lockYear(db, ids.societyId, '2026-03-31');
   await assert.rejects(q(ids.ca, `SELECT public.propose_bank_move($1,'payment',$2,$3,'Into HDFC')`, [ids.societyId, old, ids.hdfcId]), /locked after audit/);
 });

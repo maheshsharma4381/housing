@@ -4,6 +4,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
 import { submitPayment } from './payment-helpers.mjs';
+import { letGoAll, markAuditComplete } from './year-close-helpers.mjs';
 
 let db;
 let ids;
@@ -185,13 +186,14 @@ test('locking an audited year: manual entries refused, late system entries move 
 
   await assert.rejects(q(ids.ca, `SELECT public.lock_financial_year($1,'2026-03-31')`, [ids.societyId]), /Only the committee or the society's CA can propose a year lock/);
   await assert.rejects(q(ids.secretary, `SELECT public.lock_financial_year($1,'2027-03-31')`, [ids.societyId]), /has ended/);
-  await assert.rejects(q(ids.secretary, `SELECT public.lock_financial_year($1,'2026-03-31')`, [ids.societyId]), /pending adjustment/);
+  await assert.rejects(markAuditComplete(db, ids.secretary, ids.societyId, '2026-03-31'), /Finish the year-end checklist first: .*No decision pending/);
   await val(ids.treasurer, `SELECT public.decide_adjustment($1,false,'Provision not required')`, [pending.id]);
 
-  // 027: the secretary proposes the lock; another committee member approves it
-  const proposal = await val(ids.secretary, `SELECT public.lock_financial_year($1,'2026-03-31','Audited by Priya CA')`, [ids.societyId]);
-  assert.equal(proposal.status, 'pending');
-  await val(ids.treasurer, 'SELECT public.decide_adjustment($1,true)', [proposal.id]);
+  // 027: the secretary marks the audit complete; another committee member approves the lock
+  await letGoAll(db, ids.secretary, ids.societyId, '2026-03-31');
+  const proposal = await markAuditComplete(db, ids.secretary, ids.societyId, '2026-03-31', { auditorName: 'Priya CA' });
+  assert.equal((await db.query('SELECT status FROM adjustment_proposals WHERE id=$1', [proposal.proposal_id])).rows[0].status, 'pending');
+  await val(ids.treasurer, 'SELECT public.decide_adjustment($1,true)', [proposal.proposal_id]);
   assert.equal(await val(ids.ca, 'SELECT public.books_locked_until($1)::text', [ids.societyId]), '2026-03-31');
   await assert.rejects(q(ids.secretary, `SELECT public.lock_financial_year($1,'2026-03-31')`, [ids.societyId]), /already locked/);
 

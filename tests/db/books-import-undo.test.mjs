@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createDb, asUser } from './harness.mjs';
 import { makeImportSociety, SAMPLE, copyOf, uploadImport, submitImport, approveImport, shiftYear, lockProbe } from './books-import-helpers.mjs';
 import { submitPayment } from './payment-helpers.mjs';
+import { lockYear as lockYearRow } from './year-close-helpers.mjs';
 
 let db;
 let tags = 0;
@@ -132,10 +133,7 @@ async function assertBlocked(s, message) {
   assert.equal(await undoneCount(s), 0);
 }
 
-const lockYear = async (s, fyEnd) => {
-  const proposal = await val(s.secretary, `SELECT public.lock_financial_year($1,$2,'Audited by the CA')`, [s.societyId, fyEnd]);
-  await val(s.treasurer, 'SELECT public.decide_adjustment($1,true)', [proposal.id]);
-};
+const lockYear = (s, fyEnd) => lockYearRow(db, s.societyId, fyEnd);
 
 /** The imported voucher with this number */
 async function voucher(s, no) {

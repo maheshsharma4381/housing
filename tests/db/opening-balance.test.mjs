@@ -4,6 +4,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
 import { inviteProfessional, approveOpening } from './opening-helpers.mjs';
+import { lockYear } from './year-close-helpers.mjs';
 
 let db;
 let A;
@@ -147,8 +148,7 @@ test('the committee decides; rejecting needs a reason and sends it back to the C
 test('a locked audited year stops approval and nothing is half-posted', async () => {
   const B = await makeSociety('b');
   // 027: the year is locked first (a submitted opening balance would block the lock), then the CA submits
-  const lock = await val(B.secretary, `SELECT public.lock_financial_year($1,'2026-03-31')`, [B.societyId]);
-  await q(B.treasurer, 'SELECT public.decide_adjustment($1,true)', [lock.id]);
+  await lockYear(db, B.societyId, '2026-03-31');
   await save(B, B.ca, { audited: AUDITED, catchup: CATCHUP, flats: [{ unit_id: B.u101, amount: 5000 }, { unit_id: B.u102, amount: -1500 }] });
   await submit(B, B.ca);
   await assert.rejects(decide(B, B.secretary, true), /locked after audit/);
