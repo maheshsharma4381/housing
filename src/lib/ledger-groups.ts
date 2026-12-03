@@ -65,8 +65,9 @@ export const TALLY_GROUPS: Record<string, HeadKey> = {
   'Purchase Accounts': 'expense',
 };
 
-// Letters and digits only, lower case: "Cash-in-Hand" = "cash in hand", "Fund / Reserve" = "fund reserve"
-const key = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+/** Letters and digits only, lower case (as the database's import_norm): "Cash-in-Hand" = "cash in hand" */
+export const ledgerKey = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const key = ledgerKey;
 
 const EXACT = new Map<string, HeadKey>([
   ...HEADS.map(h => [key(h.label), h.key] as const),
@@ -75,45 +76,75 @@ const EXACT = new Map<string, HeadKey>([
 
 const LIABILITY_WORDS = ['liabilit', 'payable', 'provision'];
 
-// Custom groups: the first keyword found wins, in this order
-const KEYWORDS: { words: string[]; head: HeadKey; unless?: string[] }[] = [
-  { words: ['depreciation'], head: 'acc_dep' },
-  { words: ['member', 'debtor'], head: 'member' },
-  { words: ['creditor', 'vendor', 'supplier'], head: 'vendor' },
-  { words: ['bank'], head: 'bank' },
-  { words: ['cash'], head: 'cash' },
-  // CGST, SGST, IGST and UTGST are words of their own (keywords match word starts only)
-  { words: ['tds', 'gst', 'cgst', 'sgst', 'igst', 'utgst', 'tax', 'duties'], head: 'duties_taxes' },
-  { words: ['fixed asset'], head: 'fixed_asset' },
-  { words: ['investment', 'fixed deposit'], head: 'investment' },
-  { words: ['fund', 'reserve', 'capital', 'surplus'], head: 'fund' },
-  { words: ['income', 'receipt'], head: 'income' },
-  { words: ['expense', 'expenditure'], head: 'expense' },
-  // a loan or advance on the asset side: one with a liability word is a loan taken
-  { words: ['advance', 'loan'], head: 'loans_advances', unless: LIABILITY_WORDS },
-  { words: ['asset'], head: 'other_asset' },
-  { words: LIABILITY_WORDS, head: 'other_liability' },
+// has: a keyword at the start of a word ("income" in "Incomes", "tax" in "Taxes", not "fund" in "Refund");
+// word: a whole word ("to", "from")
+type Words = { has: (w: string) => boolean; word: (w: string) => boolean };
+const any = (t: Words, words: string[]) => words.some(t.has);
+
+// an income or expense group that is really a balance: outstanding or received in advance is owed, prepaid or
+// accrued is held
+function accrual(t: Words, words: string[], head: HeadKey): HeadKey | null {
+  if (!any(t, words)) return null;
+  if (any(t, ['prepaid', 'accrued'])) return 'other_asset';
+  if (any(t, ['outstanding', 'payable', 'advance'])) return 'other_liability';
+  return head;
+}
+
+// Custom groups: the first rule that gives a head wins, in the plan's keyword order, with guards for the groups a
+// society often keeps (members' capital and deposits, loans from the bank, outstanding and prepaid expenses)
+const RULES: ((t: Words) => HeadKey | null)[] = [
+  t => (t.has('depreciation') ? 'acc_dep' : null),
+  t => (t.has('income') && t.has('expenditure') ? 'fund' : null), // the Income & Expenditure account
+  t => (t.has('rates') && t.has('tax') ? 'expense' : null), // Rates & Taxes, the municipal tax
+  t => {
+    if (!any(t, ['member', 'debtor'])) return null;
+    if (any(t, ['capital', 'share'])) return 'fund';
+    if (t.has('deposit')) return 'other_liability';
+    if (any(t, ['loan', 'advance'])) return t.word('to') ? 'loans_advances' : 'other_liability';
+    return 'member';
+  },
+  t => (any(t, ['creditor', 'vendor', 'supplier']) ? 'vendor' : null),
+  t => (t.has('bank') ? (t.has('loan') ? 'other_liability' : 'bank') : null),
+  t => (t.has('cash') ? 'cash' : null),
+  // CGST, SGST, IGST and UTGST are words of their own
+  t => (any(t, ['tds', 'gst', 'cgst', 'sgst', 'igst', 'utgst', 'tax', 'duties']) ? 'duties_taxes' : null),
+  t => (t.has('fixed asset') ? 'fixed_asset' : null),
+  t => (any(t, ['investment', 'fixed deposit']) ? 'investment' : null),
+  t => (any(t, ['fund', 'reserve', 'capital', 'surplus']) ? 'fund' : null),
+  t => accrual(t, ['income', 'receipt'], 'income'),
+  t => accrual(t, ['expense', 'expenditure'], 'expense'),
+  t => (t.has('received') && t.has('advance') ? 'other_liability' : null), // Maintenance Received in Advance
+  // a loan or advance on the asset side; one taken (from someone, or with a liability word) is owed
+  t => (any(t, ['advance', 'loan']) ? (any(t, LIABILITY_WORDS) || t.word('from') ? 'other_liability' : 'loans_advances') : null),
+  t => (t.has('asset') ? 'other_asset' : null),
+  t => (any(t, LIABILITY_WORDS) ? 'other_liability' : null),
 ];
 
-/** The head a group names: a Sahvaas head label, a Tally group, or a keyword in a custom group; null when not known */
+/** The head a group names: a Sahvaas head label, a Tally group, or keywords in a custom group; null when not known */
 export function headForGroup(group: string | null | undefined): HeadKey | null {
   if (!group) return null;
   const exact = EXACT.get(key(group));
   if (exact) return exact;
-  // words kept apart by single spaces, so "Fixed-Assets" holds "fixed asset"; a keyword matches only at the start
-  // of a word ("income" in "Incomes", "tax" in "Taxes"), so the "fund" in "Refund" is not a fund
+  // words kept apart by single spaces, so "Fixed-Assets" holds "fixed asset"
   const text = ` ${group.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
   if (!text.trim()) return null;
-  const has = (w: string) => text.includes(` ${w}`);
-  const hit = KEYWORDS.find(k => k.words.some(has) && !(k.unless ?? []).some(has));
-  return hit ? hit.head : null;
+  const t: Words = { has: w => text.includes(` ${w}`), word: w => text.includes(` ${w} `) };
+  for (const rule of RULES) {
+    const head = rule(t);
+    if (head) return head;
+  }
+  return null;
 }
 
-/** The head of a Ledgers row: its group's, with a fixed-asset row in credit or named "depreciation" as accumulated depreciation */
-export function ledgerHead(group: string | null | undefined, name: string, opening: number): HeadKey | null {
-  const head = headForGroup(group);
+/** A row's head from its group's: a fixed-asset row in credit, or named "depreciation", is accumulated depreciation */
+export function headForRow(head: HeadKey | null, name: string, opening: number): HeadKey | null {
   if (head === 'fixed_asset' && (opening < 0 || name.toLowerCase().includes('depreciation'))) return 'acc_dep';
   return head;
+}
+
+/** The head of a Ledgers row by its group (see headForGroup and headForRow) */
+export function ledgerHead(group: string | null | undefined, name: string, opening: number): HeadKey | null {
+  return headForRow(headForGroup(group), name, opening);
 }
 
 // ---------------------------------------------------------------- flats in a name

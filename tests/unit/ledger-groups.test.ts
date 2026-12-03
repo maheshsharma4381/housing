@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HEADS, TALLY_GROUPS, flatsInName, headForGroup, ledgerHead } from '../../src/lib/ledger-groups.ts';
+import { HEADS, TALLY_GROUPS, flatsInName, headForGroup, headForRow, ledgerHead, ledgerKey } from '../../src/lib/ledger-groups.ts';
 
 test('every Sahvaas head label is a group, any case', () => {
   for (const h of HEADS) {
@@ -44,7 +44,7 @@ test('custom groups go by keyword, first match in the plan order', () => {
     ['Sinking Fund', 'fund'], ['Repair Reserve', 'fund'], ['Share Capital', 'fund'], ['Surplus', 'fund'],
     ['Maintenance Income', 'income'], ['Other Receipts', 'income'],
     ['Society Expenses', 'expense'], ['Expenditure', 'expense'],
-    ['Staff Advances', 'loans_advances'], ['Loans to members', 'member'], ['Loan to staff', 'loans_advances'],
+    ['Staff Advances', 'loans_advances'], ['Loans to members', 'loans_advances'], ['Loan to staff', 'loans_advances'],
     ['Other Assets', 'other_asset'],
     ['Other Liabilities', 'other_liability'], ['Bills Payable', 'other_liability'], ['Provision for audit fee', 'other_liability'],
     ['Loans payable', 'other_liability'], // a loan with a liability word is not on the asset side
@@ -58,10 +58,48 @@ test('keywords match whole words or word starts only', () => {
   assert.equal(headForGroup('Other Receipts'), 'income');
   assert.equal(headForGroup("Members' Dues"), 'member');
   assert.equal(headForGroup('Other Incomes'), 'income'); // a word start: income in Incomes
-  assert.equal(headForGroup('Rates & Taxes'), 'duties_taxes');
   assert.equal(headForGroup('Syntax Fees'), null); // tax inside a word is not tax
   // GST's parts are words of their own
   for (const g of ['CGST Payable', 'SGST Input', 'IGST', 'UTGST']) assert.equal(headForGroup(g), 'duties_taxes', g);
+});
+
+test('common society groups do not misfire on member, income, expense, bank or loan', () => {
+  const want: [string, string][] = [
+    ['Members Share Capital', 'fund'],
+    ["Members' Deposits", 'other_liability'],
+    ['Security Deposit from Members', 'other_liability'],
+    ['Advance from Members', 'other_liability'],
+    ['Unsecured Loans from Members', 'other_liability'],
+    ['Loan from Bank', 'other_liability'],
+    ['Bank Loan', 'other_liability'],
+    ['Outstanding Expenses', 'other_liability'],
+    ['Expenses Payable', 'other_liability'],
+    ['Prepaid Expenses', 'other_asset'],
+    ['Income Received in Advance', 'other_liability'],
+    ['Accrued Income', 'other_asset'],
+    ['Income & Expenditure A/c', 'fund'],
+    ['Income and Expenditure Account', 'fund'],
+    ['Maintenance Received in Advance', 'other_liability'],
+    ['Rates & Taxes', 'expense'],
+    ['Loans from Directors', 'other_liability'],
+    // the plain ones still read as before
+    ['Members Dues', 'member'], ['Maintenance Income', 'income'], ['Society Expenses', 'expense'], ['HDFC Bank', 'bank'], ['Staff Advances', 'loans_advances'],
+  ];
+  for (const [group, head] of want) assert.equal(headForGroup(group), head, group);
+});
+
+test('the depreciation rule also applies to a head chosen for a group', () => {
+  assert.equal(headForRow('fixed_asset', 'Lift', 1000), 'fixed_asset');
+  assert.equal(headForRow('fixed_asset', 'Lift', -1000), 'acc_dep');
+  assert.equal(headForRow('fixed_asset', 'Depreciation on lift', 0), 'acc_dep');
+  assert.equal(headForRow('expense', 'Depreciation', 0), 'expense');
+  assert.equal(headForRow(null, 'X', 0), null);
+});
+
+test('ledger and group names are keyed by their letters and digits', () => {
+  assert.equal(ledgerKey(' A-101  Sharma '), 'a101sharma');
+  assert.equal(ledgerKey('Sundry Debtors'), ledgerKey('sundry-debtors'));
+  assert.equal(ledgerKey(null), '');
 });
 
 test('groups Sahvaas does not know, and a blank group, are asked', () => {

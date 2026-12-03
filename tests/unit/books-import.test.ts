@@ -15,7 +15,9 @@ import {
   matchFilter,
   parseImportWorkbook,
   completeLedgers,
+  importYearStart,
   NOT_A_FLAT,
+  type DetailAnswers,
   TEMPLATE_VERSION,
 } from '../../src/lib/books-import.ts';
 
@@ -173,9 +175,13 @@ test('the template pre-fills ledgers, flats and vendors with a 4-column Ledgers 
   const r = parseImportWorkbook(sheets.map(s => ({ name: s.name, hidden: !!s.hidden, rows: s.rows })), { flats: ['101', '102'] });
   assert.deepEqual(r.problems, [{ sheet: 'Trial Balance', row: 1, message: 'Enter the "As on" date in cell B1' }]);
   assert.equal(r.version, 2);
-  assert.deepEqual(r.missing, []);
-  assert.equal(r.ledgers.length, 5);
-  assert.deepEqual(r.ledgers[2], { row: 4, name: 'Flat 101', head: 'member', flat: '101', asset_type: null, put_to_use: null, acc_dep: 0, opening: 0 });
+  assert.deepEqual(r.ledgers, []); // v2 rows come from completeLedgers
+  const c = completeLedgers(r.drafts);
+  assert.equal(c.ready, true);
+  assert.equal(c.ledgers.length, 5);
+  assert.deepEqual(c.ledgers[2], { row: 4, name: 'Flat 101', head: 'member', flat: '101', asset_type: null, put_to_use: null, acc_dep: 0, opening: 0 });
+  // "Flat <label>", as the template writes it, is a flat matched by name: pre-confirmed
+  assert.deepEqual(c.matched.map(m => [m.name, m.flat, m.exact]), [['Flat 101', '101', true], ['Flat 102', '102', true]]);
 });
 
 const V2_HEAD: Cell[] = ['Ledger', 'Group', 'Opening debit', 'Opening credit'];
@@ -203,87 +209,132 @@ const V2_ROWS: Cell[][] = [
   [null, null, null, null],
 ];
 
-test('a v2 workbook parses into ledgers and lists only the details still missing', () => {
+const ASOF = { asOf: '2026-09-30' };
+const NONE: DetailAnswers = { groups: {}, ledgers: {} };
+const LIFT = { asset_type: 'Plant & machinery (pump, generator, lift)', put_to_use: '2020-04-01', acc_dep: 100000 };
+
+test('a v2 workbook is read per group: every group with its head and its ledgers, unknown ones missing', () => {
   const r = parseImportWorkbook(bookV2(V2_ROWS), { flats: FLATS });
   assert.deepEqual(r.problems, []);
   assert.equal(r.version, 2);
   assert.equal(r.asOf, '2026-09-30');
   assert.equal(r.lines.length, 1);
   assert.equal(r.drafts.length, 9);
-  assert.deepEqual(r.missing.map(m => [m.row, m.name, m.head, m.needs, m.flatChoices]), [
-    [4, 'Gupta', 'member', ['flat'], []],
-    [5, 'B-101 / A-102 joint', 'member', ['flat'], ['A-102', 'B-101']],
-    [6, 'Lift', 'fixed_asset', ['asset_type', 'put_to_use'], []],
-    [8, 'Odd one', null, ['head'], []],
+  assert.deepEqual(r.ledgers, []);
+  const c = completeLedgers(r.drafts, NONE, ASOF);
+  // one row per group, any case or spacing, in sheet order, recognised or not
+  assert.deepEqual(c.groups.map(g => [g.group, g.count, g.auto, g.head]), [
+    ['Bank Accounts', 1, 'bank', 'bank'],
+    ['Sundry Debtors', 3, 'member', 'member'],
+    ['Fixed Assets', 2, 'fixed_asset', 'fixed_asset'],
+    ['Primary', 1, null, null],
+    ['Sundry Creditors', 1, 'vendor', 'vendor'],
+    ['Indirect Incomes', 1, 'income', 'income'],
   ]);
-  assert.equal(r.missing[3].group, 'Primary');
-  assert.equal(r.missing[1].opening, -500);
-  // the complete rows are already LedgerRows
-  assert.deepEqual(r.ledgers.map(l => [l.row, l.head, l.flat, l.opening]), [
+  // per row only member flats and fixed-asset details
+  assert.deepEqual(c.details.map(d => [d.row, d.head, d.needs, d.flatChoices]), [
+    [4, 'member', ['flat'], []],
+    [5, 'member', ['flat'], ['A-102', 'B-101']],
+    [6, 'fixed_asset', ['asset_type', 'put_to_use'], []],
+  ]);
+  assert.deepEqual(c.matched.map(m => [m.row, m.flat, m.chosen, m.exact]), [[3, 'A-101', 'A-101', false]]);
+  assert.equal(c.missing, 4); // the Primary group and rows 4, 5, 6
+  assert.equal(c.ready, false);
+  // complete rows so far; the Primary row waits for its group's head
+  assert.deepEqual(c.ledgers.map(l => [l.row, l.head, l.flat, l.opening]), [
     [2, 'bank', null, 80000], [3, 'member', 'A-101', 4000], [7, 'acc_dep', null, -100000], [9, 'vendor', null, -2000], [10, 'income', null, 0],
   ]);
 });
 
-test('flats found in the name are listed to check, and a changed flat wins', () => {
-  const r = parseImportWorkbook(bookV2(V2_ROWS), { flats: FLATS });
-  // only the member rows matched automatically: one flat in the name; they are not missing anything
-  assert.deepEqual(r.matched, [{ row: 3, name: 'A-101 Sharma', group: 'Sundry Debtors', opening: 4000, flat: 'A-101' }]);
-  assert.equal(r.missing.some(m => m.row === 3), false);
-  const changed = completeLedgers(r.drafts, { 3: { flat: 'A-102' } });
-  assert.equal(changed.ledgers.find(l => l.row === 3)!.flat, 'A-102');
-  const notFlat = completeLedgers(r.drafts, { 3: { flat: NOT_A_FLAT } });
-  assert.deepEqual(notFlat.ledgers.find(l => l.row === 3), { row: 3, name: 'A-101 Sharma', head: 'other_asset', flat: null, asset_type: null, put_to_use: null, acc_dep: 0, opening: 4000 });
-  // a v1 file has nothing to check
-  assert.deepEqual(parseImportWorkbook(book([['Sharma 101', 'Member', 101, null, null, null, 4000, null]], [])).matched, []);
+test('a head chosen for a group applies to every ledger in it, with the depreciation rule for fixed assets', () => {
+  const rows: Cell[][] = [['Pump', 'Plant', 50000, null], ['Dep on pump', 'Plant', null, 10000], ['Bench', 'plant ', null, null], ['Misc', 'Others', 5, null]];
+  const { drafts } = parseImportWorkbook(bookV2(rows), { flats: [] });
+  const c = completeLedgers(drafts, { groups: { plant: 'fixed_asset', others: 'other_asset' }, ledgers: {} }, ASOF);
+  assert.deepEqual(c.groups.map(g => [g.group, g.count, g.auto, g.head]), [['Plant', 3, null, 'fixed_asset'], ['Others', 1, null, 'other_asset']]);
+  assert.deepEqual(c.details.map(d => [d.row, d.head, d.needs]), [[2, 'fixed_asset', ['asset_type', 'put_to_use']], [4, 'fixed_asset', ['asset_type']]]);
+  assert.deepEqual(c.ledgers.map(l => [l.row, l.head]), [[3, 'acc_dep'], [5, 'other_asset']]);
+  // a recognised group can be changed too
+  const d = completeLedgers(drafts, { groups: { plant: 'expense', others: 'expense' }, ledgers: {} }, ASOF);
+  assert.deepEqual(d.ledgers.map(l => [l.row, l.head]), [[2, 'expense'], [3, 'expense'], [4, 'expense'], [5, 'expense']]);
 });
 
-test('the details entered complete the same LedgerRow JSON as v1', () => {
+test('the details entered complete the same LedgerRow JSON as v1, keyed by ledger name', () => {
   const { drafts } = parseImportWorkbook(bookV2(V2_ROWS), { flats: FLATS });
   const half = completeLedgers(drafts, {
-    4: { flat: 'A-102' },
-    5: { flat: NOT_A_FLAT },
-    6: { asset_type: 'Plant & machinery (pump, generator, lift)', put_to_use: '2020-04-01', acc_dep: 100000 },
-    8: { head: 'member' },
-  });
-  // a head picked as Member then needs its flat
-  assert.deepEqual(half.missing.map(m => [m.row, m.needs]), [[8, ['flat']]]);
+    groups: { primary: 'member' },
+    ledgers: { gupta: { flat: 'A-102' }, b101a102joint: { flat: NOT_A_FLAT }, lift: LIFT },
+  }, ASOF);
+  // a group picked as Member makes its rows need a flat
+  assert.deepEqual(half.details.filter(d => d.needs.length).map(d => [d.row, d.needs]), [[8, ['flat']]]);
+  assert.equal(half.missing, 1);
 
   const done = completeLedgers(drafts, {
-    4: { flat: 'A-102' },
-    5: { flat: NOT_A_FLAT },
-    6: { asset_type: 'Plant & machinery (pump, generator, lift)', put_to_use: '2020-04-01', acc_dep: 100000 },
-    8: { head: 'member', flat: 'B-101' },
-  });
-  assert.deepEqual(done.missing, []);
+    groups: { primary: 'member' },
+    ledgers: { gupta: { flat: 'A-102' }, b101a102joint: { flat: NOT_A_FLAT }, lift: LIFT, oddone: { flat: 'B-101' } },
+  }, ASOF);
+  assert.equal(done.missing, 0);
+  assert.equal(done.blocker, null);
+  assert.equal(done.ready, true);
   assert.equal(done.ledgers.length, 9);
   const byRow = (n: number) => done.ledgers.find(l => l.row === n);
   assert.deepEqual(byRow(4), { row: 4, name: 'Gupta', head: 'member', flat: 'A-102', asset_type: null, put_to_use: null, acc_dep: 0, opening: 2000 });
   // "Not a flat" keeps it as an ordinary ledger
   assert.deepEqual(byRow(5), { row: 5, name: 'B-101 / A-102 joint', head: 'other_asset', flat: null, asset_type: null, put_to_use: null, acc_dep: 0, opening: -500 });
-  assert.deepEqual(byRow(6), {
-    row: 6, name: 'Lift', head: 'fixed_asset', flat: null, asset_type: 'Plant & machinery (pump, generator, lift)',
-    put_to_use: '2020-04-01', acc_dep: 100000, opening: 300000,
-  });
+  assert.deepEqual(byRow(6), { row: 6, name: 'Lift', head: 'fixed_asset', flat: null, ...LIFT, opening: 300000 });
   assert.deepEqual(byRow(8), { row: 8, name: 'Odd one', head: 'member', flat: 'B-101', asset_type: null, put_to_use: null, acc_dep: 0, opening: 0 });
   assert.deepEqual(done.ledgers.map(l => Object.keys(l)), done.ledgers.map(() => ['row', 'name', 'head', 'flat', 'asset_type', 'put_to_use', 'acc_dep', 'opening']));
   assert.deepEqual(done.ledgers.map(l => l.row), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
 });
 
-test('fixed-asset details: accumulated depreciation defaults to 0, a bad date or amount is still missing', () => {
-  const { drafts } = parseImportWorkbook(bookV2([['Pump', 'Fixed asset', 50000, null], ['Bench', 'Fixed asset', null, null]]), { flats: [] });
-  const a = completeLedgers(drafts, { 2: { asset_type: 'Furniture', put_to_use: '2019-06-01' }, 3: { asset_type: 'Furniture' } });
-  assert.deepEqual(a.missing, []); // a zero-opening asset needs no date
-  assert.equal(a.ledgers[0].acc_dep, 0);
-  assert.equal(a.ledgers[1].put_to_use, null);
-  const b = completeLedgers(drafts, { 2: { asset_type: 'Furniture', put_to_use: '2019-02-30', acc_dep: -1 }, 3: { asset_type: '' } });
-  assert.deepEqual(b.missing.map(m => [m.row, m.needs]), [[2, ['put_to_use', 'acc_dep']], [3, ['asset_type']]]);
-  const c = completeLedgers(drafts, { 2: { asset_type: 'Furniture', put_to_use: '2019-06-01', acc_dep: Number.NaN }, 3: { asset_type: 'Furniture' } });
-  assert.deepEqual(c.missing.map(m => [m.row, m.needs]), [[2, ['acc_dep']]]);
+test('a flat found in the name can be changed or made Not a flat; the answers carry over to a new upload', () => {
+  const first = parseImportWorkbook(bookV2(V2_ROWS), { flats: FLATS });
+  const answers: DetailAnswers = { groups: { primary: 'other_asset' }, ledgers: { a101sharma: { flat: 'A-102' }, gupta: { flat: 'A-101' }, lift: LIFT } };
+  const c = completeLedgers(first.drafts, answers, ASOF);
+  assert.deepEqual(c.matched.map(m => [m.row, m.flat, m.chosen]), [[3, 'A-101', 'A-102']]);
+  assert.equal(c.ledgers.find(l => l.row === 3)!.flat, 'A-102');
+  const notFlat = completeLedgers(first.drafts, { ...answers, ledgers: { ...answers.ledgers, a101sharma: { flat: NOT_A_FLAT } } }, ASOF);
+  assert.deepEqual(notFlat.ledgers.find(l => l.row === 3), { row: 3, name: 'A-101 Sharma', head: 'other_asset', flat: null, asset_type: null, put_to_use: null, acc_dep: 0, opening: 4000 });
+  // the same answers on a re-upload with rows moved and names re-spaced: matched by group and name, not row
+  const moved = parseImportWorkbook(bookV2([V2_ROWS[6], ['a-101  sharma', 'SUNDRY DEBTORS', 4000, null], V2_ROWS[4], ['GUPTA', 'Sundry Debtors', 2000, null]]), { flats: FLATS });
+  const again = completeLedgers(moved.drafts, answers, ASOF);
+  assert.deepEqual(again.ledgers.map(l => [l.row, l.head, l.flat]), [[2, 'other_asset', null], [3, 'member', 'A-102'], [4, 'fixed_asset', null], [5, 'member', 'A-101']]);
+  assert.deepEqual(again.details.map(d => [d.row, d.needs]), [[4, []], [5, []]]);
+});
+
+test('fixed-asset details are refused where the database would refuse them', () => {
+  assert.equal(importYearStart('2026-09-30'), '2026-04-01');
+  assert.equal(importYearStart('2027-03-31'), '2026-04-01');
+  assert.equal(importYearStart(null), null);
+  const rows: Cell[][] = [['Pump', 'Fixed asset', 50000, null], ['Bench', 'Fixed asset', null, null], ['Acc dep', 'Accumulated depreciation', null, 20000]];
+  const { drafts } = parseImportWorkbook(bookV2(rows), { flats: [] });
+  const at = (ledgers: DetailAnswers['ledgers']) => completeLedgers(drafts, { groups: {}, ledgers }, ASOF);
+  // a zero-opening asset needs no date; accumulated depreciation defaults to 0
+  const ok = at({ pump: { asset_type: 'Furniture', put_to_use: '2019-06-01', acc_dep: 20000 }, bench: { asset_type: 'Furniture' } });
+  assert.equal(ok.ready, true);
+  assert.equal(ok.ledgers.find(l => l.row === 3)!.acc_dep, 0);
+  assert.equal(ok.ledgers.find(l => l.row === 3)!.put_to_use, null);
+  assert.deepEqual(ok.accDep, { file: 20000, entered: 20000 });
+
+  // a date on or after the year's start, more accumulated depreciation than the cost, a bad amount
+  const bad = at({ pump: { asset_type: 'Furniture', put_to_use: '2026-04-01', acc_dep: 60000 }, bench: { asset_type: '', acc_dep: Number.NaN } });
+  assert.deepEqual(bad.details.map(d => [d.row, d.needs, d.why]), [
+    [2, ['put_to_use', 'acc_dep'], ['The put-to-use date must be on or before 31-Mar-2026', 'Accumulated depreciation cannot be more than the cost (₹50,000.00)']],
+    [3, ['asset_type', 'acc_dep'], ['Choose the asset type', 'Accumulated depreciation is not a valid amount']],
+  ]);
+  const invalid = at({ pump: { asset_type: 'Furniture', put_to_use: '2019-02-30', acc_dep: 20000 }, bench: { asset_type: 'Furniture' } });
+  assert.deepEqual(invalid.details[0].why, ['Enter the put-to-use date']);
+
+  // the assets' accumulated depreciation must equal the file's accumulated depreciation row
+  const off = at({ pump: { asset_type: 'Furniture', put_to_use: '2019-06-01', acc_dep: 5000 }, bench: { asset_type: 'Furniture' } });
+  assert.equal(off.missing, 0);
+  assert.deepEqual(off.accDep, { file: 20000, entered: 5000 });
+  assert.equal(off.blocker, 'Accumulated depreciation entered on the assets (₹5,000.00) must equal the accumulated depreciation in the file (₹20,000.00)');
+  assert.equal(off.ready, false);
 });
 
 test('a v2 workbook without the society flats asks every member for its flat; shape problems still name the row', () => {
   const r = parseImportWorkbook(bookV2([['Flat 101', 'Member', 10, null]]));
-  assert.deepEqual(r.missing.map(m => [m.row, m.needs]), [[2, ['flat']]]);
+  assert.deepEqual(completeLedgers(r.drafts).details.map(d => [d.row, d.needs]), [[2, ['flat']]]);
 
   const bad = parseImportWorkbook(bookV2([[null, 'Member', 10, null], ['X', 'Member', 10, 10], ['Y', 'Bank', 'abc', null]]));
   assert.deepEqual(bad.problems, [
@@ -302,7 +353,6 @@ test('a v2 workbook without the society flats asks every member for its flat; sh
 test('a v1 workbook still parses as before and needs no details', () => {
   const r = parseImportWorkbook(book([['Sharma 101', 'Member', 101, null, null, null, 4000, null]], []), { flats: ['101'] });
   assert.equal(r.version, 1);
-  assert.deepEqual(r.missing, []);
   assert.deepEqual(r.drafts, []);
   assert.deepEqual(r.ledgers, [{ row: 2, name: 'Sharma 101', head: 'member', flat: '101', asset_type: null, put_to_use: null, acc_dep: 0, opening: 4000 }]);
   // a v1 file with a group the v1 Head list does not have is still refused, as before
@@ -335,7 +385,7 @@ test('head labels, version cell and How to fill examples match the plan', () => 
   }
   // a Fund / Reserve label must parse back to the fund head
   const r = parseImportWorkbook(sheets.map(s => ({ name: s.name, hidden: !!s.hidden, rows: s.rows })));
-  assert.equal(r.ledgers[0].head, 'fund');
+  assert.equal(completeLedgers(r.drafts).ledgers[0].head, 'fund');
 });
 
 test('matchFilter keeps only rows that need attention', () => {

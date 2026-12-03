@@ -8,7 +8,7 @@ import { EMPTY_CHART, type Chart } from '../lib/chart';
 import { readXlsx, writeXlsx } from '../lib/xlsx';
 import {
   CHUNK_SIZE, HEADS, buildImportTemplate, chunks, ledgerRowsFirst, ledgersForHead, matchFilter, parseImportWorkbook,
-  type ImportProblem, type LedgerRow, type LineRow, type ParsedImport, type TemplateData,
+  type DetailAnswers, type ImportProblem, type LedgerRow, type LineRow, type ParsedImport, type TemplateData,
 } from '../lib/books-import';
 import { PRIOR_PERIOD_CODE } from '../lib/year-close';
 import { Banner } from './Banner';
@@ -32,8 +32,21 @@ interface BooksImportState {
   submitted_at: string | null; decided_at: string | null; decision_note: string | null; submitted_by_name: string | null;
 }
 interface Parsed { ledgers: LedgerRow[]; lines: LineRow[] }
-// a v2 file read but not saved: the rows that need details, and the society's flats and asset types to pick from
-interface Details { fileName: string; result: ParsedImport; rows: number[]; flats: string[]; assetTypes: string[] }
+// a v2 file read but not saved, and the society's flats and asset types to pick from
+interface Details { fileName: string; result: ParsedImport; flats: string[]; assetTypes: string[] }
+const NO_ANSWERS: DetailAnswers = { groups: {}, ledgers: {} };
+// the details step's answers (heads per group, flats and asset details per ledger name) for this tab, so an upload
+// of the fixed file keeps them
+const answersKey = (societyId: string) => `sahvaas:books-import-answers:${societyId}`;
+function storedAnswers(societyId: string): DetailAnswers {
+  try {
+    const raw = typeof window === 'undefined' ? null : window.sessionStorage.getItem(answersKey(societyId));
+    const a = raw ? (JSON.parse(raw) as Partial<DetailAnswers>) : null;
+    return a && typeof a === 'object' ? { groups: a.groups ?? {}, ledgers: a.ledgers ?? {} } : NO_ANSWERS;
+  } catch {
+    return NO_ANSWERS;
+  }
+}
 
 const SHOWN = 200;
 // as import_norm: letters and digits of any script, lower case
@@ -64,6 +77,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
   const [parsed, setParsed] = useState<Parsed | null>(null);
   const [fileProblems, setFileProblems] = useState<ImportProblem[]>([]);
   const [details, setDetails] = useState<Details | null>(null);
+  const [answers, setAnswers] = useState<DetailAnswers>(() => storedAnswers(societyId));
   const [progress, setProgress] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<'all' | 'problems'>('all');
@@ -85,6 +99,14 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(answersKey(societyId), JSON.stringify(answers));
+    } catch {
+      // storage full or blocked: the answers still last while the page is open
+    }
+  }, [answers, societyId]);
 
   const uploading = progress !== null;
   const editable = canManage && (data?.status === 'none' || data?.status === 'draft');
@@ -164,9 +186,9 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
         setFileProblems(result.problems);
         return;
       }
-      // details to enter, or flats found in names to check, open the step before anything is saved
-      if (result.missing.length > 0 || result.matched.length > 0) {
-        setDetails({ fileName: file.name, result, rows: result.missing.map(m => m.row), flats: td.flats, assetTypes: td.asset_types });
+      // a v2 file always opens the details step: the groups' heads and the flats are checked before anything is saved
+      if (result.version === 2) {
+        setDetails({ fileName: file.name, result, flats: td.flats, assetTypes: td.asset_types });
         return;
       }
       await send(file.name, result, result.ledgers);
@@ -261,8 +283,8 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
       </Card>
 
       {details && (
-        <BooksImportDetails drafts={details.result.drafts} rows={details.rows} matched={details.result.matched} flats={details.flats} assetTypes={details.assetTypes}
-          asOf={details.result.asOf} busy={uploading} onSave={saveDetails} onCancel={() => setDetails(null)} />
+        <BooksImportDetails drafts={details.result.drafts} flats={details.flats} assetTypes={details.assetTypes} asOf={details.result.asOf}
+          answers={answers} setAnswers={setAnswers} busy={uploading} onSave={saveDetails} onCancel={() => setDetails(null)} />
       )}
 
       {!details && problemCount > 0 && (

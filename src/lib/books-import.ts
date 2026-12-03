@@ -3,7 +3,7 @@
 // functions; the row interfaces are the JSON the import RPCs accept.
 
 import type { Cell, Sheet, WriteSheet } from './xlsx.ts';
-import { HEADS, flatMatcher, ledgerHead, type HeadKey } from './ledger-groups.ts';
+import { HEADS, flatMatcher, headForGroup, headForRow, ledgerKey, type HeadKey } from './ledger-groups.ts';
 
 // v2: the Ledgers sheet is Ledger, Group, Opening debit, Opening credit (as a ledger list copied out of Tally) and the
 // flat and asset details are asked after upload. v1 files (eight columns) still parse.
@@ -50,64 +50,88 @@ export interface ImportProblem {
   message: string;
 }
 
-/** A v2 Ledgers row before its details are complete: the head its group gives (null when not known) and the flats found in its name */
+/** A v2 Ledgers row as read: its group (the head is decided per group) and the flats found in its name */
 export interface LedgerDraft {
   row: number;
   name: string;
+  key: string; // ledgerKey(name): answers are kept by it, so they outlive a re-upload
   group: string | null;
-  head: HeadKey | null;
+  groupKey: string; // ledgerKey(group)
   flats: string[];
+  exactFlat: boolean; // the name is "Flat <label>" of its one flat, as the template writes it
   opening: number; // debit - credit
 }
 
-/** What the "Complete the details" step enters for one row */
+/** What the "Complete the details" step enters for one ledger */
 export interface LedgerAnswer {
-  head?: HeadKey | null;
   flat?: string | null; // a flat label, or NOT_A_FLAT
   asset_type?: string | null;
   put_to_use?: string | null; // YYYY-MM-DD
   acc_dep?: number | null;
 }
 
+/** The step's answers: a head per group, and a ledger's flat or asset details, by ledgerKey of the group or name */
+export interface DetailAnswers {
+  groups: Record<string, HeadKey>;
+  ledgers: Record<string, LedgerAnswer>;
+}
+
 /** A member row kept as an ordinary ledger (head Other asset) */
 export const NOT_A_FLAT = '__not_a_flat__';
 
-export type LedgerNeed = 'head' | 'flat' | 'asset_type' | 'put_to_use' | 'acc_dep';
+export type LedgerNeed = 'flat' | 'asset_type' | 'put_to_use' | 'acc_dep';
 
-export interface MissingDetail {
+/** One group of the file and the head its ledgers take: Sahvaas's reading (auto) unless one was chosen */
+export interface GroupRead {
+  key: string;
+  group: string | null; // as first written in the file
+  count: number;
+  auto: HeadKey | null;
+  head: HeadKey | null; // null: not known yet, so missing
+}
+
+/** A row that takes a detail of its own: a member whose name gives no single flat, or a fixed asset */
+export interface RowDetail {
   row: number;
+  key: string;
   name: string;
   group: string | null;
   opening: number;
-  head: HeadKey | null; // as it stands, with the answers
+  head: 'member' | 'fixed_asset';
   needs: LedgerNeed[];
+  why: string[]; // what to fix, one line per need
   flatChoices: string[]; // the flats found in the name when there are several
 }
 
 /** A member row whose flat was found in its name: not missing, but shown to check (a wrong flat moves its dues) */
 export interface MatchedFlat {
   row: number;
+  key: string;
   name: string;
-  group: string | null;
   opening: number;
-  flat: string;
+  flat: string; // found in the name
+  chosen: string; // the flat it will take, or NOT_A_FLAT
+  exact: boolean; // the name is "Flat <label>"
 }
 
-/** The member rows (by their group) whose name gives exactly one flat */
-export function matchedFlats(drafts: LedgerDraft[]): MatchedFlat[] {
-  return drafts
-    .filter(d => d.head === 'member' && d.flats.length === 1)
-    .map(d => ({ row: d.row, name: d.name, group: d.group, opening: d.opening, flat: d.flats[0] }));
+export interface Completion {
+  /** The rows that are complete, as the LedgerRow JSON save_books_import takes: all of them once `ready` */
+  ledgers: LedgerRow[];
+  groups: GroupRead[];
+  details: RowDetail[];
+  matched: MatchedFlat[];
+  missing: number; // groups without a head + rows that still need a detail
+  accDep: { file: number; entered: number };
+  blocker: string | null; // the accumulated depreciation totals differ
+  ready: boolean;
 }
 
 export interface ParsedImport {
   version: 1 | 2 | null;
   asOf: string | null;
-  /** Complete rows only: with a v2 file, save only once `missing` is empty (completeLedgers gives the rest) */
+  /** v1 only: a v2 file's rows come from completeLedgers(drafts, answers) */
   ledgers: LedgerRow[];
   drafts: LedgerDraft[]; // v2 only
-  missing: MissingDetail[]; // v2 only
-  matched: MatchedFlat[]; // v2 only: flats found in names, to check before saving
   lines: LineRow[];
   tb: TbRow[];
   problems: ImportProblem[];
@@ -263,56 +287,108 @@ function parseLedgersV2(ledgerSheet: Sheet, out: ParsedImport, flats: string[]):
     const opening = signed(r[2] ?? null, r[3] ?? null, 'opening ');
     if ('error' in opening) return fail(opening.error);
     const group = text(r[1]);
-    out.drafts.push({ row, name, group, head: ledgerHead(group, name, opening.amount), flats: flatsIn(name), opening: opening.amount });
+    const found = flatsIn(name);
+    const key = ledgerKey(name);
+    out.drafts.push({
+      row, name, key, group, groupKey: ledgerKey(group), flats: found,
+      exactFlat: found.length === 1 && key === ledgerKey(`Flat ${found[0]}`), opening: opening.amount,
+    });
   });
-  const done = completeLedgers(out.drafts, {});
-  out.ledgers = done.ledgers;
-  out.missing = done.missing;
-  out.matched = matchedFlats(out.drafts);
 }
 
+/** The first day of the financial year an import's "As on" date falls in (as the database's fy_start_of) */
+export function importYearStart(asOf: string | null): string | null {
+  if (!asOf) return null;
+  const y = +asOf.slice(0, 4);
+  return `${+asOf.slice(5, 7) >= 4 ? y : y - 1}-04-01`;
+}
+
+const showDay = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${String(d).padStart(2, '0')}-${MONTHS[m - 1].replace(/^./, c => c.toUpperCase())}-${y}`;
+};
+
+const NO_ANSWERS: DetailAnswers = { groups: {}, ledgers: {} };
+
 /**
- * The v2 rows with the details entered for them (by Excel row): every complete row as the LedgerRow JSON
- * save_books_import takes, and what each other row still needs, in sheet order
+ * A v2 file's rows with the details entered: the head of each group (its own reading unless one was chosen), each
+ * member's flat (found in the name unless changed) and each fixed asset's type, date and accumulated depreciation,
+ * refused where save_books_import would refuse them. Answers are keyed by group and ledger name, so the same answers
+ * fit a re-uploaded file.
  */
-export function completeLedgers(drafts: LedgerDraft[], answers: Record<number, LedgerAnswer>): { ledgers: LedgerRow[]; missing: MissingDetail[] } {
-  const ledgers: LedgerRow[] = [];
-  const missing: MissingDetail[] = [];
+export function completeLedgers(drafts: LedgerDraft[], answers: DetailAnswers = NO_ANSWERS, ctx: { asOf: string | null } = { asOf: null }): Completion {
+  const yearStart = importYearStart(ctx.asOf);
+  const groups = new Map<string, GroupRead>();
   for (const d of drafts) {
-    const a = answers[d.row] ?? {};
+    const g = groups.get(d.groupKey);
+    if (g) g.count++;
+    else {
+      const auto = headForGroup(d.group);
+      groups.set(d.groupKey, { key: d.groupKey, group: d.group, count: 1, auto, head: answers.groups[d.groupKey] ?? auto });
+    }
+  }
+
+  const ledgers: LedgerRow[] = [];
+  const details: RowDetail[] = [];
+  const matched: MatchedFlat[] = [];
+  let fileAccDep = 0;
+  let enteredAccDep = 0;
+  let missing = [...groups.values()].filter(g => !g.head).length;
+
+  for (const d of drafts) {
+    let head = headForRow(groups.get(d.groupKey)!.head, d.name, d.opening);
+    if (!head) continue;
+    const a = answers.ledgers[d.key] ?? {};
     const needs: LedgerNeed[] = [];
-    let head: HeadKey | null = a.head || d.head;
+    const why: string[] = [];
+    const need = (n: LedgerNeed, message: string) => { needs.push(n); why.push(message); };
     let flat: string | null = null;
     let assetType: string | null = null;
     let putToUse: string | null = null;
     let accDep = 0;
-    if (!head) needs.push('head');
+
     if (head === 'member') {
-      if (a.flat === NOT_A_FLAT) head = 'other_asset';
-      else {
-        flat = a.flat || (d.flats.length === 1 ? d.flats[0] : null);
-        if (!flat) needs.push('flat');
+      const chosen = a.flat || (d.flats.length === 1 ? d.flats[0] : null);
+      if (d.flats.length === 1) {
+        matched.push({ row: d.row, key: d.key, name: d.name, opening: d.opening, flat: d.flats[0], chosen: chosen!, exact: d.exactFlat });
+      } else if (!chosen) need('flat', 'Choose the flat');
+      if (chosen === NOT_A_FLAT) head = 'other_asset';
+      else flat = chosen;
+      if (d.flats.length !== 1) {
+        details.push({ row: d.row, key: d.key, name: d.name, group: d.group, opening: d.opening, head: 'member', needs, why, flatChoices: d.flats.length > 1 ? d.flats : [] });
       }
-    }
-    if (head === 'fixed_asset') {
+    } else if (head === 'fixed_asset') {
       assetType = a.asset_type?.trim() || null;
-      if (!assetType) needs.push('asset_type');
-      if (a.put_to_use) {
-        putToUse = parseDate(a.put_to_use);
-        if (!putToUse) needs.push('put_to_use');
-      } else if (d.opening !== 0) needs.push('put_to_use');
-      if (a.acc_dep !== undefined && a.acc_dep !== null) {
-        if (Number.isFinite(a.acc_dep) && a.acc_dep >= 0) accDep = round2(a.acc_dep);
-        else needs.push('acc_dep');
+      if (!assetType) need('asset_type', 'Choose the asset type');
+      // save_books_import: a date on or before the year's start when the asset has an opening
+      if (a.put_to_use) putToUse = parseDate(a.put_to_use);
+      if (a.put_to_use && !putToUse) need('put_to_use', 'Enter the put-to-use date');
+      else if (d.opening !== 0 && !putToUse) need('put_to_use', 'Enter the put-to-use date');
+      else if (d.opening !== 0 && putToUse && yearStart && putToUse >= yearStart) {
+        const lastDay = new Date(Date.parse(`${yearStart}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+        need('put_to_use', `The put-to-use date must be on or before ${showDay(lastDay)}`);
       }
+      if (a.acc_dep !== undefined && a.acc_dep !== null) {
+        if (!Number.isFinite(a.acc_dep) || a.acc_dep < 0) need('acc_dep', 'Accumulated depreciation is not a valid amount');
+        else if (round2(a.acc_dep) > d.opening) {
+          accDep = round2(a.acc_dep);
+          need('acc_dep', `Accumulated depreciation cannot be more than the cost (${rupees(d.opening)})`);
+        } else accDep = round2(a.acc_dep);
+      }
+      enteredAccDep += accDep;
+      details.push({ row: d.row, key: d.key, name: d.name, group: d.group, opening: d.opening, head: 'fixed_asset', needs, why, flatChoices: [] });
+    } else if (head === 'acc_dep') {
+      fileAccDep -= d.opening;
     }
-    if (needs.length || !head) {
-      missing.push({ row: d.row, name: d.name, group: d.group, opening: d.opening, head, needs, flatChoices: d.flats.length > 1 ? d.flats : [] });
-    } else {
-      ledgers.push({ row: d.row, name: d.name, head, flat, asset_type: assetType, put_to_use: putToUse, acc_dep: accDep, opening: d.opening });
-    }
+
+    if (needs.length) missing++;
+    else ledgers.push({ row: d.row, name: d.name, head, flat, asset_type: assetType, put_to_use: putToUse, acc_dep: accDep, opening: d.opening });
   }
-  return { ledgers, missing };
+
+  const accDep = { file: round2(fileAccDep) || 0, entered: round2(enteredAccDep) || 0 };
+  const blocker = accDep.file === accDep.entered ? null
+    : `Accumulated depreciation entered on the assets (${rupees(accDep.entered)}) must equal the accumulated depreciation in the file (${rupees(accDep.file)})`;
+  return { ledgers, groups: [...groups.values()], details, matched, missing, accDep, blocker, ready: missing === 0 && !blocker };
 }
 
 /**
@@ -320,7 +396,7 @@ export function completeLedgers(drafts: LedgerDraft[], answers: Record<number, L
  * file find each member's flat in its name; what a v2 file still lacks is listed in `missing`.
  */
 export function parseImportWorkbook(sheets: Sheet[], opts: { flats?: string[] } = {}): ParsedImport {
-  const out: ParsedImport = { version: null, asOf: null, ledgers: [], drafts: [], missing: [], matched: [], lines: [], tb: [], problems: [] };
+  const out: ParsedImport = { version: null, asOf: null, ledgers: [], drafts: [], lines: [], tb: [], problems: [] };
   const problems = out.problems;
 
   const versionSheet = findSheet(sheets, '_sahvaas');
@@ -397,8 +473,8 @@ const HOW_TO_FILL: Cell[][] = [
   [null],
   ['1. Fill the three sheets: Ledgers, Transactions and Trial Balance. Do not rename or delete any sheet.'],
   ['2. One import covers one financial year: openings as on the 31 March before it, then every voucher from 1 April up to the "As on" date.'],
-  ['3. Ledgers: one row per account: its name, its Group and its opening balance, as your old software lists them (a ledger list copied out of Tally fits as it is). The Group can be a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Sahvaas head from the list. Opening balance goes in Opening debit or Opening credit, never both.'],
-  ['4. Flat and asset details are asked after upload. Sahvaas finds each member\'s flat in the ledger name (for example "A-101 Sharma") and asks for any it cannot find; for each fixed asset it asks the Asset type, the Put-to-use date and the Accumulated depreciation. Enter a fixed asset\'s cost as its Opening debit, and the accumulated depreciation as one row in the Fixed Assets group with "depreciation" in its name and the total as its Opening credit.'],
+  ['3. Ledgers: one row per account: its name, its Group and its opening balance, as your old software lists them (a ledger list copied out of Tally fits as it is). The Group can be a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Sahvaas head from the list. After upload Sahvaas shows the head it read for each group, and you can change it. Opening balance goes in Opening debit or Opening credit, never both.'],
+  ['4. Flat and asset details are asked after upload. Sahvaas finds each member\'s flat in the ledger name (for example "A-101 Sharma"), shows the flats it found to check, and asks for any it cannot find; for each fixed asset it asks the Asset type, the Put-to-use date and the Accumulated depreciation. Enter a fixed asset\'s cost as its Opening debit, and the accumulated depreciation as one row in the Fixed Assets group with "depreciation" in its name and the total as its Opening credit.'],
   ['   If your books keep only the written-down value, enter that value as the cost and 0 as the accumulated depreciation.'],
   ['5. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
   ['6. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance. Put each member and each vendor on its own row, named as in Ledgers; leave out group totals such as Sundry Debtors.'],

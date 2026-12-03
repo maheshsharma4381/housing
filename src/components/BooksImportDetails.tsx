@@ -1,11 +1,11 @@
 'use client';
 
 import React, { memo, useCallback, useMemo, useState } from 'react';
-import { Save } from 'lucide-react';
+import { ChevronDown, ChevronRight, Save } from 'lucide-react';
 import { formatINR } from '../lib/inr';
 import {
-  HEADS, NOT_A_FLAT, completeLedgers,
-  type HeadKey, type LedgerAnswer, type LedgerDraft, type LedgerNeed, type LedgerRow, type MatchedFlat,
+  HEADS, NOT_A_FLAT, completeLedgers, importYearStart,
+  type DetailAnswers, type HeadKey, type LedgerAnswer, type LedgerDraft, type LedgerRow,
 } from '../lib/books-import';
 import { Card, CardBody, CardHeader } from './ui/Card';
 import { Button } from './ui/Button';
@@ -15,125 +15,177 @@ import { Field, fieldClass } from './ui/Field';
 // 44px on phones, the usual 40px from sm up
 const control = fieldClass.replace('h-10', 'h-11 sm:h-10');
 const side = (v: number) => (v === 0 ? 'No opening' : `${formatINR(Math.abs(v))} ${v < 0 ? 'Cr' : 'Dr'}`);
-const NEED_LABEL: Record<LedgerNeed, string> = {
-  head: 'head', flat: 'flat', asset_type: 'asset type', put_to_use: 'put-to-use date', acc_dep: 'accumulated depreciation',
-};
+const headLabel = (k: HeadKey | null) => HEADS.find(h => h.key === k)?.label ?? '';
+
+type SetAnswers = React.Dispatch<React.SetStateAction<DetailAnswers>>;
 
 /**
- * Books import v2, "Complete the details": after the file parses and before it is saved, only the rows that need
- * something Sahvaas could not work out (an unknown group, a member without a flat, a fixed asset's details).
- * The rows listed stay put as they are completed; Save is enabled once nothing is missing. Members whose flat was
- * found in the name are listed too, to check: a wrong flat would put that ledger's dues on another flat.
+ * Books import v2, "Complete the details": after the file parses and before it is saved. First how each group of
+ * the file was read (a head per group, changeable; an unknown group must be given one), then the rows that take a
+ * detail of their own (a member's flat, a fixed asset's type, date and accumulated depreciation), then the flats
+ * found in member names to check: a wrong flat would put that ledger's dues on another flat. Rows named
+ * "Flat <label>", as the template writes them, are folded away. Save is enabled once nothing is missing and the
+ * totals the database checks agree. The answers live in the parent, so a re-uploaded file keeps them.
  */
 export const BooksImportDetails: React.FC<{
   drafts: LedgerDraft[];
-  rows: number[]; // the Excel rows to list: those missing something when the file was read
-  matched: MatchedFlat[]; // flats found in the names: pre-filled, changeable, not missing
   flats: string[];
   assetTypes: string[];
   asOf: string | null;
+  answers: DetailAnswers;
+  setAnswers: SetAnswers;
   busy: boolean;
   onSave: (ledgers: LedgerRow[]) => void;
   onCancel: () => void;
-}> = ({ drafts, rows, matched, flats, assetTypes, asOf, busy, onSave, onCancel }) => {
-  const [answers, setAnswers] = useState<Record<number, LedgerAnswer>>({});
-  const result = useMemo(() => completeLedgers(drafts, answers), [drafts, answers]);
-  const needs = useMemo(() => new Map(result.missing.map(m => [m.row, m.needs])), [result]);
-  const listed = useMemo(() => {
-    const byRow = new Map(drafts.map(d => [d.row, d]));
-    return rows.map(r => byRow.get(r)).filter((d): d is LedgerDraft => !!d);
-  }, [drafts, rows]);
+}> = ({ drafts, flats, assetTypes, asOf, answers, setAnswers, busy, onSave, onCancel }) => {
+  const [showExact, setShowExact] = useState(false);
+  const c = useMemo(() => completeLedgers(drafts, answers, { asOf }), [drafts, answers, asOf]);
+  const byRow = useMemo(() => new Map(drafts.map(d => [d.row, d])), [drafts]);
+  const checkFlats = c.matched.filter(m => !m.exact);
+  const exactFlats = c.matched.filter(m => m.exact);
 
-  const answer = useCallback((row: number, change: LedgerAnswer) => {
-    setAnswers(a => ({ ...a, [row]: { ...a[row], ...change } }));
-  }, []);
+  const pickHead = useCallback((groupKey: string, head: HeadKey | null) => {
+    setAnswers(a => {
+      const groups = { ...a.groups };
+      if (head) groups[groupKey] = head;
+      else delete groups[groupKey];
+      return { ...a, groups };
+    });
+  }, [setAnswers]);
+  const answer = useCallback((key: string, change: LedgerAnswer) => {
+    setAnswers(a => ({ ...a, ledgers: { ...a.ledgers, [key]: { ...a.ledgers[key], ...change } } }));
+  }, [setAnswers]);
 
-  // the put-to-use date is on or before the day before the import's year starts
-  const lastDay = asOf ? `${+asOf.slice(5, 7) >= 4 ? +asOf.slice(0, 4) : +asOf.slice(0, 4) - 1}-03-31` : undefined;
-  // save_books_import's check: the accumulated depreciation row's credit equals the assets' total
-  const fileAccDep = -result.ledgers.filter(l => l.head === 'acc_dep').reduce((s, l) => s + l.opening, 0);
-  const enteredAccDep = result.ledgers.filter(l => l.head === 'fixed_asset').reduce((s, l) => s + l.acc_dep, 0);
-  const left = result.missing.length;
+  // the put-to-use date is before the import's year starts
+  const yearStart = importYearStart(asOf);
+  const lastDay = yearStart ? new Date(Date.parse(`${yearStart}T00:00:00Z`) - 86400000).toISOString().slice(0, 10) : undefined;
+
+  const status = c.missing > 0 ? `Complete ${c.missing} more to save.` : c.blocker ? 'Fix the accumulated depreciation to save.' : 'Everything is complete. Check it, then save.';
+  const saveBar = (
+    <div className="space-y-1.5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+        <Button leftIcon={<Save className="w-4 h-4" />} loading={busy} disabled={!c.ready} onClick={() => onSave(c.ledgers)}
+          className="min-h-11 sm:min-h-0">Save import</Button>
+        <Button variant="secondary" disabled={busy} onClick={onCancel} className="min-h-11 sm:min-h-0">Choose another file</Button>
+      </div>
+      <p className={c.ready ? 'text-fg-muted' : 'text-warning'}>{status}</p>
+    </div>
+  );
 
   return (
     <Card>
-      <CardHeader
-        title="Complete the details"
-        description={`Nothing is saved until every row is complete and you press Save. ${left > 0 ? `${left} left.` : 'All done.'}`}
-      />
-      <CardBody className="space-y-4">
-        {listed.length > 0 && (
+      <CardHeader title="Complete the details"
+        description="Check how Sahvaas read the file and fill in what is missing. Nothing is saved until you press Save import." />
+      <CardBody className="space-y-5">
+        {saveBar}
+
+        <section className="space-y-1">
+          <h3 className="font-semibold text-fg">Groups read as ({c.groups.length})</h3>
+          <p className="text-fg-muted">The head chosen for a group applies to every ledger in it.</p>
+          <ul className="divide-y divide-border">
+            {c.groups.map(g => (
+              <GroupRow key={g.key} groupKey={g.key} label={g.group} count={g.count} auto={g.auto} head={g.head} onPick={pickHead} />
+            ))}
+          </ul>
+        </section>
+
+        {c.details.length > 0 && (
           <section className="space-y-1">
-            <h3 className="font-semibold text-fg">Sahvaas could not work these out from the file ({listed.length})</h3>
+            <h3 className="font-semibold text-fg">Ledger details ({c.details.length})</h3>
             <ul className="divide-y divide-border">
-              {listed.map(d => (
-                <DetailRow key={d.row} draft={d} answer={answers[d.row]} needs={needs.get(d.row) ?? []} flats={flats}
-                  assetTypes={assetTypes} lastDay={lastDay} onAnswer={answer} />
+              {c.details.map(d => (
+                <DetailRow key={d.row} draft={byRow.get(d.row)!} head={d.head} answer={answers.ledgers[d.key]} why={d.why.join('\n')}
+                  flats={flats} assetTypes={assetTypes} lastDay={lastDay} onAnswer={answer} />
               ))}
             </ul>
           </section>
         )}
-        {matched.length > 0 && (
+
+        {checkFlats.length > 0 && (
           <section className="space-y-1">
-            <h3 className="font-semibold text-fg">Matched flats — check them ({matched.length})</h3>
+            <h3 className="font-semibold text-fg">Matched flats — check them ({checkFlats.length})</h3>
             <p className="text-fg-muted">Sahvaas found these flats in the ledger names. Each opening balance goes to the flat shown: change any that is wrong.</p>
             <ul className="divide-y divide-border">
-              {matched.map(m => <MatchedRow key={m.row} match={m} chosen={answers[m.row]?.flat} flats={flats} onAnswer={answer} />)}
+              {checkFlats.map(m => <MatchedRow key={m.row} draft={byRow.get(m.row)!} chosen={m.chosen} flats={flats} onAnswer={answer} />)}
             </ul>
           </section>
         )}
-        {(fileAccDep !== 0 || enteredAccDep !== 0) && (
-          <p className={Math.round((fileAccDep - enteredAccDep) * 100) === 0 ? 'text-fg-muted' : 'text-warning'}>
-            Accumulated depreciation: {formatINR(fileAccDep)} in the file, {formatINR(enteredAccDep)} entered on the assets.
-            {Math.round((fileAccDep - enteredAccDep) * 100) !== 0 && ' These must be equal.'}
+
+        {exactFlats.length > 0 && (
+          <section className="space-y-1">
+            <button type="button" onClick={() => setShowExact(v => !v)} aria-expanded={showExact}
+              className="flex min-h-11 items-center gap-1.5 font-semibold text-fg cursor-pointer">
+              {showExact ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              {exactFlats.length} {exactFlats.length === 1 ? 'flat' : 'flats'} matched by name — {showExact ? 'hide' : 'show'}
+            </button>
+            {showExact && (
+              <ul className="divide-y divide-border">
+                {exactFlats.map(m => <MatchedRow key={m.row} draft={byRow.get(m.row)!} chosen={m.chosen} flats={flats} onAnswer={answer} />)}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {(c.accDep.file !== 0 || c.accDep.entered !== 0) && (
+          <p className={c.blocker ? 'text-warning' : 'text-fg-muted'}>
+            {c.blocker ?? `Accumulated depreciation: ${formatINR(c.accDep.file)} in the file, the same entered on the assets.`}
           </p>
         )}
-        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-          <Button leftIcon={<Save className="w-4 h-4" />} loading={busy} disabled={left > 0} onClick={() => onSave(result.ledgers)}
-            className="min-h-11 sm:min-h-0">Save import</Button>
-          <Button variant="secondary" disabled={busy} onClick={onCancel} className="min-h-11 sm:min-h-0">Choose another file</Button>
-        </div>
-        {left > 0 && <p className="text-fg-muted">Complete {left} more {left === 1 ? 'row' : 'rows'} to save.</p>}
+
+        {saveBar}
       </CardBody>
     </Card>
   );
 };
 
-const DetailRow = memo(function DetailRow({ draft: d, answer: a = {}, needs, flats, assetTypes, lastDay, onAnswer }: {
+const GroupRow = memo(function GroupRow({ groupKey, label, count, auto, head, onPick }: {
+  groupKey: string;
+  label: string | null;
+  count: number;
+  auto: HeadKey | null;
+  head: HeadKey | null;
+  onPick: (groupKey: string, head: HeadKey | null) => void;
+}) {
+  return (
+    <li className="py-2 grid gap-2 sm:grid-cols-[1fr_16rem] sm:items-center">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-medium text-fg">{label ?? 'No group'}</span>
+        <span className="text-fg-muted">{count} {count === 1 ? 'ledger' : 'ledgers'}</span>
+        {!head && <Badge tone="warning" dot>Needs a head</Badge>}
+        {head && auto && head !== auto && <Badge tone="info" dot>Changed from {headLabel(auto)}</Badge>}
+      </div>
+      <select aria-label={`Head for ${label ?? 'No group'}`} value={head ?? ''} className={control}
+        onChange={e => onPick(groupKey, (e.target.value || null) as HeadKey | null)}>
+        {!auto && <option value="">Choose the head</option>}
+        {HEADS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
+      </select>
+    </li>
+  );
+});
+
+const DetailRow = memo(function DetailRow({ draft: d, head, answer, why, flats, assetTypes, lastDay, onAnswer }: {
   draft: LedgerDraft;
+  head: 'member' | 'fixed_asset';
   answer?: LedgerAnswer;
-  needs: LedgerNeed[];
+  why: string; // one line per need, empty when complete
   flats: string[];
   assetTypes: string[];
   lastDay?: string;
-  onAnswer: (row: number, change: LedgerAnswer) => void;
+  onAnswer: (key: string, change: LedgerAnswer) => void;
 }) {
-  const head: HeadKey | null = a.head || d.head;
-  const set = (change: LedgerAnswer) => onAnswer(d.row, change);
-  // a member whose name gives one flat needs no choice (a head picked here may make it one)
-  const askFlat = head === 'member' && (d.flats.length !== 1 || !!a.flat);
+  const a = answer ?? {};
+  const set = (change: LedgerAnswer) => onAnswer(d.key, change);
   const choices = d.flats.length > 1 ? d.flats : [];
 
   return (
     <li className="py-3 space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-semibold text-fg">{d.name}</span>
-        <span className="text-fg-muted">{d.group ? `Group: ${d.group}` : 'No group'} · {side(d.opening)} · Row {d.row}</span>
-        {needs.length === 0
-          ? <Badge tone="success" dot>Done</Badge>
-          : <Badge tone="warning" dot>Needs {needs.map(n => NEED_LABEL[n]).join(', ')}</Badge>}
+        <span className="text-fg-muted">{d.group ?? 'No group'} · {side(d.opening)} · Row {d.row}</span>
+        {why ? <Badge tone="warning" dot>Needs a detail</Badge> : <Badge tone="success" dot>Done</Badge>}
       </div>
       <div className="grid gap-2 sm:grid-cols-3">
-        {!d.head && (
-          <Field label="Head">
-            <select value={a.head ?? ''} onChange={e => set({ head: (e.target.value || null) as HeadKey | null })} className={control}>
-              <option value="">Choose the head</option>
-              {HEADS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
-            </select>
-          </Field>
-        )}
-        {head === 'member' && !askFlat && <p className="self-end pb-2 text-fg-muted">Flat {d.flats[0]}, from the name</p>}
-        {askFlat && (
+        {head === 'member' && (
           <Field label="Flat">
             <select value={a.flat ?? ''} onChange={e => set({ flat: e.target.value || null })} className={control}>
               <option value="">Choose the flat</option>
@@ -167,25 +219,26 @@ const DetailRow = memo(function DetailRow({ draft: d, answer: a = {}, needs, fla
           </>
         )}
       </div>
+      {why && <p className="whitespace-pre-line text-warning">{why}</p>}
     </li>
   );
 });
 
-const MatchedRow = memo(function MatchedRow({ match: m, chosen, flats, onAnswer }: {
-  match: MatchedFlat;
-  chosen?: string | null;
+// props are the parse's own draft and plain values, so a row re-renders only when its own flat changes
+const MatchedRow = memo(function MatchedRow({ draft: m, chosen, flats, onAnswer }: {
+  draft: LedgerDraft;
+  chosen: string;
   flats: string[];
-  onAnswer: (row: number, change: LedgerAnswer) => void;
+  onAnswer: (key: string, change: LedgerAnswer) => void;
 }) {
-  const value = chosen || m.flat;
   return (
     <li className="py-2 grid gap-2 sm:grid-cols-[1fr_16rem] sm:items-center">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium text-fg">{m.name}</span>
         <span className="text-fg-muted">{side(m.opening)} · Row {m.row}</span>
-        {value !== m.flat && <Badge tone="info" dot>Changed</Badge>}
+        {chosen !== m.flats[0] && <Badge tone="info" dot>Changed</Badge>}
       </div>
-      <select aria-label={`Flat for ${m.name}`} value={value} onChange={e => onAnswer(m.row, { flat: e.target.value })} className={control}>
+      <select aria-label={`Flat for ${m.name}`} value={chosen} onChange={e => onAnswer(m.key, { flat: e.target.value })} className={control}>
         {flats.map(f => <option key={f} value={f}>Flat {f}</option>)}
         <option value={NOT_A_FLAT}>Not a flat (keep as an ordinary ledger)</option>
       </select>
