@@ -11,6 +11,7 @@ import { Banner } from '../Banner';
 import { Button } from '../ui/Button';
 import { fieldClass } from '../ui/Field';
 import { toast } from '../ui/feedback';
+import { useEntryGuard } from '../../context/useEntryGuard';
 
 /** One line the payer copies into the bank app: label, the text, and a Copy button that says "Copied" for 2 seconds. */
 const CopyRow: React.FC<{ label: string; value: string; display?: string }> = ({ label, value, display }) => {
@@ -66,7 +67,8 @@ export const PaySheet: React.FC<Props> = ({ societyId, item, onClose, onPaid }) 
   const [bank, setBank] = useState('');
   const [tdsLeft, setTdsLeft] = useState<number | null>(null);
   const [utr, setUtr] = useState('');
-  const [date, setDate] = useState(() => todayIST());
+  const guard = useEntryGuard(societyId);
+  const [date, setDate] = useState(() => guard.defaultDate);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,6 +95,8 @@ export const PaySheet: React.FC<Props> = ({ societyId, item, onClose, onPaid }) 
 
   const paid = async () => {
     if (!supabase || tdsLeft === null) return;
+    const blocked = guard.check(date);
+    if (blocked) return setError(blocked);
     setBusy(true);
     setError(null);
     const { error: rpcErr } = await supabase.rpc('record_vendor_payment', {

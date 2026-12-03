@@ -17,6 +17,8 @@ import { Badge, type BadgeTone } from '../../../components/ui/Badge';
 import { Field, fieldClass } from '../../../components/ui/Field';
 import { cn } from '../../../components/ui/cn';
 import { confirmDialog, promptDialog, toast } from '../../../components/ui/feedback';
+import { useEntryGuard } from '../../../context/useEntryGuard';
+import { todayIST } from '../../../lib/payment-details';
 
 interface BillingTabProps {
   societyId: string;
@@ -60,8 +62,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
   const [creditAccounts, setCreditAccounts] = useState<CreditAccount[]>(DEFAULT_CREDIT_ACCOUNTS);
   const creditLabel = (code: string) => creditAccounts.find(a => a.code === code)?.label ?? code;
 
-  const today = new Date();
-  const [month, setMonth] = useState(`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`);
+  const guard = useEntryGuard(societyId);
+  // a new cycle starts in the month of the chosen period's default date
+  const [month, setMonth] = useState(() => guard.defaultDate.slice(0, 7));
   const [dueDay, setDueDay] = useState(10);
   const [preview, setPreview] = useState<GenerateBillsResult | null>(null);
   const [working, setWorking] = useState<'preview' | 'generate' | 'late' | null>(null);
@@ -150,6 +153,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills, totals
   // ----- Generate -----
   const runGenerate = async (dryRun: boolean) => {
     if (!supabase) return;
+    if (!dryRun) {
+      // the database dates every bill today: refuse here if that day is not open
+      const blocked = guard.check(todayIST());
+      if (blocked) return showError(blocked);
+    }
     const { start, end } = monthBounds(month);
     const due = `${month}-${String(Math.min(Math.max(dueDay, 1), 28)).padStart(2, '0')}`;
     setWorking(dryRun ? 'preview' : 'generate');

@@ -14,6 +14,7 @@ import { VendorList } from '../../../components/VendorList';
 import { BillType, Expense, TdsSuggestion, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
 import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning, Store, X, Pencil, Send } from 'lucide-react';
 import { promptDialog } from '../../../components/ui/feedback';
+import { useEntryGuard } from '../../../context/useEntryGuard';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {
   draft: 'bg-surface-muted text-fg',
@@ -56,6 +57,7 @@ const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled 
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
 
 export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses, onChanged, canManage = false, canGovern = false, focusId }) => {
+  const guard = useEntryGuard(societyId);
   const [showVendors, setShowVendors] = useState(false);
   const [lit, setLit] = useState<string | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -187,6 +189,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
     if (!supabase || !fixing) return;
     const r = rejectedBillPatch(exp, fixing, fixSuggestion);
     if ('error' in r) return setError(r.error);
+    const blocked = guard.check(fixing.invoiceDate);
+    if (blocked) return setError(blocked);
     setError(null);
     setBusy(exp.id);
     const { data, error: updErr } = await supabase.from('expenses').update(r.patch).eq('id', exp.id).select('id');
@@ -210,11 +214,13 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const startPayment = (exp: Expense) => {
     if (paying?.id === exp.id) return setPaying(null);
     const tds = tdsLeft(exp);
-    setPaying({ id: exp.id, amount: outstanding(exp) - tds, tds, mode: 'neft', reference: '', date: today(), proof: null, bank: defaultBankId(banks, 'payment') ?? '' });
+    setPaying({ id: exp.id, amount: outstanding(exp) - tds, tds, mode: 'neft', reference: '', date: guard.defaultDate, proof: null, bank: defaultBankId(banks, 'payment') ?? '' });
   };
 
   const recordPayment = async (exp: Expense) => {
     if (!supabase || !paying) return;
+    const blocked = guard.check(paying.date);
+    if (blocked) return setError(blocked);
     setBusy(exp.id);
     let proofPath: string | null = null;
     try {
@@ -240,6 +246,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
 
   const recordChallan = async () => {
     if (!supabase || !challan) return;
+    const blocked = guard.check(challan.date);
+    if (blocked) return setError(blocked);
     setBusy('challan');
     const { error: rpcErr } = await supabase.rpc('record_tds_challan', {
       p_society_id: societyId, p_challan_number: challan.number, p_amount: challan.amount, p_paid_on: challan.date,
@@ -253,6 +261,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
 
   const attachInvoice = async (exp: Expense) => {
     if (!supabase || !attaching?.file) return;
+    const blocked = guard.check(attaching.date);
+    if (blocked) return setError(blocked);
     setBusy(exp.id);
     let path: string | null = null;
     try {
@@ -332,7 +342,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         <div className="p-4 rounded-xl bg-surface border border-border">
           <div className="text-fg-muted">TDS to deposit</div>
           <div className="text-xl font-semibold text-fg">{formatINR(tdsPayable)}</div>
-          {canGovern && <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: today(), month: today().slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
+          {canGovern && <button onClick={() => setChallan(challan ? null : { number: '', amount: tdsPayable, date: guard.defaultDate, month: guard.defaultDate.slice(0, 7), section: '', bank: defaultBankId(banks, 'payment') ?? '' })}
             className="mt-1 text-brand hover:underline cursor-pointer">Record challan (due by the 7th of next month)</button>}
         </div>
         {invoicePending.length > 0 && (

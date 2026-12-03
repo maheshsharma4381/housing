@@ -26,6 +26,17 @@ const PeriodContext = createContext<PeriodState | null>(null);
 
 const NO_LOCKS: Locks = { lockedUntil: null, importedUntil: null };
 
+/** The society's locks and the start of an approved books import, from the database. Shared by the provider and useEntryGuard. */
+export async function loadLocks(db: NonNullable<typeof supabase>, societyId: string): Promise<{ locks: Locks; fyStart: string | null }> {
+  const [lockRes, impRes] = await Promise.all([
+    db.rpc('books_locked_until', { p_society_id: societyId }),
+    db.from('book_imports').select('as_of, fy_start').eq('society_id', societyId).eq('status', 'approved').maybeSingle(),
+  ]);
+  const lockedUntil = (lockRes.data as string | null) ?? null;
+  const fyStart = impRes.error ? null : ((impRes.data as { fy_start?: string } | null)?.fy_start ?? null);
+  return { locks: locksFrom(lockedUntil, impRes.error ? null : (impRes.data as { as_of: string } | null)), fyStart };
+}
+
 interface Loaded { societyId: string; locks: Locks; firstDate: string | null }
 
 export const PeriodProvider: React.FC<{ societyId: string; userId: string; children: React.ReactNode }> = ({ societyId, userId, children }) => {
@@ -46,21 +57,14 @@ export const PeriodProvider: React.FC<{ societyId: string; userId: string; child
     if (!db) return;
     let cancelled = false;
     (async () => {
-      const [lockRes, impRes, firstRes] = await Promise.all([
-        db.rpc('books_locked_until', { p_society_id: societyId }),
-        db.from('book_imports').select('as_of, fy_start').eq('society_id', societyId).eq('status', 'approved').maybeSingle(),
+      const [lk, firstRes] = await Promise.all([
+        loadLocks(db, societyId),
         db.from('journal_entries').select('entry_date').eq('society_id', societyId).order('entry_date', { ascending: true }).limit(1),
       ]);
       if (cancelled) return;
-      const lockedUntil = (lockRes.data as string | null) ?? null;
-      const fyStart = impRes.error ? null : ((impRes.data as { fy_start?: string } | null)?.fy_start ?? null);
       const entry = (firstRes.data as { entry_date: string }[] | null)?.[0]?.entry_date ?? null;
-      const dates = [fyStart, entry].filter((x): x is string => !!x).sort();
-      setLoaded({
-        societyId,
-        locks: locksFrom(lockedUntil, impRes.error ? null : (impRes.data as { as_of: string } | null)),
-        firstDate: dates[0] ?? null,
-      });
+      const dates = [lk.fyStart, entry].filter((x): x is string => !!x).sort();
+      setLoaded({ societyId, locks: lk.locks, firstDate: dates[0] ?? null });
     })().catch(() => { /* no locks known: the screens still work, the database enforces the lock */ });
     return () => { cancelled = true; };
   }, [societyId]);

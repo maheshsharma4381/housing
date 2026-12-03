@@ -9,6 +9,7 @@ import { assetTypeOptions, type AssetTypeRow } from '../../../lib/asset-types';
 import type { ExtractedInvoice } from '../../../lib/invoice-extract';
 import { AssetAccountCode, BillType, TdsSuggestion, Vendor } from '../../../types/database';
 import { Banner } from '../../../components/Banner';
+import { useEntryGuard } from '../../../context/useEntryGuard';
 import { FileUp, Loader2, ReceiptIndianRupee as Receipt, Sparkles, Store, Camera, X } from 'lucide-react';
 
 // 'invoice' = a bill (the invoice file is optional: upload it and we fill the form and keep a copy);
@@ -47,6 +48,7 @@ const Tag: React.FC<{ source?: Source }> = ({ source }) =>
   source ? <span className={`ml-1 px-1.5 py-px rounded-full text-xs font-semibold uppercase ${SOURCE_STYLE[source]}`}>{source}</span> : null;
 
 export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, vendors, categories, requiredApprovals, onVendorsChanged, onCreated }) => {
+  const guard = useEntryGuard(societyId);
   // Asset types are the society's fixed-asset ledgers with their own rates (028)
   const [assetRows, setAssetRows] = useState<AssetTypeRow[]>([]);
   useEffect(() => {
@@ -223,6 +225,8 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
     if (form.category === 'other' && !form.otherNature) return setError('Answer what this bill is for, so TDS is worked out correctly.');
     const suggested = suggestion ? Number(suggestion.amount) : null;
     if (suggested != null && form.tds !== suggested && !form.tdsReason.trim()) return setError('You changed the TDS — add a reason.');
+    const blocked = guard.check(form.invoiceDate);
+    if (blocked) return setError(blocked);
 
     setBusy('save');
     setError(null);

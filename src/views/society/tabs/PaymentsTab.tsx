@@ -12,6 +12,7 @@ import { describeNotify, notify } from '../../../lib/notify';
 import { type BankLedger, defaultBankId, fetchBankLedgers } from '../../../lib/banks';
 import { QrCode, CheckCircle2, XCircle, ReceiptIndianRupee as Receipt, MessageCircle, Plus, X } from 'lucide-react';
 import { useAuth, COMMITTEE_ROLES } from '../../../context/AuthContext';
+import { useEntryGuard } from '../../../context/useEntryGuard';
 import { PaymentDetailsForm } from '../../../components/PaymentDetailsForm';
 import {
   emptyPaymentForm, lateFeeRemovedNote, methodLine, paymentDetails, paymentFormProblem, paymentStatusLabel, todayIST, verifiableFromRecord,
@@ -53,7 +54,8 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
   // Record payment dialog
   const [recording, setRecording] = useState(false);
   const [recUnit, setRecUnit] = useState('');
-  const [recForm, setRecForm] = useState<PaymentForm>(() => emptyPaymentForm(isCommittee ? 'cash' : 'cheque', '', todayIST()));
+  const guard = useEntryGuard(societyId);
+  const [recForm, setRecForm] = useState<PaymentForm>(() => emptyPaymentForm(isCommittee ? 'cash' : 'cheque', '', guard.defaultDate));
   const [recError, setRecError] = useState<string | null>(null);
   const [recSaving, setRecSaving] = useState(false);
   const [recDone, setRecDone] = useState<{ paymentId: string; receipt: string; lateFeeWaived: number } | null>(null);
@@ -166,7 +168,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
   const history = payments.filter(p => p.status !== 'pending_verification');
   const openRecord = () => {
     setRecUnit('');
-    setRecForm(emptyPaymentForm(isCommittee ? 'cash' : 'cheque', '', todayIST()));
+    setRecForm(emptyPaymentForm(isCommittee ? 'cash' : 'cheque', '', guard.defaultDate));
     setRecError(null);
     setRecDone(null);
     setRecording(true);
@@ -178,6 +180,8 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
     const form = recForm.method === 'cash' ? { ...recForm, receivedByUserId: user?.id ?? '' } : recForm;
     const problem = paymentFormProblem(form, today);
     if (problem) { setRecError(problem); return; }
+    const blocked = guard.check(form.date);
+    if (blocked) { setRecError(blocked); return; }
     setRecSaving(true);
     setRecError(null);
     const { data, error: rpcErr } = await supabase.rpc('record_payment', {

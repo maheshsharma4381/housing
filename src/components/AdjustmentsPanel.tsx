@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase/client';
 import { fetchBankLedgers, type BankLedger } from '../lib/banks';
 import { formatINR } from '../lib/inr';
 import { Banner } from './Banner';
+import { useEntryGuard } from '../context/useEntryGuard';
 import { EmptyState } from './EmptyState';
 import { CheckCircle2, Loader2, Plus, Scale, Trash2, XCircle } from 'lucide-react';
 
@@ -56,7 +57,8 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   const [move, setMove] = useState<{ type: MoveType; entryId: string; toId: string }>({ type: 'payment', entryId: '', toId: '' });
   const [moveEntries, setMoveEntries] = useState<MoveEntry[]>([]);
   const [banks, setBanks] = useState<BankLedger[]>([]);
-  const [date, setDate] = useState(today());
+  const guard = useEntryGuard(societyId);
+  const [date, setDate] = useState(guard.defaultDate);
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState([emptyLine(), emptyLine()]);
   const [cap, setCap] = useState({ expenseId: '', asset: '' });
@@ -138,6 +140,11 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) return;
+    // a bank move is dated as its entry; the journal and capitalisation forms use the chosen date
+    if (kind !== 'bank_move') {
+      const blocked = guard.check(date);
+      if (blocked) return setError(blocked);
+    }
     setBusy('propose');
     const { data, error: rpcErr } = kind === 'journal'
       ? await supabase.rpc('propose_adjustment', { p_society_id: societyId, p_entry_date: date, p_reason: reason, p_lines: signedLines })
