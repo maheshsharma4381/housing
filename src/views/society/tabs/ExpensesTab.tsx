@@ -239,7 +239,12 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
     if (!supabase || !fixing) return;
     const r = rejectedBillPatch(exp, fixing, fixSuggestion);
     if ('error' in r) return setError(r.error);
-    // an invoice date is the supplier's real date: a locked or imported year is not refused, the field shows a note instead
+    // an invoice date is the supplier's real date: a locked or imported year is not refused, the field shows a note instead;
+    // a voucher's date is the society's own date, so it is refused like any other entry date
+    if (exp.invoice_status === 'none') {
+      const blocked = guard.check(fixing.invoiceDate);
+      if (blocked) return setError(blocked);
+    }
     setError(null);
     setBusy(exp.id);
     const { data, error: updErr } = await supabase.from('expenses').update(r.patch).eq('id', exp.id).select('id');
@@ -575,9 +580,9 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                         <input value={fixing.title} onChange={e => setFixing({ ...fixing, title: e.target.value })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">Invoice no.</span>
                         <input value={fixing.invoiceNumber} onChange={e => setFixing({ ...fixing, invoiceNumber: e.target.value })} className={inputClass} /></label>
-                      <label className="space-y-1"><span className="text-fg-muted">Invoice date</span>
+                      <label className="space-y-1"><span className="text-fg-muted">{exp.invoice_status === 'none' ? 'Voucher date' : 'Invoice date'}</span>
                         <input type="date" value={fixing.invoiceDate} onChange={e => setFixing({ ...fixing, invoiceDate: e.target.value })} className={inputClass} />
-                        {guard.invoiceNote(fixing.invoiceDate) && <span className="block text-xs text-warning">{guard.invoiceNote(fixing.invoiceDate)}</span>}</label>
+                        {exp.invoice_status !== 'none' && guard.invoiceNote(fixing.invoiceDate) && <span className="block text-xs text-warning">{guard.invoiceNote(fixing.invoiceDate)}</span>}</label>
                       <label className="space-y-1"><span className="text-fg-muted">Amount before GST (₹)</span>
                         <input type="number" min={0} step="0.01" value={fixing.subtotal || ''} onChange={e => setFixing({ ...fixing, subtotal: Number(e.target.value) })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">GST (₹)</span>

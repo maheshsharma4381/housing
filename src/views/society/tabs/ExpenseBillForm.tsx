@@ -233,7 +233,13 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
     if (form.category === 'other' && !form.otherNature) return setError('Answer what this bill is for, so TDS is worked out correctly.');
     const suggested = suggestion ? Number(suggestion.amount) : null;
     if (suggested != null && form.tds !== suggested && !form.tdsReason.trim()) return setError('You changed the TDS — add a reason.');
-    // an invoice date is the supplier's real date: a locked or imported year is not refused, the field shows a note instead
+    // an invoice date is the supplier's real date: a locked or imported year is not refused, the field shows a note instead.
+    // A voucher date is the society's own date, so a locked or imported year is refused like any other entry date.
+    if (mode === 'none') {
+      if (!form.invoiceDate) return setError('Add the voucher date.');
+      const blocked = guard.check(form.invoiceDate);
+      if (blocked) return setError(blocked);
+    }
 
     setBusy('save');
     setError(null);
@@ -244,8 +250,8 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
       category: form.category,
       title: form.title.trim(),
       invoice_number: form.invoiceNumber.trim() || null,
-      // a voucher with no tax invoice has no invoice date field, so it keeps none (as before)
-      invoice_date: mode === 'none' ? null : form.invoiceDate || null,
+      // a voucher's date is saved here too (GST is 0, so GSTR-2B matching is unaffected); invoice_status 'none' still marks it as no invoice
+      invoice_date: form.invoiceDate || null,
       subtotal: form.subtotal,
       gst_amount: mode === 'none' ? 0 : form.gst,
       tds_amount: form.tds,
@@ -367,6 +373,10 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
         <label className={`col-span-2 sm:col-span-3 ${labelClass}`}><span className="text-fg-muted">What is it for<Tag source={sources.title} /></span>
           <input value={form.title} onChange={e => set('title', e.target.value, 'title')} placeholder="e.g. Security guards — October" className={inputClass} /></label>
+        {mode === 'none' && (
+          <label className={`col-span-1 sm:col-span-2 ${labelClass}`}><span className="text-fg-muted">Voucher date</span>
+            <input type="date" required value={form.invoiceDate} onChange={e => set('invoiceDate', e.target.value, 'invoiceDate')} className={inputClass} /></label>
+        )}
         {mode !== 'none' && (
           <>
             <label className={labelClass}><span className="text-fg-muted">Invoice no.<Tag source={sources.invoiceNumber} /></span>
