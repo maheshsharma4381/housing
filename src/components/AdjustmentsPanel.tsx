@@ -58,9 +58,11 @@ interface AdjustmentsPanelProps {
   canDecide: boolean;
   /** CA with ledger / report access, or the committee */
   canPropose: boolean;
+  /** the society's plan has ended (054): proposals can be read, not withdrawn */
+  planEnded?: boolean;
 }
 
-export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, currentUserId, canDecide, canPropose }) => {
+export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, currentUserId, canDecide, canPropose, planEnded = false }) => {
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [expenses, setExpenses] = useState<RevenueExpense[]>([]);
@@ -426,7 +428,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
                     {canDecide && !decidable && <span className="text-fg-subtle">Another committee member must decide your proposal</span>}
                     {canDecide && mine && decidable && <span className="text-fg-subtle">You are the only committee member, so you approve your own lock (recorded as self-approved)</span>}
                     {/* a year lock is withdrawn with its Audit complete (Audit & Year Close), not here */}
-                    {mine && p.kind !== 'year_lock' && <button onClick={() => withdraw(p)} className="text-fg-subtle hover:text-danger cursor-pointer">Withdraw</button>}
+                    {mine && !planEnded && p.kind !== 'year_lock' && <button onClick={() => withdraw(p)} className="text-fg-subtle hover:text-danger cursor-pointer">Withdraw</button>}
                   </div>
                 )}
                 {deciding?.id === p.id && (

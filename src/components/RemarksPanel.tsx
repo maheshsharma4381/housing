@@ -29,9 +29,11 @@ interface RemarksPanelProps {
   currentUserId?: string;
   /** professional: writes remarks and closes them; committee: responds */
   mode: 'professional' | 'committee';
+  /** The society's plan has ended (054): remarks can be read, not answered or closed */
+  readOnly?: boolean;
 }
 
-export const RemarksPanel: React.FC<RemarksPanelProps> = ({ societyId, currentUserId, mode }) => {
+export const RemarksPanel: React.FC<RemarksPanelProps> = ({ societyId, currentUserId, mode, readOnly = false }) => {
   const [remarks, setRemarks] = useState<Remark[]>([]);
   const [loading, setLoading] = useState(true);
   const [module, setModule] = useState('general');
@@ -104,7 +106,7 @@ export const RemarksPanel: React.FC<RemarksPanelProps> = ({ societyId, currentUs
       </div>
       <Banner tone="error">{error}</Banner>
 
-      {mode === 'professional' && (
+      {mode === 'professional' && !readOnly && (
         <form onSubmit={add} className="p-4 rounded-xl bg-surface border border-border space-y-2">
           <div className="grid grid-cols-3 gap-2">
             <select value={module} onChange={e => setModule(e.target.value)} className={inputClass}>
@@ -146,7 +148,7 @@ export const RemarksPanel: React.FC<RemarksPanelProps> = ({ societyId, currentUs
               </div>
             )}
 
-            {mode === 'committee' && r.status !== 'closed' && (
+            {mode === 'committee' && r.status !== 'closed' && !readOnly && (
               <div className="flex gap-2">
                 <input
                   value={responses[r.id] ?? ''}
@@ -163,7 +165,7 @@ export const RemarksPanel: React.FC<RemarksPanelProps> = ({ societyId, currentUs
                 </button>
               </div>
             )}
-            {mode === 'professional' && r.author_id === currentUserId && r.status !== 'closed' && (
+            {mode === 'professional' && r.author_id === currentUserId && r.status !== 'closed' && !readOnly && (
               <button onClick={() => update(r, { status: 'closed' })} disabled={busy !== null} className="flex items-center gap-1 text-success hover:underline cursor-pointer disabled:opacity-50">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Close remark
               </button>

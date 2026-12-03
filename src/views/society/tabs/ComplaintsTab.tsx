@@ -27,9 +27,11 @@ interface ComplaintsTabProps {
   complaints: Complaint[];
   units: Unit[];
   onChanged: () => void;
+  /** The society's plan has ended (054): tickets can be read, not replied to or changed */
+  viewOnly?: boolean;
 }
 
-export const ComplaintsTab: React.FC<ComplaintsTabProps> = ({ societyId, currentUserId, complaints, units, onChanged }) => {
+export const ComplaintsTab: React.FC<ComplaintsTabProps> = ({ societyId, currentUserId, complaints, units, onChanged, viewOnly = false }) => {
   const [filter, setFilter] = useState<'active' | ComplaintStatus | 'all'>('active');
   const [openId, setOpenId] = useState<string | null>(null);
   const [committee, setCommittee] = useState<CommitteeOption[]>([]);
@@ -91,7 +93,7 @@ export const ComplaintsTab: React.FC<ComplaintsTabProps> = ({ societyId, current
               </div>
             </button>
             {openId === c.id && (
-              <ComplaintThread complaint={c} currentUserId={currentUserId} canManage committee={committee} onChanged={onChanged} />
+              <ComplaintThread complaint={c} currentUserId={currentUserId} canManage={!viewOnly} readOnly={viewOnly} committee={committee} onChanged={onChanged} />
             )}
           </div>
         ))

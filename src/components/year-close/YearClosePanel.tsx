@@ -34,7 +34,9 @@ export const YearClosePanel: React.FC<{
   canOpen?(tab: string): boolean;
   /** the tab this panel is on: no go-to button pointing back at it */
   currentTab?: string;
-}> = ({ societyId, portal, readOnly, onOpenTab, canOpen, currentTab }) => {
+  /** the society's plan has ended (054): every action goes (keep-books, let-go, Audit complete); reading stays */
+  planEnded?: boolean;
+}> = ({ societyId, portal, readOnly, onOpenTab, canOpen, currentTab, planEnded = false }) => {
   const periodState = usePeriodOptional();
   const today = todayIST();
   const lastEnded = lastEndedFyEnd(today);
@@ -87,10 +89,10 @@ export const YearClosePanel: React.FC<{
       {!checklist && !error && <p className="text-[13px] text-fg-muted">Loading…</p>}
       {checklist && (
         <>
-          <YearEndChecklist societyId={societyId} checklist={checklist} portal={portal} readOnly={readOnly} onOpenTab={onOpenTab}
-            canOpen={canOpen} currentTab={currentTab} onChanged={load} />
-          {!tdsHidden && <TdsReturns societyId={societyId} checklist={checklist} readOnly={readOnly} onChanged={load} />}
-          <AuditCompleteBox societyId={societyId} checklist={checklist} onChanged={load} />
+          <YearEndChecklist societyId={societyId} checklist={checklist} portal={portal} readOnly={readOnly || planEnded} onOpenTab={onOpenTab}
+            canOpen={canOpen} currentTab={currentTab} onChanged={load} planEnded={planEnded} />
+          {!tdsHidden && <TdsReturns societyId={societyId} checklist={checklist} readOnly={readOnly || planEnded} onChanged={load} />}
+          <AuditCompleteBox societyId={societyId} checklist={checklist} onChanged={load} planEnded={planEnded} />
         </>
       )}
 

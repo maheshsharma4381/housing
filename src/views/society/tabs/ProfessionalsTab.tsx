@@ -26,9 +26,11 @@ interface LogRow { id: string; professional_user_id: string; module_accessed: st
 interface ProfessionalsTabProps {
   societyId: string;
   currentUserId?: string;
+  /** The society's plan has ended (054): access, invites and remarks can be read, not changed */
+  viewOnly?: boolean;
 }
 
-export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, currentUserId }) => {
+export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, currentUserId, viewOnly = false }) => {
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [grants, setGrants] = useState<GrantRow[]>([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
@@ -150,7 +152,7 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{notice}</Banner>
 
-      <form onSubmit={invite} className="p-5 rounded-xl bg-surface border border-border space-y-3">
+      {!viewOnly && <form onSubmit={invite} className="p-5 rounded-xl bg-surface border border-border space-y-3">
         <div className="font-semibold text-fg text-sm flex items-center gap-2"><UserPlus className="w-4 h-4 text-warning" /> Invite a Professional</div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <input inputMode="tel" value={mobile} onChange={e => setMobile(e.target.value)} placeholder="Mobile, e.g. 98765 43210" aria-label="Mobile" className={inputClass} />
@@ -174,7 +176,7 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
         <button type="submit" disabled={busy === 'invite'} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
           {busy === 'invite' ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />} Save Invite
         </button>
-      </form>
+      </form>}
 
       {invites.length > 0 && (
         <section className="space-y-2">
@@ -185,7 +187,7 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
                 <div className="font-semibold text-fg truncate">{[i.invited_mobile ? formatMobile(i.invited_mobile) : null, i.invited_email].filter(Boolean).join(' · ')}</div>
                 <div className="text-fg-muted">{roleLabel(i.role)} • {i.permissions.length} permissions • invite expires {new Date(i.expires_at).toLocaleDateString('en-IN')}</div>
               </div>
-              <button onClick={() => cancelInvite(i.id)} className="flex items-center gap-1 text-danger hover:text-danger cursor-pointer shrink-0"><XCircle className="w-3.5 h-3.5" /> Cancel</button>
+              {!viewOnly && <button onClick={() => cancelInvite(i.id)} className="flex items-center gap-1 text-danger hover:text-danger cursor-pointer shrink-0"><XCircle className="w-3.5 h-3.5" /> Cancel</button>}
             </div>
           ))}
         </section>
@@ -194,7 +196,7 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
       <section className="space-y-2">
         <h3 className="font-semibold text-fg-muted text-xs">Access Grants</h3>
         {grants.length === 0 ? (
-          <EmptyState icon={Briefcase} title="No Professionals Yet" description="Invite your CA or statutory auditor above." />
+          <EmptyState icon={Briefcase} title="No Professionals Yet" description={viewOnly ? 'No CA or auditor has access.' : 'Invite your CA or statutory auditor above.'} />
         ) : grants.map(g => {
           const draft = editing[g.id];
           const active = g.status === 'active' && !isExpired(g);
@@ -213,7 +215,7 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
                 </span>
               </div>
 
-              {draft ? (
+              {draft && !viewOnly ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                   {PROFESSIONAL_PERMISSIONS.map(p => (
                     <label key={p.key} className="flex items-center gap-2 text-fg cursor-pointer">
@@ -228,7 +230,7 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-3">
+              {!viewOnly && <div className="flex flex-wrap gap-3">
                 {draft ? (
                   <button onClick={() => savePermissions(g)} disabled={busy !== null} className="flex items-center gap-1 text-brand hover:underline cursor-pointer"><Save className="w-3.5 h-3.5" /> Save permissions</button>
                 ) : (
@@ -237,13 +239,13 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
                 {g.status === 'active'
                   ? <button onClick={() => setStatus(g, 'revoked')} disabled={busy !== null} className="text-danger hover:underline cursor-pointer">Revoke access</button>
                   : <button onClick={() => setStatus(g, 'active')} disabled={busy !== null} className="text-success hover:underline cursor-pointer">Restore access</button>}
-              </div>
+              </div>}
             </div>
           );
         })}
       </section>
 
-      <RemarksPanel societyId={societyId} currentUserId={currentUserId} mode="committee" />
+      <RemarksPanel societyId={societyId} currentUserId={currentUserId} mode="committee" readOnly={viewOnly} />
 
       <section className="space-y-2">
         <h3 className="font-semibold text-fg-muted text-xs flex items-center gap-1.5"><Eye className="w-3.5 h-3.5" /> Recent Professional Activity</h3>

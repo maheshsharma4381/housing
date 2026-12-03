@@ -15,7 +15,7 @@ const FIELDS = [
 type Key = (typeof FIELDS)[number]['key'];
 
 /** The details setup leaves for later (spec 9.1): printed in the header of bills and receipts. */
-export const SocietyProfile: React.FC<{ societyId: string }> = ({ societyId }) => {
+export const SocietyProfile: React.FC<{ societyId: string; viewOnly?: boolean }> = ({ societyId, viewOnly = false }) => {
   const [form, setForm] = useState<Record<Key, string>>({ registration_number: '', address_line1: '', address_line2: '', contact_email: '', contact_phone: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,13 +57,13 @@ export const SocietyProfile: React.FC<{ societyId: string }> = ({ societyId }) =
           <label key={f.key} className={`space-y-1 ${f.key === 'address_line1' ? 'sm:col-span-2' : ''}`}>
             <span className="text-fg-muted">{f.label}</span>
             <input className="w-full bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg outline-none focus:border-brand"
-              value={form[f.key]} onChange={e => setForm({ ...form, [f.key]: e.target.value })} />
+              value={form[f.key]} readOnly={viewOnly} onChange={e => setForm({ ...form, [f.key]: e.target.value })} />
           </label>
         ))}
       </div>
-      <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+      {!viewOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
         {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save profile
-      </button>
+      </button>}
     </section>
   );
 };

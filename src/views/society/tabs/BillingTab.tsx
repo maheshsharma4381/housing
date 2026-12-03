@@ -32,6 +32,8 @@ interface BillingTabProps {
   units: Unit[];
   loading: boolean;
   onChanged: () => void;
+  /** The society's plan has ended (054): bills and charges can be read, nothing issued, changed or cancelled */
+  viewOnly?: boolean;
 }
 
 type RuleDraft = Pick<BillingRule, 'name' | 'calculation_type' | 'rate' | 'tax_rate_percent' | 'applies_to_unit_type' | 'account_code'>;
@@ -59,7 +61,7 @@ function monthBounds(month: string) {
   return { start, end: `${month}-${String(lastDay).padStart(2, '0')}` };
 }
 
-export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBills, totalsOverride, units, loading: allLoading, onChanged }) => {
+export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBills, totalsOverride, units, loading: allLoading, onChanged, viewOnly = false }) => {
   const [rules, setRules] = useState<BillingRule[]>([]);
   const [draft, setDraft] = useState<RuleDraft>(EMPTY_RULE);
   const [savingRule, setSavingRule] = useState(false);
@@ -112,7 +114,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
   const lockedRow = (b: Bill) => readOnly && !!periodState?.isLockedDate(b.bill_date);
   // generate_bills dates every bill today, so bills are issued only while the period contains today
   const todayInPeriod = !period || inPeriod(todayIST(), period);
-  const showIssue = !readOnly && todayInPeriod;
+  const showIssue = !readOnly && todayInPeriod && !viewOnly;
   // success goes to a toast; errors stay on the page
   const setNotice = (msg: string | null) => { if (msg) toast.success(msg); };
 
@@ -288,7 +290,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
     { id: 'overdue', label: 'Overdue', n: countOf('overdue') },
     { id: 'paid', label: 'Paid', n: countOf('paid') },
   ];
-  const canCancel = (b: Bill) => !lockedRow(b) && Number(b.amount_paid) === 0 && !b.is_opening_balance && (b.status === 'issued' || b.status === 'overdue');
+  const canCancel = (b: Bill) => !viewOnly && !lockedRow(b) && Number(b.amount_paid) === 0 && !b.is_opening_balance && (b.status === 'issued' || b.status === 'overdue');
   const step = preview ? 2 : 1;
 
   return (
@@ -296,7 +298,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
       <PageHeader
         title="Maintenance bills"
         description="Set the charges once, then issue every month's bills in one go."
-        actions={todayInPeriod ? (
+        actions={todayInPeriod && !viewOnly ? (
           <Button variant="secondary" onClick={applyLateFees} loading={working === 'late'} leftIcon={<Clock className="w-4 h-4" />}
             title="Mark bills past their due date as overdue and add the late fee from Society settings">
             Apply late fees
@@ -419,9 +421,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
         {/* Charges (billing rules) */}
         <Card className={showIssue ? 'lg:col-span-2' : 'lg:col-span-5'}>
           <CardHeader title="Charges" description="What every flat pays each month"
-            actions={<Button variant="secondary" size="sm" onClick={() => setShowAdd(v => !v)} leftIcon={showAdd ? undefined : <Plus className="w-4 h-4" />}>{showAdd ? 'Close' : 'Add charge'}</Button>} />
+            actions={viewOnly ? undefined : <Button variant="secondary" size="sm" onClick={() => setShowAdd(v => !v)} leftIcon={showAdd ? undefined : <Plus className="w-4 h-4" />}>{showAdd ? 'Close' : 'Add charge'}</Button>} />
           {rules.length === 0 && !showAdd && (
-            <p className="px-5 py-6 text-fg-muted">No charges yet. Add the monthly maintenance charge to start billing.</p>
+            <p className="px-5 py-6 text-fg-muted">{viewOnly ? 'No charges yet.' : 'No charges yet. Add the monthly maintenance charge to start billing.'}</p>
           )}
           <ul className="divide-y divide-border">
             {rules.map(r => (
@@ -433,24 +435,26 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
                     <div className="text-xs text-fg-subtle">Goes to: {creditLabel(r.account_code)}</div>
                   </div>
                   <Badge tone={r.is_active ? 'success' : 'neutral'}>{r.is_active ? 'Active' : 'Paused'}</Badge>
-                  <IconButton variant="ghost" size="sm" label={r.is_active ? `Pause ${r.name}` : `Activate ${r.name}`} onClick={() => toggleRule(r)} className="w-8 h-8">
-                    <Power className="w-4 h-4" />
-                  </IconButton>
-                  <IconButton variant="ghost" size="sm" label={`Delete ${r.name}`} onClick={() => deleteRule(r)} className="w-8 h-8 text-danger hover:text-danger">
-                    <Trash2 className="w-4 h-4" />
-                  </IconButton>
+                  {!viewOnly && <>
+                    <IconButton variant="ghost" size="sm" label={r.is_active ? `Pause ${r.name}` : `Activate ${r.name}`} onClick={() => toggleRule(r)} className="w-8 h-8">
+                      <Power className="w-4 h-4" />
+                    </IconButton>
+                    <IconButton variant="ghost" size="sm" label={`Delete ${r.name}`} onClick={() => deleteRule(r)} className="w-8 h-8 text-danger hover:text-danger">
+                      <Trash2 className="w-4 h-4" />
+                    </IconButton>
+                  </>}
                 </div>
-                <RuleFlats ruleId={r.id} selected={!!r.applies_to_selected} units={units} canManage onChanged={loadRules} />
+                <RuleFlats ruleId={r.id} selected={!!r.applies_to_selected} units={units} canManage={!viewOnly} onChanged={loadRules} />
                 {/* 041: municipal taxes are left out of non-occupancy charges */}
-                <label className="flex items-center gap-2 text-[13px] text-fg-muted cursor-pointer">
-                  <input type="checkbox" checked={!!r.is_municipal_tax} onChange={() => toggleMunicipal(r)} className="w-4 h-4 accent-brand" />
+                <label className={cn('flex items-center gap-2 text-[13px] text-fg-muted', !viewOnly && 'cursor-pointer')}>
+                  <input type="checkbox" checked={!!r.is_municipal_tax} onChange={() => toggleMunicipal(r)} disabled={viewOnly} className="w-4 h-4 accent-brand" />
                   Municipal tax (no non-occupancy charge on this)
                 </label>
               </li>
             ))}
           </ul>
 
-          {showAdd && (
+          {showAdd && !viewOnly && (
             <form onSubmit={addRule} className="px-4 sm:px-5 py-4 border-t border-border space-y-3">
               <Field label="Charge name">
                 <input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="Maintenance charges" className={fieldClass} />

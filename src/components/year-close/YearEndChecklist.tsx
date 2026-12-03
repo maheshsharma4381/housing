@@ -54,9 +54,11 @@ export const YearEndChecklist: React.FC<{
   /** the tab this screen is on: no go-to button pointing back at it */
   currentTab?: string;
   onChanged(): void;
-}> = ({ societyId, checklist: c, portal, readOnly, onOpenTab, canOpen, currentTab, onChanged }) => {
+  /** the society's plan has ended (054): no let-go or withdraw */
+  planEnded?: boolean;
+}> = ({ societyId, checklist: c, portal, readOnly, onOpenTab, canOpen, currentTab, onChanged, planEnded = false }) => {
   const [busy, setBusy] = useState<string | null>(null);
-  const canLetGo = c.can.let_go && !c.locked;
+  const canLetGo = c.can.let_go && !c.locked && !planEnded;
   const canConfirmBank = c.can.keep_books && !readOnly && !c.locked;
 
   const act = async (key: string, fn: string, args: Record<string, unknown>, done: string) => {

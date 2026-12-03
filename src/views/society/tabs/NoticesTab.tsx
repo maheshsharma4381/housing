@@ -36,9 +36,11 @@ interface NoticesTabProps {
   currentUserId?: string;
   notices: Notice[];
   onChanged: () => void;
+  /** The society's plan has ended (054): notices can be read, not published, pinned or deleted */
+  viewOnly?: boolean;
 }
 
-export const NoticesTab: React.FC<NoticesTabProps> = ({ societyId, currentUserId, notices, onChanged }) => {
+export const NoticesTab: React.FC<NoticesTabProps> = ({ societyId, currentUserId, notices, onChanged, viewOnly = false }) => {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [category, setCategory] = useState<Notice['category']>('general');
@@ -102,7 +104,7 @@ export const NoticesTab: React.FC<NoticesTabProps> = ({ societyId, currentUserId
         <p className="text-fg-muted">Official circulars replace WhatsApp forwards — members see only notices meant for them.</p>
       </div>
 
-      <form onSubmit={publish} className="p-5 rounded-xl bg-surface border border-border space-y-3">
+      {!viewOnly && <form onSubmit={publish} className="p-5 rounded-xl bg-surface border border-border space-y-3">
         <Banner tone="error">{error}</Banner>
         <Banner tone="success">{notice}</Banner>
         <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title, e.g. Water supply interruption on Sunday" className={inputClass} />
@@ -124,10 +126,10 @@ export const NoticesTab: React.FC<NoticesTabProps> = ({ societyId, currentUserId
         <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
           {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Publish Notice
         </button>
-      </form>
+      </form>}
 
       {sorted.length === 0 ? (
-        <EmptyState icon={FileText} title="No Notices Yet" description="Publish circulars or AGM announcements for members." />
+        <EmptyState icon={FileText} title="No Notices Yet" description={viewOnly ? 'No notices have been published.' : 'Publish circulars or AGM announcements for members.'} />
       ) : (
         <div className="space-y-2">
           {sorted.map(n => (
@@ -142,14 +144,14 @@ export const NoticesTab: React.FC<NoticesTabProps> = ({ societyId, currentUserId
                   </div>
                   <h4 className="font-semibold text-fg text-sm">{n.title}</h4>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                {!viewOnly && <div className="flex items-center gap-2 shrink-0">
                   <button onClick={() => togglePin(n)} title={n.is_pinned ? 'Unpin' : 'Pin'} className="text-fg-muted hover:text-brand cursor-pointer">
                     {n.is_pinned ? <PinOff className="w-4 h-4" /> : <Pin className="w-4 h-4" />}
                   </button>
                   <button onClick={() => remove(n)} title="Delete" className="text-fg-subtle hover:text-danger cursor-pointer">
                     <Trash2 className="w-4 h-4" />
                   </button>
-                </div>
+                </div>}
               </div>
               <p className="text-fg whitespace-pre-line">{n.content}</p>
               <NoticeSeen noticeId={n.id} />

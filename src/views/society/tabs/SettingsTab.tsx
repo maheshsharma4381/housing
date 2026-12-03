@@ -10,6 +10,8 @@ import { SocietyProfile } from '../../../components/SocietyProfile';
 
 interface SettingsTabProps {
   societyId: string;
+  /** The society's plan has ended (054): the settings can be read, not changed */
+  viewOnly?: boolean;
 }
 
 type EditableSettings = Pick<
@@ -17,7 +19,7 @@ type EditableSettings = Pick<
   'upi_id' | 'upi_payee_name' | 'due_day_of_month' | 'late_fee_type' | 'late_fee_amount' | 'require_two_step_expense_approval'
 >;
 
-export const SettingsTab: React.FC<SettingsTabProps> = ({ societyId }) => {
+export const SettingsTab: React.FC<SettingsTabProps> = ({ societyId, viewOnly = false }) => {
   const [settings, setSettings] = useState<EditableSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -121,6 +123,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ societyId }) => {
         </div>
       )}
 
+      <fieldset disabled={viewOnly} className="space-y-6 min-w-0">
       <section className="p-5 rounded-xl bg-surface border border-border space-y-4">
         <div className="flex items-center gap-2 font-semibold text-fg text-sm"><QrCode className="w-4 h-4 text-success" /> UPI Collection Account</div>
         <p className="text-fg-muted">
@@ -163,24 +166,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ societyId }) => {
           <span>Require two committee approvals for every expense</span>
         </label>
       </section>
+      </fieldset>
 
-      <button
+      {!viewOnly && <button
         type="submit"
         disabled={saving}
         className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
       >
         {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
         <span>{saving ? 'Saving…' : 'Save Settings'}</span>
-      </button>
+      </button>}
     </form>
-    <ReminderSchedule societyId={societyId} />
-    <SocietyProfile societyId={societyId} />
+    <ReminderSchedule societyId={societyId} viewOnly={viewOnly} />
+    <SocietyProfile societyId={societyId} viewOnly={viewOnly} />
     </div>
   );
 };
 
 /** Dues reminders (Phase 3A): the committee decides when unpaid bills are reminded; a nightly job sends them. */
-const ReminderSchedule: React.FC<{ societyId: string }> = ({ societyId }) => {
+const ReminderSchedule: React.FC<{ societyId: string; viewOnly: boolean }> = ({ societyId, viewOnly }) => {
   const [first, setFirst] = useState('3');
   const [every, setEvery] = useState('7');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -207,11 +211,11 @@ const ReminderSchedule: React.FC<{ societyId: string }> = ({ societyId }) => {
     <section className="mt-4 p-4 rounded-xl bg-surface border border-border space-y-2 text-xs">
       <h3 className="font-semibold text-fg">Dues reminders</h3>
       <p className="text-fg-muted">Owners with unpaid bills get a reminder in the app (and on their phone, if they turned it on).</p>
-      <div className="flex flex-wrap items-center gap-2 text-fg">
+      <fieldset disabled={viewOnly} className="flex flex-wrap items-center gap-2 text-fg min-w-0">
         Remind <input type="number" min={1} max={60} value={first} onChange={e => setFirst(e.target.value)} className={box} /> days after the due date,
         then every <input type="number" min={1} max={60} value={every} onChange={e => setEvery(e.target.value)} className={box} /> days.
-        <button onClick={save} className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">Save</button>
-      </div>
+        {!viewOnly && <button onClick={save} className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">Save</button>}
+      </fieldset>
       {message && <p className={message.ok ? 'text-success' : 'text-danger'}>{message.text}</p>}
     </section>
   );

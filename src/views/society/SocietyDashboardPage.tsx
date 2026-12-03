@@ -683,7 +683,7 @@ export const SocietyDashboardPage: React.FC = () => {
         )}
         {/* SETTINGS */}
         {activeTab === 'settings' && activeSociety && (
-          <SettingsTab societyId={activeSociety.id} />
+          <SettingsTab societyId={activeSociety.id} viewOnly={planLapsed} />
         )}
 
         {/* TAB 3: BILLING */}
@@ -695,6 +695,7 @@ export const SocietyDashboardPage: React.FC = () => {
             units={units}
             loading={loading}
             onChanged={loadSocietyData}
+            viewOnly={planLapsed}
           />
         )}
 
@@ -705,7 +706,7 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* TAB 4: EXPENSES */}
         {activeTab === 'expenses' && activeSociety && (
-          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} canGovern={governWrites} focusId={focusBill} />
+          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} canGovern={governWrites} focusId={focusBill} viewOnly={planLapsed} />
         )}
 
         {activeTab === 'assets' && activeSociety && (
@@ -720,12 +721,12 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* TAB 5: COMPLAINTS */}
         {activeTab === 'complaints' && activeSociety && (
-          <ComplaintsTab societyId={activeSociety.id} currentUserId={user?.id} complaints={complaints} units={units} onChanged={loadSocietyData} />
+          <ComplaintsTab societyId={activeSociety.id} currentUserId={user?.id} complaints={complaints} units={units} onChanged={loadSocietyData} viewOnly={planLapsed} />
         )}
 
         {/* NOTICES */}
         {activeTab === 'notices' && activeSociety && (
-          <NoticesTab societyId={activeSociety.id} currentUserId={user?.id} notices={notices} onChanged={loadSocietyData} />
+          <NoticesTab societyId={activeSociety.id} currentUserId={user?.id} notices={notices} onChanged={loadSocietyData} viewOnly={planLapsed} />
         )}
 
         {/* POLLS (Phase 10) */}
@@ -761,14 +762,14 @@ export const SocietyDashboardPage: React.FC = () => {
             <JoinRequests societyId={activeSociety.id} units={units} canDecide={canDecide} onDecided={loadSocietyData} />
             <OpeningBalanceReview societyId={activeSociety.id} canDecide={canDecide} onDecided={loadSocietyData} />
             <BooksImportReview societyId={activeSociety.id} canDecide={canDecide} onDecided={loadSocietyData} />
-            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide} canPropose={false} />
+            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide} canPropose={false} planEnded={planLapsed} />
           </div>
         )}
 
         {activeTab === 'audit' && activeSociety && (
           <div className="space-y-8">
-            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={keepsBooks || !viewOnly} />
-            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(keepsBooks || !viewOnly)} onOpenTab={t => goTo(t as Tab)}
+            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={keepsBooks || !viewOnly} planEnded={planLapsed} />
+            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(keepsBooks || !viewOnly)} planEnded={planLapsed} onOpenTab={t => goTo(t as Tab)}
               currentTab="audit" />
             <PriorYearEditor societyId={activeSociety.id} canEdit={keepsBooks || !viewOnly} />
           </div>
@@ -780,7 +781,7 @@ export const SocietyDashboardPage: React.FC = () => {
         {/* PROFESSIONALS */}
         {activeTab === 'professionals' && activeSociety && (
           <FeatureGate plan={plan} feature="ca_portal" label="CA & auditor access" planName={featurePlan('ca_portal')} onUpgrade={canGovern ? () => goTo('plan') : undefined}>
-            <ProfessionalsTab societyId={activeSociety.id} currentUserId={user?.id} />
+            <ProfessionalsTab societyId={activeSociety.id} currentUserId={user?.id} viewOnly={planLapsed} />
           </FeatureGate>
         )}
 

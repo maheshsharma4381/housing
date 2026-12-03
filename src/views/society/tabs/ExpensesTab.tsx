@@ -54,19 +54,22 @@ interface ExpensesTabProps {
   canGovern?: boolean;
   /** a notification points at this bill: show it, scroll to it and highlight it */
   focusId?: string | null;
+  /** The society's plan has ended (054): bills can be read and opened, nothing added, attached or paid */
+  viewOnly?: boolean;
 }
 
 const gross = (e: Expense) => Number(e.subtotal) + Number(e.gst_amount);
 const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled ?? 0), 0);
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
 
-export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses: allExpenses, onChanged, canManage = false, canGovern = false, focusId }) => {
+export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUserId, expenses: allExpenses, onChanged, canManage = false, canGovern = false, focusId, viewOnly = false }) => {
   const guard = useEntryGuard(societyId);
   // Inside a period the list is the period's vendor bills plus waiting ones of other years; without one, the dashboard's list
   const periodState = usePeriodOptional();
   const from = periodState?.period.from ?? null;
   const to = periodState?.period.to ?? null;
-  const readOnly = !!periodState?.readOnly;
+  // read-only period, or a society whose plan has ended: no new bills, challans or invoices
+  const readOnly = !!periodState?.readOnly || viewOnly;
   const [periodExpenses, setPeriodExpenses] = useState<(Expense & { yearTag?: string })[] | null>(null);
   const [periodLoading, setPeriodLoading] = useState(false);
   // a new period starts empty (spinner), so the previous period's rows never show under the new one
@@ -570,7 +573,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       <Banknote className="w-3.5 h-3.5" /> Record payment
                     </button>
                   )}
-                  {exp.invoice_status === 'pending' && exp.status !== 'voided' && (
+                  {exp.invoice_status === 'pending' && exp.status !== 'voided' && !viewOnly && (
                     <button onClick={() => setAttaching(attaching?.id === exp.id ? null : { id: exp.id, file: null, invoiceNumber: '', date: '' })}
                       className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-muted text-warning font-semibold cursor-pointer">
                       <FileWarning className="w-3.5 h-3.5" /> Attach invoice{exp.invoice_due_by ? ` (due ${exp.invoice_due_by})` : ''}

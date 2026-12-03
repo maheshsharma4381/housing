@@ -26,11 +26,13 @@ interface ComplaintThreadProps {
   canManage: boolean;
   committee?: CommitteeOption[];
   onChanged: () => void;
+  /** The society's plan has ended (054): the thread can be read, not replied to */
+  readOnly?: boolean;
 }
 
 const STATUSES: ComplaintStatus[] = ['open', 'in_progress', 'resolved', 'closed'];
 
-export const ComplaintThread: React.FC<ComplaintThreadProps> = ({ complaint, currentUserId, canManage, committee = [], onChanged }) => {
+export const ComplaintThread: React.FC<ComplaintThreadProps> = ({ complaint, currentUserId, canManage, committee = [], onChanged, readOnly = false }) => {
   const [updates, setUpdates] = useState<UpdateRow[]>([]);
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
@@ -113,7 +115,7 @@ export const ComplaintThread: React.FC<ComplaintThreadProps> = ({ complaint, cur
         </div>
       )}
 
-      {complaint.status !== 'closed' && (
+      {complaint.status !== 'closed' && !readOnly && (
         <form onSubmit={send} className="flex gap-2">
           <input value={message} onChange={e => setMessage(e.target.value)} maxLength={2000} placeholder="Add an update…" className={`flex-1 ${inputClass}`} />
           <button type="submit" disabled={sending || !message.trim()} className="px-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand cursor-pointer disabled:opacity-50">

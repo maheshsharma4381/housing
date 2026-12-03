@@ -19,7 +19,8 @@ const FILE_TYPES = 'application/pdf,image/jpeg,image/png,image/webp';
  * Audit complete: the auditor (or, with no auditor in Sahvaas, the Secretary) records the audit with its report once
  * the checklist is clear; the committee then approves the lock. Whoever marked may withdraw it while it waits.
  */
-export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklist; onChanged(): void }> = ({ societyId, checklist: c, onChanged }) => {
+export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklist; onChanged(): void; planEnded?: boolean }> =
+  ({ societyId, checklist: c, onChanged, planEnded = false }) => {
   const block = markBlock(c);
   const waiting = c.audit?.status === 'waiting' ? c.audit : null;
   const label = fyLabel(fyFor(c.fy_end));
@@ -43,12 +44,12 @@ export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklis
                   Audit report
                 </Button>
               )}
-              {waiting.mine && c.can.self_approve_lock && waiting.proposal_id && (
+              {!planEnded && waiting.mine && c.can.self_approve_lock && waiting.proposal_id && (
                 <ApproveLockButton proposalId={waiting.proposal_id} label={label} onChanged={onChanged} />
               )}
-              {waiting.mine && <WithdrawButton auditId={waiting.id} onChanged={onChanged} />}
+              {!planEnded && waiting.mine && <WithdrawButton auditId={waiting.id} onChanged={onChanged} />}
             </div>
-            {waiting.mine && c.can.self_approve_lock && (
+            {!planEnded && waiting.mine && c.can.self_approve_lock && (
               <p className="text-xs text-fg-muted">You are the society&apos;s only committee member, so you approve the lock yourself. Approve it here or in Approvals.</p>
             )}
           </div>
@@ -59,6 +60,8 @@ export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklis
               <p className="text-xs text-danger">The committee sent back the last Audit complete{c.audit.proposal_number ? ` (${c.audit.proposal_number})` : ''}.</p>
             )}
           </div>
+        ) : planEnded ? (
+          <p className="text-fg-muted">The audit can be marked complete once the society chooses a plan again.</p>
         ) : (
           <MarkForm societyId={societyId} checklist={c} onChanged={onChanged} />
         )}
