@@ -43,3 +43,9 @@ test('inactive rows are absent; a live row beats an ended one; residents open th
   ];
   assert.deepEqual(pickerEntries(m, []).map(e => [e.societyId, e.portal, e.ended]), [['B', '/resident', false]]);
 });
+
+test('an ended Manager row does not hide a live CA grant for the same society: the grant opens the CA portal', () => {
+  const m = [{ society_id: 'A', role: 'manager', is_active: true, is_accountant: false, ended: true, society: { name: 'Society' } }];
+  const g = [{ society_id: 'A', society: { name: 'Green Valley CHS' } }];
+  assert.deepEqual(pickerEntries(m, g).map(e => [e.societyId, e.name, e.portal, e.ended]), [['A', 'Green Valley CHS', '/professional', false]]);
+});

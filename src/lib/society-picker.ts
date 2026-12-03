@@ -39,14 +39,15 @@ export function pickerEntries(memberships: PickerMembership[], grants: PickerGra
   for (const societyId of ids) {
     const mine = rows.filter(m => m.society_id === societyId);
     const live = mine.filter(m => !m.ended);
+    const grant = grants.find(g => g.society_id === societyId);
     if (live.length > 0) {
       const side = live.find(m => isCommitteeSide(m.role));
       out.push({ societyId, name: (side ?? live[0]).society.name, portal: side ? '/society' : '/resident', ended: false });
-    } else if (mine.length > 0) {
-      out.push({ societyId, name: ENDED_LABEL, portal: '/society', ended: true });
-    } else {
-      const grant = grants.find(g => g.society_id === societyId)!;
+    } else if (grant) {
+      // no live membership row (none, or only ended ones): a CA grant still opens the CA portal
       out.push({ societyId, name: grant.society.name, portal: '/professional', ended: false });
+    } else {
+      out.push({ societyId, name: ENDED_LABEL, portal: '/society', ended: true });
     }
   }
   return sortEntries(out);

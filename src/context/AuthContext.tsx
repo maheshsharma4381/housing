@@ -81,7 +81,7 @@ export const COMMITTEE_ROLES: SocietyRole[] = ['society_admin', 'secretary', 'ch
 /** Who approves and pays (the Manager and a plain member do not) */
 export { APPROVER_ROLES } from '../lib/committee-mode';
 import { portalFor, liveFirst } from '../lib/committee-mode';
-import { needsPicker } from '../lib/society-picker';
+import { needsPicker, pickerEntries } from '../lib/society-picker';
 
 type GrantRow = SocietyProfessionalAccess & { societies: Society | null };
 
@@ -296,7 +296,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (error) return { error: error.message };
     const societyId = (data as { society_id?: string } | null)?.society_id;
     const loaded = await loadUserAuthorizations(user, accept ? societyId : activeSociety?.id);
-    return { error: null, redirectPath: computeRedirectPath(loaded) };
+    // accepted: open the new society's own portal, not the society list
+    const accepted = accept && societyId && !loaded.isOwner
+      ? pickerEntries(loaded.memberships, loaded.grants).find(e => e.societyId === societyId)
+      : undefined;
+    return { error: null, redirectPath: accepted?.portal ?? computeRedirectPath(loaded) };
   }, [user, activeSociety?.id, loadUserAuthorizations]);
 
   // Session Initialization & Supabase Auth Listener
