@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase/client';
 import { formatINR } from '../lib/inr';
 import { FEATURES } from '../lib/billing';
+import { PAID_PLAN_RATE_TEXT, paidPlanRateOk } from '../lib/plan-state';
 import { Banner } from './Banner';
 import { InvoiceView } from './InvoiceView';
 import { PlatformInvoice, SubscriptionPlan } from '../types/database';
@@ -84,6 +85,8 @@ export const BillingConsole: React.FC = () => {
     done(msg);
   };
 
+  // Basic and Pro are paid plans (054: no Free plan): each needs a price
+  const ratesOk = plans.every(p => paidPlanRateOk(Number(p.monthly_rate_per_unit_inr)));
   const editPlan = (id: string, patch: Partial<SubscriptionPlan>) => setPlans(ps => ps.map(p => (p.id === id ? { ...p, ...patch } : p)));
   const savePlans = () => run('plans', async () => {
     for (const p of plans) {
@@ -191,7 +194,8 @@ export const BillingConsole: React.FC = () => {
                       <div className="space-y-1">
                         {invoices.filter(i => i.society_id === r.society_id).map(i => (
                           <div key={i.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-canvas">
-                            <button onClick={() => setViewing(i)} className="text-left cursor-pointer"><span className="font-mono text-fg">{i.invoice_number}</span> <span className="text-fg-muted">· {i.kind} · {i.plan_code} · {formatINR(i.total)} · {i.status}{i.paid_on ? ` ${i.paid_on} (${i.payment_method})` : ` · due ${i.due_on}`}</span></button>
+                            <button onClick={() => setViewing(i)} className="text-left cursor-pointer"><span className="font-mono text-fg">{i.invoice_number}</span> <span className="text-fg-muted">· {i.kind} · {i.plan_code} · {formatINR(i.total)} · {i.status}{i.paid_on ? ` ${i.paid_on} (${i.payment_method})` : ` · due ${i.due_on}`}</span>
+                              {i.status === 'void' && i.gateway_payment_id && <span className="block text-danger font-semibold">Paid online after it was cancelled ({i.gateway_payment_id}) — refund it or apply it by hand.</span>}</button>
                             {i.status === 'issued' && (
                               <span className="flex gap-1">
                                 <input value={paidRef[i.id] ?? ''} onChange={e => setPaidRef({ ...paidRef, [i.id]: e.target.value })} placeholder="Bank UTR" className={`w-36 ${cell}`} />
@@ -220,7 +224,8 @@ export const BillingConsole: React.FC = () => {
             {plans.map(p => (
               <tr key={p.id}>
                 <td className="p-2 font-semibold text-fg">{p.name}</td>
-                <td className="p-2"><input type="number" min={0} step="0.5" value={p.monthly_rate_per_unit_inr} onChange={e => editPlan(p.id, { monthly_rate_per_unit_inr: Number(e.target.value) })} className={`w-20 ${cell}`} /></td>
+                <td className="p-2"><input type="number" min={1} step="0.5" value={p.monthly_rate_per_unit_inr} onChange={e => editPlan(p.id, { monthly_rate_per_unit_inr: Number(e.target.value) })}
+                  aria-invalid={!paidPlanRateOk(Number(p.monthly_rate_per_unit_inr))} className={`w-20 ${cell}`} /></td>
                 {FEATURES.map(f => (
                   <td key={f.key} className="p-2 text-center"><input type="checkbox" className="accent-brand" checked={p.feature_keys.includes(f.key)}
                     onChange={e => editPlan(p.id, { feature_keys: e.target.checked ? [...p.feature_keys, f.key] : p.feature_keys.filter(k => k !== f.key) })} /></td>
@@ -231,8 +236,9 @@ export const BillingConsole: React.FC = () => {
             ))}
           </tbody>
         </table>
-        <div className="p-3 border-t border-border flex justify-end">
-          <button onClick={savePlans} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50"><Save className="w-3.5 h-3.5" /> Save plans</button>
+        <div className="p-3 border-t border-border flex items-center justify-end gap-3">
+          {!ratesOk && <span role="alert" className="text-danger">{PAID_PLAN_RATE_TEXT}</span>}
+          <button onClick={savePlans} disabled={busy !== null || !ratesOk} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50"><Save className="w-3.5 h-3.5" /> Save plans</button>
         </div>
       </section>
 

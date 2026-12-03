@@ -37,7 +37,9 @@ export function planBanner(plan: SocietyPlan | null, today: string, canGovern: b
     return { tone: 'rose', text: "This society's plan has ended. Sahvaas is view-only until the committee chooses a plan.", showLink: canGovern };
   }
   if (plan.status === 'past_due') {
-    return { tone: 'rose', text: `Sahvaas renewal is unpaid — the society becomes view-only on ${planDate(plan.open_invoice?.view_only_on)}.`, showLink: canGovern };
+    // the date comes from the unpaid renewal (society_plan); without one there is nothing to warn about
+    const on = plan.open_invoice?.view_only_on;
+    return on ? { tone: 'rose', text: `Sahvaas renewal is unpaid — the society becomes view-only on ${planDate(on)}.`, showLink: canGovern } : null;
   }
   if (plan.plan_code === 'trial') {
     const left = daysBetween(today, plan.trial_ends_on);
@@ -55,4 +57,12 @@ export function currentPlanCode(plan: SocietyPlan | null): string | null {
   if (!plan || isLapsed(plan)) return null;
   if (plan.in_trial) return plan.plan_code === 'trial' ? null : plan.plan_code;
   return plan.paid_plan_code;
+}
+
+/** Shown in the platform plan editor when Basic or Pro has no price (choose_plan refuses a plan without one). */
+export const PAID_PLAN_RATE_TEXT = 'Basic and Pro need a price of at least ₹1 a flat a month.';
+
+/** Basic and Pro are paid plans: a price of at least ₹1 a flat a month. */
+export function paidPlanRateOk(rate: number): boolean {
+  return Number.isFinite(rate) && rate >= 1;
 }

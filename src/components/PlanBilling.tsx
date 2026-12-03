@@ -129,7 +129,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
                 {`${plan.term === 'annual' ? 'Yearly' : 'Monthly'} · paid till ${d(plan.period_end)}`}
                 {plan.next_plan_code && ` · moves to ${plan.next_plan_code} after ${d(plan.period_end)}`}
               </div>
-              {plan.status === 'past_due' && <div className="text-danger font-semibold mt-1">Renewal unpaid — the society becomes view-only on {d(plan.open_invoice?.view_only_on)}. Everything keeps working until then.</div>}</>
+              {plan.status === 'past_due' && plan.open_invoice?.view_only_on && <div className="text-danger font-semibold mt-1">Renewal unpaid — the society becomes view-only on {d(plan.open_invoice?.view_only_on)}. Everything keeps working until then.</div>}</>
           )}
         </section>
       )}

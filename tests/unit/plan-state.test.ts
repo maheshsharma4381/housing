@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { currentPlanCode, isLapsed, planBanner, planDate, RESIDENT_LAPSED_TEXT } from '../../src/lib/plan-state.ts';
+import { currentPlanCode, isLapsed, PAID_PLAN_RATE_TEXT, paidPlanRateOk, planBanner, planDate, RESIDENT_LAPSED_TEXT } from '../../src/lib/plan-state.ts';
 import type { SocietyPlan } from '../../src/types/database.ts';
 
 const base: SocietyPlan = {
@@ -29,6 +29,22 @@ test('view-only banner wins and links only for approvers', () => {
 test('renewal unpaid names the view-only date', () => {
   const b = planBanner(plan({ status: 'past_due', open_invoice: invoice('2027-02-05') }), '2027-01-10', false);
   assert.deepEqual(b, { tone: 'rose', text: 'Sahvaas renewal is unpaid — the society becomes view-only on 05 Feb 2027.', showLink: false });
+});
+
+test('renewal banner only with an unpaid renewal (never "view-only on —")', () => {
+  assert.equal(planBanner(plan({ status: 'past_due', open_invoice: invoice(null) }), '2027-01-10', true), null);
+  assert.equal(planBanner(plan({ status: 'past_due', open_invoice: null }), '2027-01-10', true), null);
+  // a newer invoice (a plan chosen in grace) still carries the renewal's date
+  const chosen = { ...invoice('2027-02-05')!, kind: 'new' as const };
+  assert.equal(planBanner(plan({ status: 'past_due', open_invoice: chosen }), '2027-01-10', false)?.text,
+    'Sahvaas renewal is unpaid — the society becomes view-only on 05 Feb 2027.');
+});
+
+test('a paid plan needs a price of at least 1', () => {
+  assert.equal(paidPlanRateOk(1), true);
+  assert.equal(paidPlanRateOk(12.5), true);
+  for (const bad of [0, 0.5, -3, Number.NaN]) assert.equal(paidPlanRateOk(bad), false, String(bad));
+  assert.equal(PAID_PLAN_RATE_TEXT, 'Basic and Pro need a price of at least ₹1 a flat a month.');
 });
 
 test('trial banner from 7 days down to today', () => {

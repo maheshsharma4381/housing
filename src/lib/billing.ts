@@ -91,6 +91,8 @@ export async function payInvoiceOnline(invoiceId: string): Promise<PayResult> {
         const body = await v.json() as { status?: string; pending?: boolean; message?: string; error?: string };
         if (body.pending) resolve({ kind: 'pending', message: body.message ?? 'Payment is being confirmed.' });
         else if (v.ok && body.status === 'paid') resolve({ kind: 'paid' });
+        // the invoice was cancelled while the payment window was open: the money is on record for Sahvaas to refund
+        else if (v.ok && body.status === 'void') resolve({ kind: 'error', message: body.message ?? 'This invoice was cancelled.' });
         else resolve({ kind: 'error', message: body.error ?? 'Payment could not be verified' });
       },
     });

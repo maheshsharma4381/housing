@@ -221,10 +221,13 @@ export const PlatformDashboardPage: React.FC = () => {
                         <td className="py-3 px-4">
                           <select value={s.subscription_status} disabled={busy === s.id} onChange={e => changeStatus(s, e.target.value as SocietyOverview['subscription_status'])}
                             className={`rounded-lg px-2 py-1 border border-border-strong font-semibold ${STATUS_STYLES[s.subscription_status]}`}>
-                            <option value="trial">Trial</option><option value="active">Active</option>
+                            <option value="trial" disabled={s.subscription_status === 'lapsed'}>Trial</option>
+                            <option value="active" disabled={s.subscription_status === 'lapsed'}>Active</option>
                             <option value="lapsed" disabled>View-only (plan ended)</option>
                             <option value="suspended">Suspended</option><option value="cancelled">Cancelled</option>
                           </select>
+                          {/* a lapsed society reopens only with a plan (platform_set_society_status refuses Trial / Active) */}
+                          {s.subscription_status === 'lapsed' && <div className="text-fg-subtle mt-0.5">Assign a plan to reopen this society.</div>}
                         </td>
                       </tr>
                     ))}

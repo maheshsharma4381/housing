@@ -948,6 +948,7 @@ export interface PlatformInvoice {
   paid_on: string | null;
   payment_method: 'gateway' | 'neft' | 'complimentary' | null;
   payment_reference: string | null;
+  gateway_payment_id?: string | null;
 }
 
 export interface UsageMetric {
