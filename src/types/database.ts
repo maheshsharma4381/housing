@@ -94,7 +94,7 @@ export interface Society {
   contact_email: string;
   contact_phone: string;
   is_active: boolean;
-  subscription_status: 'trial' | 'active' | 'suspended' | 'cancelled';
+  subscription_status: 'trial' | 'active' | 'lapsed' | 'suspended' | 'cancelled';
   created_at: string;
   updated_at: string;
 }
@@ -885,7 +885,7 @@ export interface Subscription {
   society_id: string;
   plan_id: string;
   billing_term: 'monthly' | 'annual';
-  status: 'trial' | 'active' | 'past_due' | 'suspended';
+  status: 'trial' | 'active' | 'past_due' | 'lapsed' | 'suspended';
   current_period_start: string;
   current_period_end: string | null;
   trial_ends_on: string | null;
@@ -894,9 +894,9 @@ export interface Subscription {
   auto_renew: boolean;
 }
 
-/** society_plan() (015) */
+/** society_plan() (015, 054: 'lapsed' = plan ended, view-only) */
 export interface SocietyPlan {
-  plan_code: 'trial' | 'free' | 'basic' | 'pro';
+  plan_code: 'trial' | 'lapsed' | 'basic' | 'pro';
   paid_plan_code: string;
   plan_name: string;
   status: Subscription['status'];
@@ -910,7 +910,7 @@ export interface SocietyPlan {
   show_ads: boolean;
   open_invoice: {
     id: string; invoice_number: string; total: number; kind: 'new' | 'renewal' | 'upgrade';
-    issued_on: string; due_on: string; period_start: string; period_end: string; overdue: boolean; moves_to_free_on: string | null;
+    issued_on: string; due_on: string; period_start: string; period_end: string; overdue: boolean; view_only_on: string | null;
   } | null;
 }
 

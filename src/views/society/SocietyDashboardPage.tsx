@@ -42,7 +42,9 @@ import { PendingVendorBills } from '../../components/PendingVendorBills';
 import { PriorYearEditor } from '../../components/PriorYearEditor';
 import { YearClosePanel } from '../../components/year-close/YearClosePanel';
 import { FeatureGate, PlanBilling } from '../../components/PlanBilling';
-import { daysUntil, featurePlan } from '../../lib/billing';
+import { featurePlan } from '../../lib/billing';
+import { isLapsed, planBanner as planBannerFor } from '../../lib/plan-state';
+import { todayIST } from '../../lib/payment-details';
 import {
   Unit,
   Bill,
@@ -201,14 +203,23 @@ export const SocietyDashboardPage: React.FC = () => {
   const [seeAll, setSeeAll] = useState(false);
   useEffect(() => { setSeeAll(false); }, [societyId]);
   const chooseMode = (m: WorkMode) => { setSeeAll(false); setWorkPick(m); if (societyId) saveWorkMode(societyId, m); };
+  // The Sahvaas plan (society_plan). A lapsed society (054: trial or renewal grace over, nothing paid) is view-only:
+  // reading, export and download stay, every create / edit control goes, and only Plan & billing still works.
+  const [plan, setPlan] = useState<SocietyPlan | null>(null);
+  const planLapsed = isLapsed(plan);
   // no committee row (the platform owner looking in): today's full view
   const canDoWork = !role || (mode.showSwitch ? workPick === 'work' : mode.canWork);
-  const viewOnly = !canDoWork;
-  const canDecide = !role || mode.canApprove;
+  const viewOnly = !canDoWork || planLapsed;
+  const canDecide = (!role || mode.canApprove) && !planLapsed;
   // plan, settings, approvals and payments follow the role, not the Approve / Work switch
   const canGovern = !role || roleCanGovern(role);
-  // the committee's simple Home: Secretary, Chairman, Treasurer and Society Admin, unless they chose Work or the whole society
-  const showCommitteeHome = Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && workPick === 'work') && !seeAll;
+  // what an approver may change outside Plan & billing: nothing while the plan has ended
+  const governWrites = canGovern && !planLapsed;
+  // the Accountant's books screens: closed too while the plan has ended
+  const keepsBooks = isAccountant && !planLapsed;
+  // the committee's simple Home: Secretary, Chairman, Treasurer and Society Admin, unless they chose Work or the whole
+  // society. A lapsed society has nothing to approve: approvers land on the dashboard, with the plan banner.
+  const showCommitteeHome = Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && workPick === 'work') && !seeAll && !planLapsed;
   const navMode: WorkMode = role && canDoWork ? 'work' : 'approve';
   // a Manager whose access ended or whose society is not on Basic / Pro sees only "Plan ended"
   const planEnded = isManager && managerValid === false;
@@ -228,7 +239,6 @@ export const SocietyDashboardPage: React.FC = () => {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [summary, setSummary] = useState<SocietySummary | null>(null);
-  const [plan, setPlan] = useState<SocietyPlan | null>(null);
   const [approvalsCount, setApprovalsCount] = useState(0);
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -283,12 +293,8 @@ export const SocietyDashboardPage: React.FC = () => {
     loadPlan();
   }, [loadPlan]);
 
-  const trialLeft = plan?.in_trial && plan.plan_code === 'trial' ? daysUntil(plan.trial_ends_on) : null;
-  const planBanner = !plan ? null
-    : plan.status === 'past_due' ? { tone: 'rose', text: `Sahvaas renewal is unpaid — the society moves to the Free plan on ${plan.open_invoice?.moves_to_free_on ?? 'soon'}.` }
-    : trialLeft != null && trialLeft <= 7 ? { tone: 'sky', text: `Free trial ends in ${trialLeft} day${trialLeft === 1 ? '' : 's'}. After that you move to Free: residents see a few local offers and Pro tools (GSTR-2B, TDS register, bank statement match, Tally export) lock. Choose Basic to stay ad-free, or Pro to keep them.` }
-    : !plan.in_trial && plan.paid_plan_code === 'free' ? { tone: 'amber', text: 'You are on the Free plan — residents see a few local offers. Choose Basic to remove them.' }
-    : null;
+  // plan ended, renewal unpaid, or the trial's last week; "See plans →" only for those who can choose a plan
+  const planBanner = planBannerFor(plan, todayIST(), canGovern);
 
   const goTo = (tab: Tab) => {
     // "members" is a part of Flats & residents now
@@ -313,7 +319,8 @@ export const SocietyDashboardPage: React.FC = () => {
     if (NAV_ITEMS.some(item => item.id === tab)) goTo(tab);
   };
   // A notification about one item: the approver's Home opens it, a bill in Vendor bills is shown and highlighted
-  const homeFor = (pick: WorkMode) => Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && pick === 'work');
+  // (a lapsed society has no committee Home: the notification opens its screen)
+  const homeFor = (pick: WorkMode) => Boolean(role) && mode.landing === 'inbox' && !(mode.showSwitch && pick === 'work') && !planLapsed;
   const [pendingOpen, setPendingOpen] = useState<{ link: string; refId: string } | null>(null);
   const [focusBill, setFocusBill] = useState<string | null>(null);
   const [queued, setQueued] = useState<{ link: string; refId?: string | null; society: string } | null>(null);
@@ -556,20 +563,23 @@ export const SocietyDashboardPage: React.FC = () => {
             approving expenses and publishing notices need the Secretary, Treasurer, Chairman or Society Admin.
           </div>
         )}
-        {viewOnly && role !== undefined && role !== 'committee_member' && !mode.showSwitch && (
+        {!canDoWork && role !== undefined && role !== 'committee_member' && !mode.showSwitch && (
           <div role="note" className="mb-4 p-3 rounded-xl bg-warning-soft border border-warning/20 text-[13px] text-warning">
             <strong>View only.</strong> The society&apos;s Manager does the work here. You approve and pay; everything else is for viewing.
           </div>
         )}
         {showPeriod && <PeriodLine />}
-        {planBanner && activeTab !== 'plan' && (
-          <button onClick={() => { if (canGovern) goTo('plan'); }} className={cn('mb-4 w-full text-left p-3 rounded-xl border text-[13px] print:hidden', canGovern ? 'cursor-pointer' : 'cursor-default',
-            planBanner.tone === 'rose' ? 'bg-danger-soft border-danger/20 text-danger'
-              : planBanner.tone === 'sky' ? 'bg-info-soft border-info/20 text-info' : 'bg-warning-soft border-warning/20 text-warning',
-          )}>
-            {planBanner.text} {canGovern ? <span className="underline font-semibold">See plans →</span> : <span className="font-semibold">Ask the Secretary to upgrade</span>}
+        {planBanner && activeTab !== 'plan' && (planBanner.showLink ? (
+          <button type="button" onClick={() => goTo('plan')} className={cn('mb-4 w-full text-left p-3 rounded-xl border text-[13px] cursor-pointer print:hidden',
+            planBanner.tone === 'rose' ? 'bg-danger-soft border-danger/20 text-danger' : 'bg-info-soft border-info/20 text-info')}>
+            {planBanner.text} <span className="underline font-semibold">See plans →</span>
           </button>
-        )}
+        ) : (
+          <div role="note" className={cn('mb-4 p-3 rounded-xl border text-[13px] print:hidden',
+            planBanner.tone === 'rose' ? 'bg-danger-soft border-danger/20 text-danger' : 'bg-info-soft border-info/20 text-info')}>
+            {planBanner.text} <span className="font-semibold">Ask the Secretary to upgrade</span>
+          </div>
+        ))}
 
         {/* HOME */}
         {activeTab === 'home' && showCommitteeHome && activeSociety && (
@@ -579,7 +589,7 @@ export const SocietyDashboardPage: React.FC = () => {
         )}
         {activeTab === 'home' && !showCommitteeHome && (
           <div className="space-y-6">
-            {seeAll && mode.landing === 'inbox' && (
+            {seeAll && mode.landing === 'inbox' && !planLapsed && (
               <button type="button" onClick={() => setSeeAll(false)} className="min-h-11 text-brand font-semibold cursor-pointer print:hidden">← Back to what is waiting for you</button>
             )}
             <PageHeader
@@ -662,12 +672,12 @@ export const SocietyDashboardPage: React.FC = () => {
                 loading={loading}
                 onChanged={loadSocietyData}
                 canManage={!viewOnly}
-                canGovern={canGovern}
+                canGovern={governWrites}
               />
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}
-                canChooseAccountant={canGovern} canGovern={canGovern} canManage={!viewOnly} onGoPlan={canGovern ? () => goTo('plan') : undefined}
-                canChangeRoles={canChangeCommitteeRoles(role)} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
+                canChooseAccountant={governWrites} canGovern={governWrites} canManage={!viewOnly} onGoPlan={canGovern ? () => goTo('plan') : undefined}
+                canChangeRoles={canChangeCommitteeRoles(role) && !planLapsed} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
             )}
           </div>
         )}
@@ -690,17 +700,17 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* PAYMENTS */}
         {activeTab === 'payments' && activeSociety && (
-          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={units} onChanged={loadSocietyData} canVerify={!viewOnly || isAccountant} />
+          <PaymentsTab societyId={activeSociety.id} societyName={activeSociety.name} units={units} onChanged={loadSocietyData} canVerify={!viewOnly || keepsBooks} />
         )}
 
         {/* TAB 4: EXPENSES */}
         {activeTab === 'expenses' && activeSociety && (
-          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} canGovern={canGovern} focusId={focusBill} />
+          <ExpensesTab societyId={activeSociety.id} currentUserId={user?.id} expenses={expenses} onChanged={loadSocietyData} canManage={!viewOnly} canGovern={governWrites} focusId={focusBill} />
         )}
 
         {activeTab === 'assets' && activeSociety && (
           <FeatureGate plan={plan} feature="asset_register" label="The asset register" planName={featurePlan('asset_register')} onUpgrade={canGovern ? () => goTo('plan') : undefined}>
-            <AssetRegister societyId={activeSociety.id} canManage={isAccountant || !viewOnly} />
+            <AssetRegister societyId={activeSociety.id} canManage={keepsBooks || !viewOnly} />
           </FeatureGate>
         )}
 
@@ -730,12 +740,12 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* REQUESTS & NOCs (Phase 11A) */}
         {activeTab === 'requests' && activeSociety && (
-          <FlatRequests societyId={activeSociety.id} canManage={canGovern} />
+          <FlatRequests societyId={activeSociety.id} canManage={governWrites} />
         )}
 
         {/* DOCUMENTS */}
         {activeTab === 'documents' && activeSociety && (
-          <DocumentsVault societyId={activeSociety.id} canManage />
+          <DocumentsVault societyId={activeSociety.id} canManage={!planLapsed} />
         )}
 
         {/* REPORTS */}
@@ -757,10 +767,10 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {activeTab === 'audit' && activeSociety && (
           <div className="space-y-8">
-            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={isAccountant || !viewOnly} />
-            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(isAccountant || !viewOnly)} onOpenTab={t => goTo(t as Tab)}
+            <AdjustmentsPanel societyId={activeSociety.id} currentUserId={user?.id} canDecide={canDecide && navMode === 'approve'} canPropose={keepsBooks || !viewOnly} />
+            <YearClosePanel societyId={activeSociety.id} portal="society" readOnly={!(keepsBooks || !viewOnly)} onOpenTab={t => goTo(t as Tab)}
               currentTab="audit" />
-            <PriorYearEditor societyId={activeSociety.id} canEdit={isAccountant || !viewOnly} />
+            <PriorYearEditor societyId={activeSociety.id} canEdit={keepsBooks || !viewOnly} />
           </div>
         )}
 
@@ -776,19 +786,19 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {activeTab === 'bank' && activeSociety && (
           <FeatureGate plan={plan} feature="bank_match" label="Bank statement match" planName={featurePlan('bank_match')} onUpgrade={canGovern ? () => goTo('plan') : undefined}>
-            <BankReconciliation societyId={activeSociety.id} canManage={isAccountant || !viewOnly} canVerify={!viewOnly || isAccountant} canSetupAccounts={!isManager && navMode === 'approve'} />
+            <BankReconciliation societyId={activeSociety.id} canManage={keepsBooks || !viewOnly} canVerify={!viewOnly || keepsBooks} canSetupAccounts={!isManager && navMode === 'approve' && !planLapsed} />
           </FeatureGate>
         )}
 
         {/* ACCOUNTS (the Accountant only) */}
         {activeTab === 'ledgers' && activeSociety && isAccountant && (
           <div className="space-y-6">
-            <ChartOfAccounts societyId={activeSociety.id} canManage />
+            <ChartOfAccounts societyId={activeSociety.id} canManage={!planLapsed} />
             <PartyLedgers societyId={activeSociety.id} />
           </div>
         )}
-        {activeTab === 'billtypes' && activeSociety && isAccountant && <BillTypes societyId={activeSociety.id} canManage />}
-        {activeTab === 'opening' && activeSociety && isAccountant && <OpeningBalanceEditor societyId={activeSociety.id} canManage />}
+        {activeTab === 'billtypes' && activeSociety && isAccountant && <BillTypes societyId={activeSociety.id} canManage={!planLapsed} />}
+        {activeTab === 'opening' && activeSociety && isAccountant && <OpeningBalanceEditor societyId={activeSociety.id} canManage={!planLapsed} />}
       </main>
       </div>
 
