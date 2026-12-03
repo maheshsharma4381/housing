@@ -1134,13 +1134,20 @@ ALTER TABLE adjustment_proposals DROP CONSTRAINT IF EXISTS adjustment_proposals_
 ALTER TABLE adjustment_proposals ADD CONSTRAINT adjustment_proposals_corrects_fy_end_check
     CHECK (kind <> 'prior_period' OR corrects_fy_end IS NOT NULL);
 
--- Prior Period Items (5950, under expenses), made on first use
+-- Prior Period Items (5950, under expenses), made on first use. A society that already has a ledger of that name
+-- (made by hand or by a books import; names are unique per society) gets it as 'Prior Period Items (Sahvaas)'.
 CREATE OR REPLACE FUNCTION public.ensure_prior_period_ledger(p_society_id UUID)
 RETURNS VOID AS $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM accounts WHERE society_id = p_society_id AND code = '5950') THEN
+        RETURN;
+    END IF;
     INSERT INTO accounts (society_id, code, name, type, group_id, is_system)
-    VALUES (p_society_id, '5950', 'Prior Period Items', 'expense', default_account_group(p_society_id, '5950', 'expense'), true)
-    ON CONFLICT (society_id, code) DO NOTHING;
+    VALUES (p_society_id, '5950',
+            CASE WHEN EXISTS (SELECT 1 FROM accounts WHERE society_id = p_society_id AND lower(name) = 'prior period items')
+                 THEN 'Prior Period Items (Sahvaas)' ELSE 'Prior Period Items' END,
+            'expense', default_account_group(p_society_id, '5950', 'expense'), true)
+    ON CONFLICT DO NOTHING;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.ensure_prior_period_ledger(UUID) FROM PUBLIC, anon, authenticated;
@@ -1149,7 +1156,8 @@ REVOKE ALL ON FUNCTION public.ensure_prior_period_ledger(UUID) FROM PUBLIC, anon
 -- C2. PROPOSING A PRIOR PERIOD ITEM
 -- ============================================================================
 -- Whoever may propose an adjustment (committee, CA, Accountant, Manager) proposes it: a locked year it corrects (a
--- 31 March on or before the lock), dated in the first open year (not after today), with Prior Period Items and
+-- 31 March on or before the lock), dated in the first open year (not after today; after an approved books import's
+-- cut-off), with Prior Period Items and
 -- balance-sheet ledgers only. The committee decides it in decide_adjustment, like a journal.
 CREATE OR REPLACE FUNCTION public.propose_prior_period(p_society_id UUID, p_corrects_fy_end DATE, p_entry_date DATE,
                                                        p_reason TEXT, p_lines JSONB)
@@ -1157,6 +1165,7 @@ RETURNS JSONB AS $$
 DECLARE
     v_lock DATE;
     v_open_end DATE;
+    v_import_as_of DATE;
     v_lines JSONB;
     v_id UUID;
     v_number TEXT;
@@ -1175,6 +1184,13 @@ BEGIN
     v_open_end := fy_end_of(v_lock + 1);
     IF p_entry_date IS NULL OR p_entry_date < v_lock + 1 OR p_entry_date > v_open_end OR p_entry_date > ist_today() THEN
         RAISE EXCEPTION 'Date it in %, the first open year', fy_label_of(v_open_end);
+    END IF;
+    -- the lock trigger refuses it on or before an approved books import's cut-off: say so now, not at approval
+    SELECT b.as_of INTO v_import_as_of FROM book_imports b
+    WHERE b.society_id = p_society_id AND b.status = 'approved';
+    IF v_import_as_of IS NOT NULL AND p_entry_date <= v_import_as_of THEN
+        RAISE EXCEPTION 'The books up to % came from the import: date this entry after %, or correct the imported voucher',
+            to_char(v_import_as_of, 'DD Mon YYYY'), to_char(v_import_as_of, 'DD Mon YYYY');
     END IF;
     IF length(trim(coalesce(p_reason, ''))) < 5 THEN
         RAISE EXCEPTION 'Explain the adjustment (at least a few words)';
@@ -1303,3 +1319,25 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.trg_notify_adjustment_decided() FROM PUBLIC, anon, authenticated;
+
+-- from 028_assets_and_banks.sql; + a bill type never points to Prior Period Items (vendor bills would post into it)
+CREATE OR REPLACE FUNCTION public.trg_bill_type_ledger()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.society_id IS NOT NULL AND NEW.is_active AND NEW.account_code = '5950' THEN
+        RAISE EXCEPTION 'Prior Period Items is only for prior period corrections.';
+    END IF;
+    IF NEW.society_id IS NOT NULL AND NEW.is_active AND NOT EXISTS (
+        SELECT 1 FROM accounts
+        WHERE society_id = NEW.society_id AND code = NEW.account_code AND type = 'expense' AND is_active
+    ) THEN
+        RAISE EXCEPTION 'A bill type can only point to an active expense ledger';
+    END IF;
+    IF NEW.society_id IS NOT NULL AND NEW.is_active AND NEW.asset_account_code IS NOT NULL
+       AND NOT is_asset_ledger(NEW.society_id, NEW.asset_account_code) THEN
+        RAISE EXCEPTION 'Choose a fixed-asset ledger for the asset suggestion';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_bill_type_ledger() FROM PUBLIC, anon, authenticated;

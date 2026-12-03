@@ -192,3 +192,42 @@ test('a waiting prior period item keeps "No decision pending" Open', async () =>
   const decisions = c.items.find((i) => i.key === 'decisions');
   assert.deepEqual([decisions.state, decisions.count], ['open', 1]);
 });
+
+// Review fixes
+test('a society that already has a ledger named Prior Period Items gets 5950 as "Prior Period Items (Sahvaas)"', async () => {
+  const A = await society('Named Heights');
+  const group = (await db.query(`SELECT id FROM account_groups WHERE society_id=$1 AND system_key='expenses'`, [A.s])).rows[0].id;
+  const own = await val(A.manager, `SELECT public.create_ledger($1,$2,'Prior Period Items')`, [A.s, group]);
+  const r = await propose(A.manager, A.s, '2025-03-31', '2025-06-01', 'Missed bill found late', PP(300));
+  assert.equal((await proposal(r.id)).kind, 'prior_period');
+  const ledgers = (await db.query(`SELECT code, name, is_system FROM accounts WHERE society_id=$1 AND code IN ($2,'5950') ORDER BY is_system`,
+    [A.s, own])).rows;
+  assert.deepEqual(ledgers, [
+    { code: own, name: 'Prior Period Items', is_system: false },
+    { code: '5950', name: 'Prior Period Items (Sahvaas)', is_system: true },
+  ]);
+  // made once: a second proposal leaves it as it is
+  await propose(A.manager, A.s, '2025-03-31', '2025-07-01', 'Another missed bill', PP(200));
+  assert.equal(Number((await db.query(`SELECT count(*) FROM accounts WHERE society_id=$1 AND code='5950'`, [A.s])).rows[0].count), 1);
+});
+
+test('a bill type cannot point to Prior Period Items', async () => {
+  const A = await society('Bill Type Heights');
+  await propose(A.manager, A.s, '2025-03-31', '2025-06-01', 'Makes the ledger exist', PP(100));
+  await assert.rejects(val(A.manager, 'SELECT public.set_bill_type($1,$2,$3,$4,$5)', [A.s, 'repairs', 'Repairs', '5950', 'contract']),
+    /Prior Period Items is only for prior period corrections\./);
+  assert.equal(await val(A.manager, 'SELECT public.set_bill_type($1,$2,$3,$4,$5)', [A.s, 'repairs', 'Repairs', '5900', 'contract']),
+    'repairs');
+});
+
+test('refused on or before an approved books import\'s cut-off', async () => {
+  const A = await society('Import Heights');
+  await db.query(`INSERT INTO book_imports (society_id, status, as_of, fy_start) VALUES ($1,'approved','2025-09-30','2025-04-01')`, [A.s]);
+  const cutOff = /The books up to 30 Sep 2025 came from the import: date this entry after 30 Sep 2025, or correct the imported voucher/;
+  await assert.rejects(propose(A.manager, A.s, '2025-03-31', '2025-06-01', 'Missed bill found late', PP(100)), cutOff);
+  await assert.rejects(propose(A.manager, A.s, '2025-03-31', '2025-09-30', 'Missed bill found late', PP(100)), cutOff);
+  assert.equal(Number((await db.query(`SELECT count(*) FROM adjustment_proposals WHERE society_id=$1`, [A.s])).rows[0].count), 0);
+  const r = await propose(A.manager, A.s, '2025-03-31', '2025-10-01', 'Missed bill found late', PP(100));
+  assert.equal((await decide(A.treasurer, r.id)).status, 'approved');
+  assert.equal((await journalsFor(r.id))[0].entry_date, '2025-10-01');
+});
