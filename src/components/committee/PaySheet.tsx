@@ -67,7 +67,7 @@ export const PaySheet: React.FC<Props> = ({ societyId, item, onClose, onPaid }) 
   const [bank, setBank] = useState('');
   const [tdsLeft, setTdsLeft] = useState<number | null>(null);
   const [utr, setUtr] = useState('');
-  const guard = useEntryGuard(societyId);
+  const guard = useEntryGuard(societyId, { startToday: true });
   const [date, setDate] = useState(() => guard.defaultDate);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

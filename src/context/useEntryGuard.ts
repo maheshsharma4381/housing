@@ -12,7 +12,7 @@ const NO_LOCKS: Locks = { lockedUntil: null, importedUntil: null };
  * outside one (the committee simple Home) it reads the society's locks itself and defaults to today.
  * Until the locks load nothing is refused here: the database stays the backstop.
  */
-export function useEntryGuard(societyId: string): { check(date: string): string | null; defaultDate: string } {
+export function useEntryGuard(societyId: string, opts?: { startToday?: boolean }): { check(date: string): string | null; defaultDate: string } {
   const period = usePeriodOptional();
   const hasPeriod = !!period;
   const [own, setOwn] = useState<{ societyId: string; locks: Locks } | null>(null);
@@ -28,6 +28,6 @@ export function useEntryGuard(societyId: string): { check(date: string): string 
 
   const locks = own && own.societyId === societyId ? own.locks : NO_LOCKS;
   const check = useCallback((date: string) => guardDate(date, locks), [locks]);
-  if (period) return { check: period.checkDate, defaultDate: period.defaultDate };
+  if (period) return { check: period.checkDate, defaultDate: opts?.startToday ? todayIST() : period.defaultDate };
   return { check, defaultDate: todayIST() };
 }

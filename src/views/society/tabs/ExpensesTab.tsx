@@ -14,6 +14,7 @@ import { VendorList } from '../../../components/VendorList';
 import { BillType, Expense, TdsSuggestion, ExpenseStatus, Vendor, VendorPayment } from '../../../types/database';
 import { ReceiptIndianRupee as Receipt, Loader2, CheckCircle2, XCircle, Banknote, Paperclip, ChevronDown, ChevronUp, Landmark, FileWarning, Store, X, Pencil, Send } from 'lucide-react';
 import { promptDialog } from '../../../components/ui/feedback';
+import { todayIST } from '../../../lib/payment-details';
 import { useEntryGuard } from '../../../context/useEntryGuard';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {
@@ -214,7 +215,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   const startPayment = (exp: Expense) => {
     if (paying?.id === exp.id) return setPaying(null);
     const tds = tdsLeft(exp);
-    setPaying({ id: exp.id, amount: outstanding(exp) - tds, tds, mode: 'neft', reference: '', date: guard.defaultDate, proof: null, bank: defaultBankId(banks, 'payment') ?? '' });
+    setPaying({ id: exp.id, amount: outstanding(exp) - tds, tds, mode: 'neft', reference: '', date: todayIST(), proof: null, bank: defaultBankId(banks, 'payment') ?? '' });
   };
 
   const recordPayment = async (exp: Expense) => {
