@@ -93,10 +93,10 @@ test('each Open item counts what is left', async () => {
     VALUES ($1,'FA-T1','CCTV','1500','2025-05-01',100000,15)`, [s]);
   // a bill with TDS approved and paid in the year: the TDS is still to be deposited
   const bill = await val(ids.manager, `INSERT INTO expenses (society_id, vendor_id, category, title, subtotal, tds_amount, tds_section,
-    tds_rate, invoice_number, invoice_date) VALUES ($1,$2,'security','Guards',40000,800,'194C',2,'EG-1','2025-09-01') RETURNING id`,
+    tds_rate, invoice_number, invoice_date) VALUES ($1,$2,'security','Guards',40000,800,'194C',2,'EG-1','2025-11-01') RETURNING id`,
   [s, ids.vendor]);
   await q(ids.secretary, 'SELECT public.decide_expense($1, true)', [bill]);
-  await q(ids.treasurer, `SELECT public.record_vendor_payment($1,39200,800,'neft','UTR1','2025-09-15')`, [bill]);
+  await q(ids.treasurer, `SELECT public.record_vendor_payment($1,39200,800,'neft','UTR1','2025-11-15')`, [bill]);
 
   let c = await checklist(ids.manager, s);
   assert.deepEqual(states(c), {
@@ -106,7 +106,7 @@ test('each Open item counts what is left', async () => {
   const counts = Object.fromEntries(c.items.map((i) => [i.key, [i.count, i.amount]]));
   assert.deepEqual(counts, {
     payments: [1, null], bank: [0, null], depreciation: [1, null], tds_deposit: [1, 800],
-    tds_returns: [4, null], vendor_bills: [1, null], decisions: [1, null],
+    tds_returns: [1, null], vendor_bills: [1, null], decisions: [1, null], // TDS deducted in Q3 only: Q3's return
   });
 
   // a submitted opening balance up to the year end is a decision too
@@ -165,13 +165,20 @@ test('Basic, or Pro without lines: the Manager confirms "Bank reconciled outside
   assert.equal(item(await checklist(mgr, s), 'bank').state, 'done');
 });
 
-test('TDS returns: four quarters make it Done; saving a quarter again edits it; refused once locked', async () => {
+test('TDS returns: the quarters with a deduction make it Done; saving a quarter again edits it; refused once locked', async () => {
   const s = ids.societyId;
   const filed = [[1, '2025-07-28'], [2, '2025-10-30'], [3, '2026-01-30'], [4, '2026-05-30']];
-  for (const [quarter, on] of filed) {
-    await saveReturn(ids.ca, s, quarter, on, `12345678901234${quarter}`, quarter === 1 ? `${s}/tds-returns/q1.pdf` : null);
-  }
+  const save = ([quarter, on]) => saveReturn(ids.ca, s, quarter, on, `12345678901234${quarter}`, quarter === 1 ? `${s}/tds-returns/q1.pdf` : null);
+  // TDS was deducted only in Q3: a nil Q1 return is optional and does not close the item
+  await save(filed[0]);
   let c = await checklist(ids.ca, s);
+  assert.deepEqual([item(c, 'tds_returns').state, item(c, 'tds_returns').count], ['open', 1]);
+  await save(filed[2]);
+  c = await checklist(ids.ca, s);
+  assert.deepEqual([item(c, 'tds_returns').state, item(c, 'tds_returns').count], ['done', 0]);
+  await save(filed[1]);
+  await save(filed[3]);
+  c = await checklist(ids.ca, s);
   assert.equal(item(c, 'tds_returns').state, 'done');
   assert.deepEqual(c.tds_returns.map((r) => [r.quarter, r.filed_on, r.ack_number, r.recorded_by]), [
     [1, '2025-07-28', '123456789012341', 'ca'], [2, '2025-10-30', '123456789012342', 'ca'],
@@ -187,6 +194,9 @@ test('TDS returns: four quarters make it Done; saving a quarter again edits it; 
   assert.deepEqual([c.tds_returns[1].ack_number, c.tds_returns[1].filed_on, c.tds_returns[1].recorded_by], ['AB12CD34', '2025-10-31', 'mgr']);
   const log = (await db.query(`SELECT count(*)::int n FROM audit_logs WHERE society_id=$1 AND action='tds_return.saved'`, [s])).rows[0].n;
   assert.equal(log, 5);
+  const edit = (await db.query(`SELECT old_value FROM audit_logs WHERE action='tds_return.saved' AND entity_id=$1 ORDER BY timestamp DESC LIMIT 1`,
+    [q2])).rows[0].old_value;
+  assert.deepEqual(edit, { filed_on: '2025-10-30', ack_number: '123456789012342', file_path: null, recorded_by: ids.ca });
 
   await assert.rejects(saveReturn(ids.ca, s, 1, '2025-06-01', '123456'), /The filing date must be after the quarter ends and not in the future/);
   await assert.rejects(saveReturn(ids.ca, s, 4, '2026-03-31', '123456'), /after the quarter ends/);
@@ -195,6 +205,7 @@ test('TDS returns: four quarters make it Done; saving a quarter again edits it; 
   await assert.rejects(saveReturn(ids.ca, s, 1, '2025-07-28', 'ab-12'), /Enter the acknowledgement number \(6 to 20 letters or digits\)/);
   await assert.rejects(saveReturn(ids.ca, s, 1, '2025-07-28', '123456', `${ids.other.s}/tds-returns/x.pdf`), /Attach a file of this society/);
   await assert.rejects(saveReturn(ids.ca, s, 1, '2025-07-28', '123456', `${s}/expenses/x.pdf`), /Attach a file of this society/);
+  await assert.rejects(saveReturn(ids.ca, s, 1, '2025-07-28', '123456', `${s}/tds-returns/`), /Attach a file of this society/);
   await assert.rejects(saveReturn(ids.ca, s, 1, '2025-07-28', '123456', `${s}/tds-returns/../../${ids.other.s}/x.pdf`),
     /Attach a file of this society/);
   await assert.rejects(saveReturn(ids.resident, s, 1, '2025-07-28', '123456'), /Only whoever keeps the books can do this/);
@@ -223,22 +234,43 @@ test('only the Secretary lets an Open item go, with a reason; it can be withdraw
   assert.equal(payments.state, 'let_go');
   assert.deepEqual([payments.let_go.id, payments.let_go.reason, payments.let_go.by], [id, reason, 'sec']);
   assert.ok(payments.let_go.at);
+  assert.deepEqual([payments.let_go.count, payments.let_go.amount], [1, null]);
   await assert.rejects(letGo(ids.secretary, 'payments', reason), /Only an open item can be let go/);
+
+  // one more payment waiting than was let go: Open again, the let-go still shown with its reason
+  await db.query(`INSERT INTO payments (society_id, unit_id, user_id, payment_number, amount, payment_method, transaction_reference_utr,
+    payment_date) VALUES ($1,$2,$3,'PAY-T3',1000,'upi','123456789013','2025-07-10')`, [s, ids.u101, ids.resident]);
+  c = await checklist(ids.manager, s);
+  assert.deepEqual([item(c, 'payments').state, item(c, 'payments').count, item(c, 'payments').let_go.id, item(c, 'payments').let_go.reason],
+    ['open', 2, id, reason]);
+
+  // a society admin is the Secretary too: lets it go again at the new count (the outgrown let-go is replaced)
+  const admin = await join(db, ids.secretary, s, 'adm@close.test', 'society_admin');
+  const id2 = await letGo(admin, 'payments', reason);
+  c = await checklist(ids.manager, s);
+  assert.deepEqual([item(c, 'payments').state, item(c, 'payments').let_go.id, item(c, 'payments').let_go.by, item(c, 'payments').let_go.count],
+    ['let_go', id2, 'adm', 2]);
   assert.equal((await db.query('SELECT public.year_end_open_labels($1,$2) AS l', [s, FY])).rows[0].l,
     'Depreciation posted, TDS deposited, No vendor bill stuck, No decision pending');
   await assert.rejects(q(ids.secretary, 'SELECT public.year_end_open_labels($1,$2)', [s, FY]), /permission denied/);
   await assert.rejects(q(ids.secretary, 'SELECT * FROM public.year_end_items($1,$2)', [s, FY]), /permission denied/);
 
-  await assert.rejects(q(ids.treasurer, 'SELECT public.withdraw_let_go($1)', [id]), /Only the Secretary/);
-  await q(ids.secretary, 'SELECT public.withdraw_let_go($1)', [id]);
+  await assert.rejects(q(ids.other.sec, 'SELECT public.withdraw_let_go($1)', [id2]), /Let-go not found/);
+  await assert.rejects(q(ids.treasurer, 'SELECT public.withdraw_let_go($1)', [id2]), /Only the Secretary/);
+  await q(ids.secretary, 'SELECT public.withdraw_let_go($1)', [id2]);
   c = await checklist(ids.manager, s);
   assert.deepEqual([item(c, 'payments').state, item(c, 'payments').let_go], ['open', null]);
+  await assert.rejects(q(ids.secretary, 'SELECT public.withdraw_let_go($1)', [id2]), /already withdrawn/);
   await assert.rejects(q(ids.secretary, 'SELECT public.withdraw_let_go($1)', [id]), /already withdrawn/);
 
   const log = (await db.query(`SELECT action, reason FROM audit_logs WHERE society_id=$1 AND action LIKE 'year_end.let_go%' ORDER BY timestamp`,
     [s])).rows;
-  assert.deepEqual(log.map((r) => r.action), ['year_end.let_go', 'year_end.let_go_withdrawn']);
+  assert.deepEqual(log.map((r) => r.action), ['year_end.let_go', 'year_end.let_go', 'year_end.let_go_withdrawn']);
   assert.equal(log[0].reason, reason);
+
+  // only a year that has ended can be let go
+  await assert.rejects(val(ids.secretary, `SELECT public.let_go_year_end_item($1,'2027-03-31','payments',$2)`, [s, reason]),
+    /A year can only be let go after 31 March\./);
 
   // every Open item let go: the checklist is clear
   const again = await letGo(ids.secretary, 'payments', reason);
@@ -281,16 +313,61 @@ test('the checklist is readable by the committee, the Manager, a CA with report 
   const c2 = await checklist(ids.other.sec, ids.other.s);
   assert.equal(c2.auditor, null);
   assert.equal(c2.can.mark, true);
+  // nor a revoked one
+  const gone = await createUser(db, 'gone@other.test');
+  await grantPro(db, ids.other.s, gone, 'auditor', ['view_expenses'], { status: 'revoked' });
+  await assert.rejects(checklist(gone, ids.other.s), /do not have access/);
+  assert.equal(await val(gone, 'SELECT public.is_society_auditor($1)', [ids.other.s]), false);
+  assert.equal((await checklist(ids.other.sec, ids.other.s)).auditor, null);
 
   // the tables: readable by those who read the checklist, written only through the functions
   assert.equal((await q(ids.treasurer, 'SELECT * FROM tds_returns WHERE society_id=$1', [s])).length, 4);
-  assert.equal((await q(auditor, 'SELECT * FROM year_end_let_goes WHERE society_id=$1', [s])).length, 6);
+  assert.equal((await q(auditor, 'SELECT * FROM year_end_let_goes WHERE society_id=$1', [s])).length, 7);
   assert.equal((await q(ids.resident, 'SELECT * FROM tds_returns WHERE society_id=$1', [s])).length, 0);
   assert.equal((await q(ids.other.res,'SELECT * FROM year_end_bank_confirmations')).length, 0);
   await assert.rejects(q(ids.manager, `INSERT INTO year_end_bank_confirmations (society_id, fy_end, confirmed_by) VALUES ($1,'2025-03-31',$2)`,
     [s, ids.manager]), /row-level security/);
   await assert.rejects(q(ids.manager, `INSERT INTO tds_returns (society_id, fy_end, quarter, filed_on, ack_number)
     VALUES ($1,'2025-03-31',1,'2024-07-30','123456')`, [s]), /row-level security/);
+});
+
+test('TDS deposited: March TDS deposited by 30 April is Done; an old unpaid balance keeps it Open; a let-go holds only up to its amount', async () => {
+  const sec = await createUser(db, 'sec@tax.test');
+  const s = await newSociety(db, sec, 'sec@tax.test', 'Tax Heights');
+  await setPlan(db, s, 'pro');
+  const post = (date, lines) => db.query(`SELECT public.post_journal($1,$2,'test.tds',gen_random_uuid(),'TDS test',$3)`,
+    [s, date, JSON.stringify(lines)]);
+  const deduct = (date, amount) => post(date, [{ code: '5100', amount }, { code: '2200', amount: -amount }]);
+  const deposit = (date, amount) => post(date, [{ code: '2200', amount }, { code: '1000', amount: -amount }]);
+  const tds = async () => {
+    const c = await checklist(sec, s);
+    const [d, r] = [item(c, 'tds_deposit'), item(c, 'tds_returns')];
+    return [d.state, d.amount, r.state, r.count];
+  };
+
+  assert.deepEqual(await tds(), ['not_needed', null, 'not_needed', 0]);
+  // TDS deducted the year before and never deposited: Open, though nothing was deducted this year
+  await deduct('2024-10-01', 500);
+  assert.deepEqual(await tds(), ['open', 500, 'not_needed', 0]);
+  await deposit('2025-06-01', 500);
+  assert.deepEqual(await tds(), ['not_needed', null, 'not_needed', 0]);
+
+  // March TDS is due by 30 April
+  await deduct('2026-03-10', 300);
+  assert.deepEqual(await tds(), ['open', 300, 'open', 1]);
+  const lg = await val(sec, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [s, FY, 'tds_deposit', 'Challan paid, bank entry missing']);
+  assert.equal((await tds())[0], 'let_go');
+  // more TDS than was let go: Open again
+  await deduct('2026-03-20', 100);
+  assert.deepEqual(await tds(), ['open', 400, 'open', 1]);
+  assert.deepEqual(item(await checklist(sec, s), 'tds_deposit').let_go.id, lg);
+  // deposited in May is too late to count
+  await deposit('2026-05-02', 50);
+  assert.deepEqual(await tds(), ['open', 400, 'open', 1]);
+  await deposit('2026-04-20', 400);
+  assert.deepEqual(await tds(), ['done', null, 'open', 1]);
+  await val(sec, 'SELECT public.save_tds_return($1,$2,4,$3,$4)', [s, FY, '2026-05-15', 'Q4ACK123']);
+  assert.deepEqual(await tds(), ['done', null, 'done', 0]);
 });
 
 test('053 runs again without harm', async () => {

@@ -29627,7 +29627,8 @@ DROP POLICY IF EXISTS year_end_bank_confirmations_select ON year_end_bank_confir
 CREATE POLICY year_end_bank_confirmations_select ON year_end_bank_confirmations
     FOR SELECT USING (can_view_financials(society_id) OR is_society_auditor(society_id));
 
--- The Secretary lets an Open item go with a reason; withdrawn rows stay for the record
+-- The Secretary lets an Open item go with a reason; withdrawn rows stay for the record. open_count / amount are the
+-- item's figures when let go: it stays Let go only while the item has not grown beyond them.
 CREATE TABLE IF NOT EXISTS year_end_let_goes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     society_id UUID NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
@@ -29635,11 +29636,16 @@ CREATE TABLE IF NOT EXISTS year_end_let_goes (
     item_key VARCHAR(16) NOT NULL CHECK (item_key IN
         ('payments', 'bank', 'depreciation', 'tds_deposit', 'tds_returns', 'vendor_bills', 'decisions')),
     reason TEXT NOT NULL CHECK (length(trim(reason)) >= 10),
+    open_count INT NOT NULL DEFAULT 0,
+    amount NUMERIC(14,2),
     let_go_by UUID REFERENCES profiles(id),
     let_go_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
     withdrawn_by UUID REFERENCES profiles(id),
     withdrawn_at TIMESTAMPTZ
 );
+-- (a database that ran the first draft of this file)
+ALTER TABLE year_end_let_goes ADD COLUMN IF NOT EXISTS open_count INT NOT NULL DEFAULT 0;
+ALTER TABLE year_end_let_goes ADD COLUMN IF NOT EXISTS amount NUMERIC(14,2);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_year_end_let_go_active
     ON year_end_let_goes (society_id, fy_end, item_key) WHERE withdrawn_at IS NULL;
 ALTER TABLE year_end_let_goes ENABLE ROW LEVEL SECURITY;
@@ -29650,18 +29656,31 @@ CREATE POLICY year_end_let_goes_select ON year_end_let_goes
 -- ============================================================================
 -- A3. THE CHECKLIST
 -- ============================================================================
--- One row per item, in the order shown. state: done | open | not_needed | let_go (an Open item with an active let-go)
+-- An active let-go (its stored {count, amount}) still covers an Open item with these figures
+CREATE OR REPLACE FUNCTION public.year_end_let_go_holds(p_let JSONB, p_count INT, p_amount NUMERIC)
+RETURNS BOOLEAN AS $$
+    SELECT p_let IS NOT NULL
+       AND p_count <= (p_let ->> 'count')::int
+       AND (p_amount IS NULL OR p_let ->> 'amount' IS NULL OR p_amount <= (p_let ->> 'amount')::numeric + 0.005)
+$$ LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.year_end_let_go_holds(JSONB, INT, NUMERIC) FROM PUBLIC, anon, authenticated;
+
+-- One row per item, in the order shown. state: done | open | not_needed | let_go (an Open item with an active let-go
+-- that it has not outgrown)
 CREATE OR REPLACE FUNCTION public.year_end_items(p_society_id UUID, p_fy_end DATE)
 RETURNS TABLE (item_key TEXT, state TEXT, open_count INT, amount NUMERIC) AS $$
 DECLARE
     v_start DATE := fy_start_of(p_fy_end);
     v_n INT;
     v_lines INT;
-    v_tds_needed BOOLEAN;
+    v_deducted BOOLEAN;
     v_payable NUMERIC;
-    v_let TEXT[];
+    v_april NUMERIC;
+    v_due NUMERIC;
+    v_let JSONB;
 BEGIN
-    SELECT coalesce(array_agg(l.item_key::text), '{}') INTO v_let FROM year_end_let_goes l
+    SELECT coalesce(jsonb_object_agg(l.item_key, jsonb_build_object('count', l.open_count, 'amount', l.amount)), '{}'::jsonb)
+    INTO v_let FROM year_end_let_goes l
     WHERE l.society_id = p_society_id AND l.fy_end = p_fy_end AND l.withdrawn_at IS NULL;
 
     -- 1. Payments verified (a cheque waiting to clear is pending_verification too)
@@ -29669,7 +29688,7 @@ BEGIN
     WHERE p.society_id = p_society_id AND p.payment_date BETWEEN v_start AND p_fy_end AND p.status = 'pending_verification';
     item_key := 'payments'; open_count := v_n; amount := NULL;
     state := CASE WHEN v_n > 0 THEN 'open' ELSE 'done' END;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
     -- 2. Bank reconciled: statement lines on a plan with bank match, else the manual confirmation
@@ -29684,7 +29703,7 @@ BEGIN
         state := CASE WHEN EXISTS (SELECT 1 FROM year_end_bank_confirmations c
                                    WHERE c.society_id = p_society_id AND c.fy_end = p_fy_end) THEN 'done' ELSE 'open' END;
     END IF;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
     -- 3. Depreciation posted
@@ -29698,39 +29717,47 @@ BEGIN
     ELSE
         open_count := 1; state := 'open';
     END IF;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
-    -- 4. TDS deposited: TDS Payable (2200) nil at 31 March; not needed when no TDS was credited in the year
-    v_tds_needed := EXISTS (SELECT 1 FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
-                            WHERE l.society_id = p_society_id AND a.code = '2200' AND l.amount < 0
-                              AND l.date BETWEEN v_start AND p_fy_end);
+    -- 4. TDS deposited: TDS Payable (2200) at 31 March, less what was deposited by 30 April (March TDS is due then), is
+    --    nil. Open whenever it is not, even with no deduction this year; Not needed when nil and nothing was deducted.
+    v_deducted := EXISTS (SELECT 1 FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+                          WHERE l.society_id = p_society_id AND a.code = '2200' AND l.amount < 0
+                            AND l.date BETWEEN v_start AND p_fy_end);
+    SELECT -coalesce(sum(l.amount), 0) INTO v_payable
+    FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+    WHERE l.society_id = p_society_id AND a.code = '2200' AND l.date <= p_fy_end;
+    SELECT coalesce(sum(l.amount), 0) INTO v_april
+    FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+    WHERE l.society_id = p_society_id AND a.code = '2200' AND l.amount > 0 AND l.date BETWEEN p_fy_end + 1 AND p_fy_end + 30;
+    -- April deposits count only up to what was payable at 31 March (the rest pays April's own TDS)
+    v_due := v_payable - least(v_april, greatest(v_payable, 0));
     item_key := 'tds_deposit';
-    IF NOT v_tds_needed THEN
-        open_count := 0; amount := NULL; state := 'not_needed';
+    IF abs(v_due) >= 0.005 THEN
+        open_count := 1; amount := v_due; state := 'open';
     ELSE
-        SELECT -coalesce(sum(l.amount), 0) INTO v_payable
-        FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
-        WHERE l.society_id = p_society_id AND a.code = '2200' AND l.date <= p_fy_end;
-        IF abs(v_payable) < 0.005 THEN
-            open_count := 0; amount := NULL; state := 'done';
-        ELSE
-            open_count := 1; amount := v_payable; state := 'open';
-        END IF;
+        open_count := 0; amount := NULL; state := CASE WHEN v_deducted THEN 'done' ELSE 'not_needed' END;
     END IF;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
-    -- 5. TDS returns filed: the four quarters' 26Q
+    -- 5. TDS returns filed: a 26Q for each quarter of the year in which TDS was deducted (a nil return is optional)
     item_key := 'tds_returns'; amount := NULL;
-    IF NOT v_tds_needed THEN
+    IF NOT v_deducted THEN
         open_count := 0; state := 'not_needed';
     ELSE
-        SELECT 4 - count(*) INTO v_n FROM tds_returns t WHERE t.society_id = p_society_id AND t.fy_end = p_fy_end;
-        open_count := greatest(v_n, 0);
+        SELECT count(*) INTO v_n FROM (
+            SELECT DISTINCT ((extract(month FROM l.date)::int + 8) % 12) / 3 + 1 AS quarter
+            FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+            WHERE l.society_id = p_society_id AND a.code = '2200' AND l.amount < 0 AND l.date BETWEEN v_start AND p_fy_end
+        ) d
+        WHERE NOT EXISTS (SELECT 1 FROM tds_returns t
+                          WHERE t.society_id = p_society_id AND t.fy_end = p_fy_end AND t.quarter = d.quarter);
+        open_count := v_n;
         state := CASE WHEN v_n > 0 THEN 'open' ELSE 'done' END;
     END IF;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
     -- 6. No vendor bill stuck in approval: waiting or rejected (approved and unpaid are the year's creditors, fine)
@@ -29740,7 +29767,7 @@ BEGIN
       AND e.status IN ('pending_approval', 'rejected');
     item_key := 'vendor_bills'; open_count := v_n; amount := NULL;
     state := CASE WHEN v_n > 0 THEN 'open' ELSE 'done' END;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 
     -- 7. No decision pending: adjustments dated in or before the year, and a submitted opening balance
@@ -29752,7 +29779,7 @@ BEGIN
     END IF;
     item_key := 'decisions'; open_count := v_n; amount := NULL;
     state := CASE WHEN v_n > 0 THEN 'open' ELSE 'done' END;
-    IF state = 'open' AND item_key = ANY(v_let) THEN state := 'let_go'; END IF;
+    IF state = 'open' AND year_end_let_go_holds(v_let -> item_key, open_count, amount) THEN state := 'let_go'; END IF;
     RETURN NEXT;
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
@@ -29796,7 +29823,8 @@ BEGIN
     SELECT jsonb_agg(jsonb_build_object(
                'key', s.item_key, 'state', s.state, 'count', s.open_count, 'amount', s.amount,
                'let_go', CASE WHEN l.id IS NULL THEN NULL ELSE
-                   jsonb_build_object('id', l.id, 'reason', l.reason, 'by', p.full_name, 'at', l.let_go_at) END
+                   jsonb_build_object('id', l.id, 'reason', l.reason, 'by', p.full_name, 'at', l.let_go_at,
+                                      'count', l.open_count, 'amount', l.amount) END
            ) ORDER BY s.n)
     INTO v_items
     FROM year_end_items(p_society_id, p_fy_end) WITH ORDINALITY AS s(item_key, state, open_count, amount, n)
@@ -29886,7 +29914,7 @@ BEGIN
     IF v_ack !~ '^[A-Za-z0-9]{6,20}$' THEN
         RAISE EXCEPTION 'Enter the acknowledgement number (6 to 20 letters or digits)';
     END IF;
-    IF v_path IS NOT NULL AND (v_path NOT LIKE p_society_id::text || '/tds-returns/%' OR v_path LIKE '%..%') THEN
+    IF v_path IS NOT NULL AND (v_path NOT LIKE p_society_id::text || '/tds-returns/_%' OR v_path LIKE '%..%') THEN
         RAISE EXCEPTION 'Attach a file of this society';
     END IF;
 
@@ -29901,7 +29929,8 @@ BEGIN
     INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, old_value, new_value)
     VALUES (p_society_id, auth.uid(), 'tds_return.saved', 'tds_return', v_id::text,
             CASE WHEN v_old.id IS NULL THEN NULL ELSE jsonb_build_object(
-                'filed_on', v_old.filed_on, 'ack_number', v_old.ack_number, 'file_path', v_old.file_path) END,
+                'filed_on', v_old.filed_on, 'ack_number', v_old.ack_number, 'file_path', v_old.file_path,
+                'recorded_by', v_old.recorded_by) END,
             jsonb_build_object('fy_end', p_fy_end, 'quarter', p_quarter, 'form', '26Q', 'filed_on', p_filed_on,
                                'ack_number', v_ack, 'file_path', v_path));
     RETURN v_id;
@@ -29947,22 +29976,30 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.set_bank_reconciled(UUID, DATE, BOOLEAN) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.set_bank_reconciled(UUID, DATE, BOOLEAN) TO authenticated;
 
--- The Secretary lets an Open item go with a written reason
+-- The Secretary lets an Open item of an ended year go with a written reason, at its current count / amount. An
+-- active let-go the item has outgrown is replaced.
 CREATE OR REPLACE FUNCTION public.let_go_year_end_item(p_society_id UUID, p_fy_end DATE, p_item TEXT, p_reason TEXT)
 RETURNS UUID AS $$
 DECLARE
     v_state TEXT;
+    v_count INT;
+    v_amount NUMERIC;
     v_reason TEXT := trim(coalesce(p_reason, ''));
+    v_old UUID;
     v_id UUID;
 BEGIN
     IF NOT is_society_secretary(p_society_id) THEN
         RAISE EXCEPTION 'Only the Secretary can let an item go';
     END IF;
     PERFORM year_end_require_open_fy(p_society_id, p_fy_end);
+    IF p_fy_end >= ist_today() THEN
+        RAISE EXCEPTION 'A year can only be let go after 31 March.';
+    END IF;
     IF p_item IS NULL OR p_item NOT IN ('payments', 'bank', 'depreciation', 'tds_deposit', 'tds_returns', 'vendor_bills', 'decisions') THEN
         RAISE EXCEPTION 'Unknown checklist item';
     END IF;
-    SELECT s.state INTO v_state FROM year_end_items(p_society_id, p_fy_end) s WHERE s.item_key = p_item;
+    SELECT s.state, s.open_count, s.amount INTO v_state, v_count, v_amount
+    FROM year_end_items(p_society_id, p_fy_end) s WHERE s.item_key = p_item;
     IF v_state IS DISTINCT FROM 'open' THEN
         RAISE EXCEPTION 'Only an open item can be let go';
     END IF;
@@ -29970,13 +30007,17 @@ BEGIN
         RAISE EXCEPTION 'Write why (at least 10 characters)';
     END IF;
 
-    INSERT INTO year_end_let_goes (society_id, fy_end, item_key, reason, let_go_by)
-    VALUES (p_society_id, p_fy_end, p_item, v_reason, auth.uid())
+    UPDATE year_end_let_goes SET withdrawn_by = auth.uid(), withdrawn_at = timezone('utc'::text, now())
+    WHERE society_id = p_society_id AND fy_end = p_fy_end AND item_key = p_item AND withdrawn_at IS NULL
+    RETURNING id INTO v_old;
+    INSERT INTO year_end_let_goes (society_id, fy_end, item_key, reason, open_count, amount, let_go_by)
+    VALUES (p_society_id, p_fy_end, p_item, v_reason, v_count, v_amount, auth.uid())
     RETURNING id INTO v_id;
 
     INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value, reason)
     VALUES (p_society_id, auth.uid(), 'year_end.let_go', 'year_end_let_go', v_id::text,
-            jsonb_build_object('fy_end', p_fy_end, 'item', p_item), v_reason);
+            jsonb_build_object('fy_end', p_fy_end, 'item', p_item, 'count', v_count, 'amount', v_amount, 'replaces', v_old),
+            v_reason);
     RETURN v_id;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
