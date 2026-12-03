@@ -1,4 +1,5 @@
 // 015: trial, quotes, overrides, invoices, gateway / NEFT payments, lifecycle and plan features.
+// 054: no Free plan — after the trial or an unpaid renewal the society is view-only until a plan is paid.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, createUser, asUser } from './harness.mjs';
@@ -13,6 +14,7 @@ const asAnon = (sql, params = []) => db.transaction(async (tx) => {
   await tx.exec('SET LOCAL ROLE anon');
   return (await tx.query(sql, params)).rows;
 });
+const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
 const iso = (d) => new Date(d).toISOString().slice(0, 10);
 const addDays = (d, n) => iso(new Date(new Date(d).getTime() + n * 86400000));
 // Postgres date + interval 'N months': the day is kept, or clamped to the last day of a shorter month
@@ -77,7 +79,7 @@ test('quotes: per flat, 10 months for a year, minimum 20 flats, 18% GST', async 
   assert.equal(Number((await quote(ids.A.admin, ids.A.id, 'pro', 'annual')).taxable), 5760);
   const small = await quote(ids.B.admin, ids.B.id, 'basic', 'monthly');
   assert.deepEqual([small.units, small.billable_units, Number(small.taxable)], [5, 20, 200], 'minimum 20 billable flats');
-  assert.equal(Number((await quote(ids.B.admin, ids.B.id, 'free', 'annual')).total), 0);
+  await assert.rejects(quote(ids.B.admin, ids.B.id, 'free', 'annual'), /Unknown plan free/, '054: no Free plan');
   await assert.rejects(quote(ids.resident, ids.A.id, 'basic', 'annual'), /Only the society committee/);
 });
 
@@ -127,24 +129,24 @@ test('NEFT payments are marked by the platform admin; free months extend the per
   assert.equal((await sub(ids.B.id)).tier_code, 'basic');
 });
 
-test('plans: Free and Basic differ only in ads and the Manager; Pro has the Manager too', async () => {
+test('plans: Basic and Pro; Free stays in the table, inactive', async () => {
   const rows = Object.fromEntries((await db.query(
-    `SELECT tier_code, feature_keys, features_included, description, show_ads FROM subscription_plans WHERE tier_code IN ('free','basic','pro')`
+    `SELECT tier_code, is_active, feature_keys, features_included, description, show_ads FROM subscription_plans WHERE tier_code IN ('free','basic','pro')`
   )).rows.map((p) => [p.tier_code, p]));
-  assert.deepEqual(rows.free.feature_keys, ['ca_portal', 'asset_register']);
+  assert.equal(rows.free.is_active, false, '054: kept only for history');
+  assert.deepEqual([rows.basic.is_active, rows.pro.is_active], [true, true]);
   // 052: a Manager is a Basic / Pro feature
   assert.deepEqual(rows.basic.feature_keys, ['ca_portal', 'asset_register', 'manager']);
-  assert.deepEqual([rows.free.show_ads, rows.basic.show_ads], [true, false]);
-  assert.deepEqual(rows.free.features_included, ['Billing & UPI collection', 'Receipts', 'Notices & tickets', 'Double-entry books', 'CA & auditor portal', 'Asset register & depreciation']);
-  assert.equal(rows.free.description, 'Everything to run the society, including the CA portal. Residents see a few local offers.');
-  assert.deepEqual(rows.basic.features_included, ['Everything in Free', 'No ads']);
-  assert.equal(rows.basic.description, 'Everything in Free, without ads.');
+  assert.equal(rows.basic.show_ads, false);
+  assert.deepEqual(rows.basic.features_included, ['Billing & UPI collection', 'Receipts', 'Notices & tickets', 'Double-entry books',
+    'CA & auditor portal', 'Asset register & depreciation', 'Manager login (staff or agency)']);
+  assert.equal(rows.basic.description, 'Everything to run the society, including the CA portal.');
   assert.equal(rows.pro.feature_keys.length, 7);
   assert.ok(rows.pro.feature_keys.includes('manager'));
   assert.equal(rows.pro.features_included[0], 'Everything in Basic');
 });
 
-test('trial over without paying: Free keeps the CA portal and asset register, shows ads and locks Pro; Basic removes ads', async () => {
+test('trial over without paying: view-only; the CA still reads; Basic opens writes again', async () => {
   const C = ids.C;
   const ca = await createUser(db, 'ca@saas.test');
   const inv = (await q(C.admin, `INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at)
@@ -159,21 +161,24 @@ test('trial over without paying: Free keeps the CA portal and asset register, sh
   assert.ok(run.trials_ended >= 1);
 
   const plan = await val(C.admin, 'SELECT public.society_plan($1)', [C.id]);
-  assert.deepEqual([plan.plan_code, plan.show_ads, plan.features], ['free', true, ['ca_portal', 'asset_register']]);
-  assert.equal(await val(ca, 'SELECT count(*)::int FROM expenses'), 1, 'CA keeps access on Free');
-  await q(C.admin, `INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at)
-    VALUES ($1,'ca2@saas.test','ca','["view_reports"]',$2, now() + interval '7 days')`, [C.id, C.admin]);
-  assert.equal(await val(C.admin, `SELECT public.society_has_feature($1,'asset_register')`, [C.id]), true);
-  await q(C.admin, `SELECT public.add_existing_asset($1,'Old pump','1500','2020-01-01',10000,5000,'2025-04-01')`, [C.id]);
-  await assert.rejects(q(C.admin, `SELECT * FROM public.tds_register($1, current_date - 30, current_date)`, [C.id]),
-    /The TDS register is part of the Pro plan — upgrade under Plan & Billing/);
+  assert.deepEqual([plan.plan_code, plan.show_ads], ['lapsed', false]);
+  assert.equal(await val(ca, 'SELECT count(*)::int FROM expenses'), 1, 'the CA still reads (the last plan had the CA portal)');
+  const invite2 = `INSERT INTO professional_invites (society_id, invited_email, role, permissions, invited_by, expires_at)
+    VALUES ($1,'ca2@saas.test','ca','["view_reports"]',$2, now() + interval '7 days')`;
+  await assert.rejects(q(C.admin, invite2, [C.id, C.admin]), GUARD);
+  const oldPump = `SELECT public.add_existing_asset($1,'Old pump','1500','2020-01-01',10000,5000,'2025-04-01')`;
+  await assert.rejects(q(C.admin, oldPump, [C.id]), GUARD);
+  assert.ok(Array.isArray(await q(C.admin, `SELECT * FROM public.tds_register($1, current_date - 30, current_date)`, [C.id])),
+    'the TDS register still reads: the last plan (the trial) was Pro');
 
   const r = await val(C.admin, `SELECT public.choose_plan($1,'basic','annual')`, [C.id]);
   assert.equal(r.period_start, today, 'no trial left: the plan starts today');
   await q(ids.owner, `SELECT public.platform_mark_invoice_paid($1,'NEFT-C1')`, [r.invoice_id]);
   const basic = await val(C.admin, 'SELECT public.society_plan($1)', [C.id]);
-  assert.deepEqual([basic.plan_code, basic.show_ads], ['basic', false], 'Basic only removes ads');
+  assert.deepEqual([basic.plan_code, basic.status, basic.show_ads], ['basic', 'active', false]);
   assert.equal(await val(ca, 'SELECT count(*)::int FROM expenses'), 2, 'CA still sees everything (incl. the Sahvaas bill)');
+  await q(C.admin, invite2, [C.id, C.admin]);
+  await q(C.admin, oldPump, [C.id]);
   ids.ca = ca;
 });
 
@@ -213,7 +218,7 @@ test('who sees invoices and the billing overview', async () => {
   assert.equal(await val(ids.A.admin, 'SELECT count(*)::int FROM platform_secrets'), 0, 'secret hashes are not readable');
 });
 
-test('renewal invoice, grace period, move to Free, and paying the renewal brings the plan back', async () => {
+test('renewal invoice, grace period, the society becomes view-only, and paying the renewal brings the plan back', async () => {
   const A = ids.A;
   const end = (await sub(A.id)).pe;
   const runOn = (d) => val(ids.owner, 'SELECT public.run_subscription_lifecycle($1)', [d]);
@@ -231,9 +236,11 @@ test('renewal invoice, grace period, move to Free, and paying the renewal brings
   assert.deepEqual([(await sub(A.id)).tier_code, (await sub(A.id)).status], ['basic', 'past_due'], 'grace: still Basic');
   await runOn(addDays(renewDay, 31));
   const lapsed = await sub(A.id);
-  assert.deepEqual([lapsed.tier_code, lapsed.status, lapsed.pe], ['free', 'active', null]);
+  assert.deepEqual([lapsed.tier_code, lapsed.status, lapsed.pe], ['basic', 'lapsed', end]);
+  await assert.rejects(q(A.admin, 'SELECT public.bulk_upsert_units($1,$2)', [A.id, JSON.stringify([{ unit_number: '901' }])]), GUARD);
 
   await q(ids.owner, `SELECT public.platform_mark_invoice_paid($1,'LATE-NEFT')`, [ren[0].id]);
   const back = await sub(A.id);
-  assert.deepEqual([back.tier_code, back.ps], ['basic', addDays(end, 1)]);
+  assert.deepEqual([back.tier_code, back.status, back.ps], ['basic', 'active', addDays(end, 1)]);
+  await q(A.admin, 'SELECT public.bulk_upsert_units($1,$2)', [A.id, JSON.stringify([{ unit_number: '901' }])]);
 });

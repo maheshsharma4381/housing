@@ -13,6 +13,10 @@
 --      guarded. Features are off while lapsed; reading follows the last plan
 --      (society_can_view_feature), so the CA, the auditor and the TDS
 --      register still read.
+--   B. No Free plan: the trial (trial_days, 0 = none), then view-only until a
+--      plan is paid; an unpaid renewal is view-only after its grace. Free
+--      cannot be chosen (the row stays, inactive); Free societies get a fresh
+--      trial; paying (also through the gateway webhook) opens writes at once.
 -- Re-runnable.
 -- ============================================================================
 
@@ -497,3 +501,513 @@ END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION public.year_end_checklist(UUID, DATE) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.year_end_checklist(UUID, DATE) TO authenticated;
+
+-- ============================================================================
+-- B. TRIAL, LAPSE, CHOOSE AND PAY — NO FREE PLAN
+--   A new society gets the trial (trial_days; 0 = it starts view-only). When the trial, or a paid period and its
+--   grace, ends unpaid, the subscription becomes 'lapsed' (plan and period kept) instead of moving to Free. Choosing
+--   a plan and paying for it opens the society again at once. The Free row stays, inactive, for history.
+--   The exempt functions (a society's own creation, invoice payment) set sahvaas.plan_guard = 'off' and put the
+--   previous value back before they return, so the flag never reaches the rest of the transaction.
+-- ============================================================================
+
+-- ============================================================================
+-- B1. PLANS
+-- ============================================================================
+UPDATE subscription_plans SET is_active = false WHERE tier_code = 'free';
+UPDATE subscription_plans SET
+    features_included = '["Billing & UPI collection","Receipts","Notices & tickets","Double-entry books","CA & auditor portal","Asset register & depreciation","Manager login (staff or agency)"]'::jsonb,
+    description = 'Everything to run the society, including the CA portal.'
+WHERE tier_code = 'basic';
+
+-- ============================================================================
+-- B2. EXISTING FREE SOCIETIES: A FRESH TRIAL FROM TODAY
+-- ============================================================================
+-- A migration is a system call (never refused by the guard). Suspended / cancelled societies keep that status.
+DO $$
+DECLARE
+    v_days INT := coalesce(billing_setting('trial_days')::int, 30);
+    v_free UUID := plan_id_of('free');
+BEGIN
+    UPDATE subscriptions SET next_plan_id = NULL, updated_at = timezone('utc'::text, now()) WHERE next_plan_id = v_free;
+
+    UPDATE societies SET subscription_status = CASE WHEN v_days > 0 THEN 'trial' ELSE 'lapsed' END,
+                         updated_at = timezone('utc'::text, now())
+    WHERE subscription_status IN ('trial', 'active', 'lapsed')
+      AND id IN (SELECT society_id FROM subscriptions WHERE plan_id = v_free);
+
+    IF v_days > 0 THEN
+        UPDATE subscriptions
+        SET plan_id = plan_id_of('pro'), status = 'trial', current_period_start = current_date,
+            trial_ends_on = current_date + v_days - 1, current_period_end = current_date + v_days - 1,
+            next_plan_id = NULL, updated_at = timezone('utc'::text, now())
+        WHERE plan_id = v_free;
+    ELSE
+        UPDATE subscriptions
+        SET plan_id = plan_id_of('pro'), status = 'lapsed', current_period_start = current_date,
+            trial_ends_on = current_date - 1, current_period_end = NULL,
+            next_plan_id = NULL, updated_at = timezone('utc'::text, now())
+        WHERE plan_id = v_free;
+    END IF;
+END
+$$;
+
+-- ============================================================================
+-- B3. THE TRIAL; A SOCIETY'S OWN CREATION IS NEVER REFUSED
+-- ============================================================================
+-- from 015_saas_billing.sql; + trial_days <= 0: the society starts view-only
+CREATE OR REPLACE FUNCTION public.start_trial(p_society_id UUID)
+RETURNS VOID AS $$
+DECLARE
+    v_days INT := coalesce(billing_setting('trial_days')::int, 30);
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    IF v_days > 0 THEN
+        INSERT INTO subscriptions (society_id, plan_id, billing_term, status, current_period_start, current_period_end, trial_ends_on, unit_count)
+        VALUES (p_society_id, plan_id_of('pro'), 'annual', 'trial', current_date, current_date + v_days - 1, current_date + v_days - 1, 0)
+        ON CONFLICT (society_id) DO NOTHING;
+        RETURN;
+    END IF;
+
+    INSERT INTO subscriptions (society_id, plan_id, billing_term, status, current_period_start, current_period_end, trial_ends_on, unit_count)
+    VALUES (p_society_id, plan_id_of('pro'), 'annual', 'lapsed', current_date, NULL, current_date - 1, 0)
+    ON CONFLICT (society_id) DO NOTHING;
+    IF FOUND THEN
+        -- the society is lapsed from this row on: its own status mirror is not refused
+        PERFORM set_config('sahvaas.plan_guard', 'off', true);
+        UPDATE societies SET subscription_status = 'lapsed', updated_at = timezone('utc'::text, now())
+        WHERE id = p_society_id AND subscription_status IN ('trial', 'active');
+        PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+    END IF;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.start_trial(UUID) FROM PUBLIC, anon, authenticated;
+
+-- from 015_saas_billing.sql; + the guard is off for the rest of the society's creation (membership, settings,
+-- accounts): with trial_days = 0 the society is view-only from its first row. create_society puts it back.
+CREATE OR REPLACE FUNCTION public.trg_society_start_trial()
+RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM set_config('sahvaas.plan_guard', 'off', true);
+    PERFORM start_trial(NEW.id);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_society_start_trial() FROM PUBLIC, anon, authenticated;
+
+-- from 013_accounting.sql; + this top-up runs at commit, after create_society has put the guard back; it is part of
+-- the society's creation, so it is exempt too
+CREATE OR REPLACE FUNCTION public.trg_society_default_accounts()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    IF EXISTS (SELECT 1 FROM societies WHERE id = NEW.id) THEN
+        PERFORM set_config('sahvaas.plan_guard', 'off', true);
+        PERFORM ensure_default_accounts(NEW.id);
+        PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.trg_society_default_accounts() FROM PUBLIC, anon, authenticated;
+
+-- from 034_setup.sql; + puts the guard back after the society's own rows (trg_society_start_trial turned it off)
+CREATE OR REPLACE FUNCTION public.create_society(
+    p_name TEXT,
+    p_address_line1 TEXT,
+    p_city TEXT,
+    p_state TEXT,
+    p_pincode TEXT,
+    p_contact_email TEXT,
+    p_contact_phone TEXT,
+    p_registration_number TEXT DEFAULT NULL,
+    p_address_line2 TEXT DEFAULT NULL,
+    p_creator_role TEXT DEFAULT 'secretary'
+)
+RETURNS UUID AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_society_id UUID;
+    v_slug TEXT;
+    v_recent INT;
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'You must be signed in to register a society';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_uid) THEN
+        RAISE EXCEPTION 'Profile not found for current user';
+    END IF;
+    IF length(trim(coalesce(p_name, ''))) < 3 THEN
+        RAISE EXCEPTION 'Society name must be at least 3 characters';
+    END IF;
+    IF coalesce(p_pincode, '') !~ '^[0-9]{6}$' THEN
+        RAISE EXCEPTION 'Pincode must be 6 digits';
+    END IF;
+    -- The short form (034): address and contact details come later, in the Society profile
+    IF length(trim(coalesce(p_city, ''))) = 0 OR length(trim(coalesce(p_state, ''))) = 0 THEN
+        RAISE EXCEPTION 'City and state are required';
+    END IF;
+    IF length(trim(coalesce(p_contact_email, ''))) > 0 AND p_contact_email !~* '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
+        RAISE EXCEPTION 'A valid contact email is required';
+    END IF;
+    IF length(trim(coalesce(p_contact_phone, ''))) > 0 AND length(regexp_replace(p_contact_phone, '[^0-9]', '', 'g')) < 10 THEN
+        RAISE EXCEPTION 'A valid 10-digit contact phone is required';
+    END IF;
+    IF p_creator_role NOT IN ('society_admin', 'secretary', 'chairman', 'treasurer') THEN
+        RAISE EXCEPTION 'Creator role must be secretary, chairman, treasurer or society_admin';
+    END IF;
+
+    -- Basic abuse guard: max 3 new societies per user per day
+    SELECT count(*) INTO v_recent
+    FROM society_memberships
+    WHERE user_id = v_uid AND created_at > now() - interval '1 day'
+      AND role IN ('society_admin', 'secretary', 'chairman', 'treasurer')
+      AND unit_id IS NULL;
+    IF v_recent >= 3 AND NOT is_platform_admin() THEN
+        RAISE EXCEPTION 'Too many societies created today. Please contact support.';
+    END IF;
+
+    v_slug := trim(BOTH '-' FROM left(lower(regexp_replace(trim(p_name), '[^a-zA-Z0-9]+', '-', 'g')), 80));
+    IF v_slug = '' THEN
+        v_slug := 'society';
+    END IF;
+    IF EXISTS (SELECT 1 FROM societies WHERE slug = v_slug) THEN
+        v_slug := v_slug || '-' || substr(md5(random()::text), 1, 6);
+    END IF;
+
+    INSERT INTO societies (
+        name, slug, registration_number, address_line1, address_line2,
+        city, state, pincode, contact_email, contact_phone
+    ) VALUES (
+        trim(p_name), v_slug, nullif(trim(p_registration_number), ''), trim(coalesce(p_address_line1, '')), nullif(trim(p_address_line2), ''),
+        trim(p_city), trim(p_state), p_pincode, lower(trim(coalesce(p_contact_email, ''))), trim(coalesce(p_contact_phone, ''))
+    )
+    RETURNING id INTO v_society_id;
+
+    INSERT INTO society_settings (society_id) VALUES (v_society_id);
+
+    INSERT INTO society_memberships (society_id, user_id, role, is_primary_contact)
+    VALUES (v_society_id, v_uid, p_creator_role, true);
+
+    -- Default chart of accounts (used by the ledger engine in a later phase)
+    INSERT INTO accounts (society_id, code, name, type, is_system) VALUES
+        (v_society_id, '1000', 'Bank Accounts',               'asset',     true),
+        (v_society_id, '1100', 'Cash in Hand',                'asset',     true),
+        (v_society_id, '1200', 'Members Receivable',          'asset',     true),
+        (v_society_id, '2000', 'Sundry Creditors',            'liability', true),
+        (v_society_id, '2100', 'GST Payable',                 'liability', true),
+        (v_society_id, '2200', 'TDS Payable',                 'liability', true),
+        (v_society_id, '2300', 'Advance Maintenance Received','liability', true),
+        (v_society_id, '3000', 'Sinking Fund',                'equity',    true),
+        (v_society_id, '3100', 'Repair & Maintenance Fund',   'equity',    true),
+        (v_society_id, '3200', 'General Reserve',             'equity',    true),
+        (v_society_id, '4000', 'Maintenance Charges',         'income',    true),
+        (v_society_id, '4100', 'Interest on Late Payment',    'income',    true),
+        (v_society_id, '4200', 'Other Income',                'income',    true),
+        (v_society_id, '5000', 'Repairs & Maintenance',       'expense',   true),
+        (v_society_id, '5100', 'Security Charges',            'expense',   true),
+        (v_society_id, '5200', 'Housekeeping',                'expense',   true),
+        (v_society_id, '5300', 'Electricity (Common Areas)',  'expense',   true),
+        (v_society_id, '5400', 'Water Charges',               'expense',   true),
+        (v_society_id, '5900', 'Other Expenses',              'expense',   true);
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (v_society_id, v_uid, 'society.created', 'society', v_society_id::text,
+            jsonb_build_object('name', trim(p_name), 'slug', v_slug));
+    INSERT INTO setup_events (society_id, step, user_id) VALUES (v_society_id, 'society', v_uid) ON CONFLICT DO NOTHING;
+
+    PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+    RETURN v_society_id;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.create_society(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_society(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated;
+
+-- ============================================================================
+-- B4. CHOOSING A PLAN
+-- ============================================================================
+-- from 052_manager_role.sql; - the Free branch (a plan without a price is refused); + a lapsed society: its unpaid
+-- renewal is voided with the new / upgrade invoices, and the plan it chooses (even the one it had) starts today
+CREATE OR REPLACE FUNCTION public.choose_plan(p_society_id UUID, p_plan_code TEXT, p_term TEXT DEFAULT 'annual')
+RETURNS JSONB AS $$
+DECLARE
+    v_sub subscriptions%ROWTYPE;
+    v_cur subscription_plans%ROWTYPE;
+    v_new subscription_plans%ROWTYPE;
+    v_quote JSONB;
+    v_cur_quote JSONB;
+    v_in_trial BOOLEAN;
+    v_paid_period BOOLEAN;
+    v_lapsed BOOLEAN;
+    v_start DATE;
+    v_end DATE;
+    v_months NUMERIC;
+    v_invoice UUID;
+BEGIN
+    IF NOT (is_platform_admin() OR is_society_approver(p_society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can change the Sahvaas plan';
+    END IF;
+    SELECT * INTO v_new FROM subscription_plans WHERE tier_code = p_plan_code AND is_active;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Unknown plan %', p_plan_code;
+    END IF;
+    IF v_new.monthly_rate_per_unit_inr = 0 THEN
+        RAISE EXCEPTION 'Choose Basic or Pro';
+    END IF;
+    PERFORM start_trial(p_society_id);
+    SELECT * INTO v_sub FROM subscriptions WHERE society_id = p_society_id FOR UPDATE;
+    SELECT * INTO v_cur FROM subscription_plans WHERE id = v_sub.plan_id;
+
+    v_lapsed := society_is_lapsed(p_society_id);
+    v_in_trial := NOT v_lapsed AND v_sub.trial_ends_on >= current_date
+                  AND (v_sub.status = 'trial' OR v_sub.current_period_start > current_date);
+    v_paid_period := NOT v_lapsed AND NOT v_in_trial AND v_sub.status IN ('active', 'past_due')
+                     AND v_cur.monthly_rate_per_unit_inr > 0 AND v_sub.current_period_end >= current_date;
+
+    -- A new choice replaces any unpaid new / upgrade invoice; in a lapsed society, the unpaid renewal too
+    UPDATE platform_invoices SET status = 'void'
+    WHERE society_id = p_society_id AND status = 'issued'
+      AND (kind IN ('new', 'upgrade') OR (v_lapsed AND kind = 'renewal'));
+
+    IF v_paid_period AND v_cur.id = v_new.id THEN
+        RAISE EXCEPTION 'You are already on %; the renewal invoice comes before % ends', v_cur.name, v_sub.current_period_end;
+    END IF;
+
+    IF v_paid_period AND v_new.monthly_rate_per_unit_inr < v_cur.monthly_rate_per_unit_inr THEN
+        UPDATE subscriptions SET next_plan_id = v_new.id, updated_at = timezone('utc'::text, now()) WHERE society_id = p_society_id;
+        RETURN jsonb_build_object('scheduled', true, 'plan_code', v_new.tier_code, 'effective_on', v_sub.current_period_end + 1);
+    END IF;
+
+    IF v_paid_period THEN
+        -- Upgrade now: pay only the difference for the whole months left in the period
+        v_months := least(ceil((v_sub.current_period_end - current_date + 1) / 30.0),
+                          CASE WHEN v_sub.billing_term = 'annual' THEN 12 ELSE 1 END);
+        v_quote := subscription_quote(p_society_id, v_new.tier_code, v_sub.billing_term, v_months);
+        v_cur_quote := subscription_quote(p_society_id, v_cur.tier_code, v_sub.billing_term, v_months);
+        v_quote := v_quote || jsonb_build_object(
+            'rate', (v_quote ->> 'rate')::numeric - (v_cur_quote ->> 'rate')::numeric,
+            'gross', (v_quote ->> 'gross')::numeric - (v_cur_quote ->> 'gross')::numeric,
+            'discount', (v_quote ->> 'discount')::numeric - (v_cur_quote ->> 'discount')::numeric,
+            'taxable', (v_quote ->> 'taxable')::numeric - (v_cur_quote ->> 'taxable')::numeric,
+            'gst', (v_quote ->> 'gst')::numeric - (v_cur_quote ->> 'gst')::numeric,
+            'total', (v_quote ->> 'total')::numeric - (v_cur_quote ->> 'total')::numeric
+        );
+        v_invoice := create_platform_invoice(p_society_id, v_quote, 'upgrade', current_date, v_sub.current_period_end);
+    ELSE
+        v_quote := subscription_quote(p_society_id, v_new.tier_code, p_term);
+        v_start := CASE WHEN v_in_trial THEN v_sub.trial_ends_on + 1 ELSE current_date END;
+        v_end := (v_start + make_interval(months => CASE WHEN p_term = 'annual' THEN 12 ELSE 1 END
+                                                   + coalesce((v_quote ->> 'free_months')::int, 0)) - interval '1 day')::date;
+        v_invoice := create_platform_invoice(p_society_id, v_quote, 'new', v_start, v_end);
+    END IF;
+
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    VALUES (p_society_id, auth.uid(), 'billing.plan_chosen', 'platform_invoice', v_invoice::text,
+            jsonb_build_object('plan', v_new.tier_code, 'term', p_term));
+    RETURN (SELECT jsonb_build_object('scheduled', false, 'invoice_id', i.id, 'invoice_number', i.invoice_number, 'total', i.total,
+                                      'kind', i.kind, 'period_start', i.period_start, 'period_end', i.period_end, 'due_on', i.due_on)
+            FROM platform_invoices i WHERE i.id = v_invoice);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.choose_plan(UUID, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.choose_plan(UUID, TEXT, TEXT) TO authenticated;
+
+-- ============================================================================
+-- B5. PAYING: THE SOCIETY OPENS AT ONCE
+-- ============================================================================
+-- from 015_saas_billing.sql; + exempt from the guard (the society's status mirror and its Sahvaas draft bill),
+-- also from the gateway webhook (no user); a lapsed society becomes active
+CREATE OR REPLACE FUNCTION public.apply_platform_invoice_payment(
+    p_invoice_id UUID, p_method TEXT, p_reference TEXT, p_paid_on DATE, p_gateway_payment_id TEXT DEFAULT NULL
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_inv platform_invoices%ROWTYPE;
+    v_vendor UUID;
+    v_guard TEXT := coalesce(current_setting('sahvaas.plan_guard', true), '');
+BEGIN
+    PERFORM set_config('sahvaas.plan_guard', 'off', true);
+    SELECT * INTO v_inv FROM platform_invoices WHERE id = p_invoice_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Invoice not found';
+    END IF;
+    IF v_inv.status = 'paid' THEN
+        PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+        RETURN jsonb_build_object('status', 'paid', 'already', true);
+    END IF;
+
+    UPDATE platform_invoices
+    SET status = 'paid', paid_on = coalesce(p_paid_on, current_date), payment_method = p_method,
+        payment_reference = nullif(trim(coalesce(p_reference, '')), ''), gateway_payment_id = p_gateway_payment_id
+    WHERE id = p_invoice_id;
+
+    IF v_inv.kind = 'upgrade' THEN
+        UPDATE subscriptions SET plan_id = v_inv.plan_id, next_plan_id = NULL, updated_at = timezone('utc'::text, now())
+        WHERE society_id = v_inv.society_id;
+    ELSE
+        UPDATE subscriptions
+        SET plan_id = v_inv.plan_id, billing_term = v_inv.billing_term, status = 'active',
+            current_period_start = v_inv.period_start, current_period_end = v_inv.period_end,
+            next_plan_id = NULL, unit_count = v_inv.billable_units, updated_at = timezone('utc'::text, now())
+        WHERE society_id = v_inv.society_id;
+    END IF;
+    -- (an old upgrade invoice paid after the society lapsed changes the plan, not the lapse)
+    UPDATE societies SET subscription_status = 'active', updated_at = timezone('utc'::text, now())
+    WHERE id = v_inv.society_id AND subscription_status IN ('trial', 'lapsed') AND NOT society_is_lapsed(v_inv.society_id);
+
+    -- The society pays Sahvaas from its own funds: a draft bill for the committee to approve
+    SELECT id INTO v_vendor FROM vendors WHERE society_id = v_inv.society_id AND lower(name) = lower(v_inv.seller ->> 'name') LIMIT 1;
+    IF v_vendor IS NULL THEN
+        INSERT INTO vendors (society_id, name, phone, gstin, category)
+        VALUES (v_inv.society_id, coalesce(v_inv.seller ->> 'name', 'Sahvaas'), coalesce(billing_setting('seller_phone'), '0000000000'),
+                nullif(v_inv.seller ->> 'gstin', ''), 'other')
+        RETURNING id INTO v_vendor;
+    END IF;
+    INSERT INTO expenses (society_id, vendor_id, category, title, invoice_number, invoice_date, subtotal, gst_amount, tds_amount, status)
+    VALUES (v_inv.society_id, v_vendor, 'software',
+            'Sahvaas ' || initcap(v_inv.plan_code) || ' plan · ' || to_char(v_inv.period_start, 'DD Mon YYYY') || ' – ' || to_char(v_inv.period_end, 'DD Mon YYYY'),
+            v_inv.invoice_number, v_inv.issued_on, v_inv.taxable, v_inv.gst_amount, 0, 'pending_approval');
+
+    -- Gateway webhooks have no user; the invoice itself records method and payment id
+    INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id, new_value)
+    SELECT v_inv.society_id, auth.uid(), 'billing.invoice_paid', 'platform_invoice', p_invoice_id::text,
+           jsonb_build_object('number', v_inv.invoice_number, 'total', v_inv.total, 'method', p_method, 'reference', p_reference)
+    WHERE auth.uid() IS NOT NULL;
+    PERFORM set_config('sahvaas.plan_guard', v_guard, true);
+    RETURN jsonb_build_object('status', 'paid', 'already', false, 'invoice_number', v_inv.invoice_number);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.apply_platform_invoice_payment(UUID, TEXT, TEXT, DATE, TEXT) FROM PUBLIC, anon, authenticated;
+
+-- ============================================================================
+-- B6. THE DAILY LIFECYCLE: VIEW-ONLY INSTEAD OF FREE
+-- ============================================================================
+-- from 015_saas_billing.sql; a) trial over -> lapsed (the plan is kept); the scheduled switch to Free is gone;
+-- d) renewal unpaid `downgrade_days` after its invoice -> lapsed (plan and period kept)
+CREATE OR REPLACE FUNCTION public.run_subscription_lifecycle(p_today DATE DEFAULT current_date)
+RETURNS JSONB AS $$
+DECLARE
+    r RECORD;
+    v_renew_before INT := coalesce(billing_setting('renew_days_before')::int, 15);
+    v_downgrade_days INT := coalesce(billing_setting('downgrade_days')::int, 30);
+    v_trials INT := 0;
+    v_renewals INT := 0;
+    v_grace INT := 0;
+    v_lapsed INT := 0;
+    v_quote JSONB;
+    v_start DATE;
+BEGIN
+    IF auth.uid() IS NOT NULL AND NOT is_platform_admin() THEN
+        RAISE EXCEPTION 'Platform admin only';
+    END IF;
+
+    -- a) Trial over without a paid plan -> view-only
+    FOR r IN SELECT * FROM subscriptions WHERE status = 'trial' AND trial_ends_on < p_today LOOP
+        UPDATE subscriptions SET status = 'lapsed', updated_at = timezone('utc'::text, now())
+        WHERE society_id = r.society_id;
+        UPDATE societies SET subscription_status = 'lapsed', updated_at = timezone('utc'::text, now())
+        WHERE id = r.society_id AND subscription_status IN ('trial', 'active');
+        INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id)
+        SELECT r.society_id, auth.uid(), 'billing.trial_ended', 'society', r.society_id::text WHERE auth.uid() IS NOT NULL;
+        v_trials := v_trials + 1;
+    END LOOP;
+
+    -- c) Renewal invoice `renew_days_before` days before a paid period ends
+    FOR r IN
+        SELECT s.*, coalesce(np.tier_code, p.tier_code) AS renew_code
+        FROM subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+        LEFT JOIN subscription_plans np ON np.id = s.next_plan_id
+        WHERE s.status IN ('active', 'past_due') AND s.auto_renew AND p.monthly_rate_per_unit_inr > 0
+          AND s.current_period_end IS NOT NULL AND s.current_period_end - p_today <= v_renew_before
+          AND coalesce(np.monthly_rate_per_unit_inr, 1) > 0
+          AND NOT EXISTS (SELECT 1 FROM platform_invoices i WHERE i.society_id = s.society_id AND i.status IN ('issued', 'paid')
+                          AND i.kind IN ('new', 'renewal') AND i.period_start = s.current_period_end + 1)
+    LOOP
+        v_quote := subscription_quote(r.society_id, r.renew_code, r.billing_term) - 'free_months';
+        v_start := r.current_period_end + 1;
+        PERFORM create_platform_invoice(r.society_id, v_quote, 'renewal', v_start,
+            (v_start + make_interval(months => CASE WHEN r.billing_term = 'annual' THEN 12 ELSE 1 END) - interval '1 day')::date, p_today);
+        v_renewals := v_renewals + 1;
+    END LOOP;
+
+    -- d) Period over and renewal unpaid: grace (past_due), then view-only after `downgrade_days` from the invoice
+    FOR r IN
+        SELECT s.society_id, s.status, i.issued_on
+        FROM subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+        JOIN platform_invoices i ON i.society_id = s.society_id AND i.status = 'issued' AND i.kind = 'renewal'
+                                 AND i.period_start = s.current_period_end + 1
+        WHERE p.monthly_rate_per_unit_inr > 0 AND s.current_period_end < p_today AND s.status <> 'lapsed'
+    LOOP
+        IF p_today > r.issued_on + v_downgrade_days THEN
+            UPDATE subscriptions SET status = 'lapsed', updated_at = timezone('utc'::text, now())
+            WHERE society_id = r.society_id;
+            UPDATE societies SET subscription_status = 'lapsed', updated_at = timezone('utc'::text, now())
+            WHERE id = r.society_id AND subscription_status IN ('trial', 'active');
+            INSERT INTO audit_logs (society_id, user_id, action, entity_type, entity_id)
+            SELECT r.society_id, auth.uid(), 'billing.lapsed', 'society', r.society_id::text WHERE auth.uid() IS NOT NULL;
+            v_lapsed := v_lapsed + 1;
+        ELSIF r.status <> 'past_due' THEN
+            UPDATE subscriptions SET status = 'past_due', updated_at = timezone('utc'::text, now()) WHERE society_id = r.society_id;
+            v_grace := v_grace + 1;
+        END IF;
+    END LOOP;
+
+    RETURN jsonb_build_object('trials_ended', v_trials, 'renewal_invoices', v_renewals, 'in_grace', v_grace, 'lapsed', v_lapsed);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.run_subscription_lifecycle(DATE) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.run_subscription_lifecycle(DATE) TO authenticated;
+
+-- ============================================================================
+-- B7. THE PLAN SUMMARY
+-- ============================================================================
+-- from 052_manager_role.sql; + lapsed: 'Plan ended', the last plan's features to read (without the Manager), no ads;
+-- the trial is called 'Trial'; open_invoice.moves_to_free_on is now view_only_on (the same date)
+CREATE OR REPLACE FUNCTION public.society_plan(p_society_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+    v_sub subscriptions%ROWTYPE;
+    v_plan subscription_plans%ROWTYPE;
+    v_next TEXT;
+    v_trial BOOLEAN;
+    v_lapsed BOOLEAN;
+    v_inv platform_invoices%ROWTYPE;
+    v_all TEXT[] := ARRAY['ca_portal', 'asset_register', 'gst_recon', 'tds_register', 'bank_match', 'tally_export', 'manager'];
+BEGIN
+    IF NOT (is_platform_admin() OR is_committee_viewer(p_society_id)) THEN
+        RAISE EXCEPTION 'Only the society committee can see the Sahvaas plan';
+    END IF;
+    SELECT * INTO v_sub FROM subscriptions WHERE society_id = p_society_id;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    SELECT * INTO v_plan FROM subscription_plans WHERE id = v_sub.plan_id;
+    SELECT tier_code INTO v_next FROM subscription_plans WHERE id = v_sub.next_plan_id;
+    v_lapsed := society_is_lapsed(p_society_id);
+    v_trial := NOT v_lapsed AND society_in_trial(p_society_id);
+    SELECT * INTO v_inv FROM platform_invoices WHERE society_id = p_society_id AND status = 'issued' ORDER BY issued_on DESC LIMIT 1;
+
+    RETURN jsonb_build_object(
+        'plan_code', CASE WHEN v_lapsed THEN 'lapsed' WHEN v_trial AND v_sub.status = 'trial' THEN 'trial' ELSE v_plan.tier_code END,
+        'paid_plan_code', v_plan.tier_code,
+        'plan_name', CASE WHEN v_lapsed THEN 'Plan ended' WHEN v_trial AND v_sub.status = 'trial' THEN 'Trial' ELSE v_plan.name END,
+        'status', CASE WHEN v_lapsed THEN 'lapsed' ELSE v_sub.status END,
+        'in_trial', v_trial, 'trial_ends_on', v_sub.trial_ends_on,
+        'term', v_sub.billing_term, 'period_start', v_sub.current_period_start, 'period_end', v_sub.current_period_end,
+        'next_plan_code', v_next,
+        'features', CASE WHEN v_lapsed THEN array_remove(v_plan.feature_keys, 'manager')
+                         WHEN v_trial THEN v_all ELSE v_plan.feature_keys END,
+        'show_ads', NOT v_lapsed AND NOT v_trial AND v_plan.show_ads,
+        'open_invoice', CASE WHEN v_inv.id IS NULL THEN NULL ELSE jsonb_build_object(
+            'id', v_inv.id, 'invoice_number', v_inv.invoice_number, 'total', v_inv.total, 'kind', v_inv.kind,
+            'issued_on', v_inv.issued_on, 'due_on', v_inv.due_on, 'period_start', v_inv.period_start, 'period_end', v_inv.period_end,
+            'overdue', v_inv.due_on < current_date,
+            'view_only_on', CASE WHEN v_inv.kind = 'renewal' THEN v_inv.issued_on + coalesce(billing_setting('downgrade_days')::int, 30) + 1 END
+        ) END
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
+REVOKE ALL ON FUNCTION public.society_plan(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.society_plan(UUID) TO authenticated;
