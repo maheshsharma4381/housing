@@ -9,6 +9,9 @@ test('voucher types', () => {
   assert.equal(voucherType('vendor_payment.recorded'), 'Payment');
   assert.equal(voucherType('depreciation.run'), 'Depreciation');
   assert.equal(voucherType('import.opening'), 'Opening');
+  assert.equal(voucherType('opening_advance.recorded'), 'Opening');
+  assert.equal(voucherType('opening_balance.posted'), 'Opening');
+  assert.equal(voucherType('advance.received'), 'Receipt');
   assert.equal(voucherType('adjustment.approved'), 'Journal');
   assert.equal(voucherType(null), 'Journal');
   assert.equal(voucherType('something.new'), 'Journal');

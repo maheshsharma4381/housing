@@ -41,8 +41,11 @@ const ACCOUNTS: NavItem[] = [
   { id: 'audit', label: 'Audit & Year Close', group: 'accounts' },
 ];
 
-/** The screens that work inside a period (a financial year or custom dates). */
-export const MONEY_TABS: SocietyTab[] = ['billing', 'payments', 'expenses', 'reports', 'ledgers', 'billtypes', 'opening', 'assets', 'bank', 'audit'];
+/** The screens that follow the period (a financial year or custom dates): only these show the period button and strip. */
+export const MONEY_TABS: SocietyTab[] = ['billing', 'payments', 'expenses', 'reports', 'ledgers', 'assets', 'bank', 'audit'];
+
+/** The CA portal's screens that follow the period. */
+export const CA_PERIOD_TABS = ['payments', 'financials', 'ledgers', 'expenses', 'assets', 'bank', 'adjustments', 'gst'] as const;
 
 /** Phone: Home · Bills · Payments · Complaints, then More */
 export const PHONE_BAR: SocietyTab[] = ['home', 'billing', 'payments', 'complaints'];

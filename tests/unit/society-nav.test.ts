@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { societyNav, societyTabFor, PHONE_BAR } from '../../src/lib/society-nav.ts';
+import { societyNav, societyTabFor, PHONE_BAR, MONEY_TABS, CA_PERIOD_TABS } from '../../src/lib/society-nav.ts';
 
 test('the secretary menu: Home and Approvals, then Money, Society and Settings (spec 9.3)', () => {
   const nav = societyNav({ isAccountant: false });
@@ -31,4 +31,9 @@ test('old links and notification links open the right screen', () => {
 
 test('the phone bar', () => {
   assert.deepEqual(PHONE_BAR, ['home', 'billing', 'payments', 'complaints']);
+});
+
+test('the period button shows only on the screens that follow the period', () => {
+  assert.deepEqual(MONEY_TABS, ['billing', 'payments', 'expenses', 'reports', 'ledgers', 'assets', 'bank', 'audit']);
+  assert.deepEqual(CA_PERIOD_TABS, ['payments', 'financials', 'ledgers', 'expenses', 'assets', 'bank', 'adjustments', 'gst']);
 });

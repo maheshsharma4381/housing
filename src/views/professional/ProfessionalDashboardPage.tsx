@@ -32,6 +32,7 @@ import { Logo } from '../../components/ui/Logo';
 import { Badge } from '../../components/ui/Badge';
 import { PeriodProvider, usePeriodOptional } from '../../context/PeriodContext';
 import { loadPeriodExpenses } from '../../lib/period-expenses';
+import { CA_PERIOD_TABS } from '../../lib/society-nav';
 import { PeriodButton } from '../../components/PeriodButton';
 import { PeriodLine } from '../../components/PeriodStrip';
 import { Button } from '../../components/ui/Button';
@@ -119,7 +120,8 @@ export const ProfessionalDashboardPage: React.FC = () => {
     { id: 'my_societies', label: 'My client societies', icon: Briefcase },
   ];
 
-  const showPeriod = Boolean(activeSociety && user) && activeTab !== 'my_societies';
+  // the period button and strip only on the screens that follow the period
+  const showPeriod = Boolean(activeSociety && user) && (CA_PERIOD_TABS as readonly string[]).includes(activeTab);
 
   const shell = (
     <div className="min-h-screen bg-canvas text-fg text-sm flex flex-col md:flex-row">

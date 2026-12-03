@@ -24,11 +24,12 @@ export interface DayBookRow {
 export function voucherType(eventType: string | null | undefined): VoucherType {
   const e = eventType ?? '';
   if (e.startsWith('bill.')) return 'Bill';
-  if (e.startsWith('payment.') || e.startsWith('advance.') || e.startsWith('opening_advance.')) return 'Receipt';
+  // opening anything (opening., opening_balance., opening_advance.) is an Opening entry, not a receipt
+  if (e.startsWith('opening') || e === 'import.opening') return 'Opening';
+  if (e.startsWith('payment.') || e.startsWith('advance.')) return 'Receipt';
   if (e === 'expense.approved' || e === 'expense.self_approved') return 'Purchase';
   if (e === 'expense.paid' || e === 'expense.payment_recorded' || e.startsWith('vendor_payment.') || e === 'tds.deposited') return 'Payment';
   if (e.startsWith('depreciation.')) return 'Depreciation';
-  if (e.startsWith('opening.') || e.startsWith('opening_balance.') || e === 'import.opening') return 'Opening';
   return 'Journal';
 }
 
