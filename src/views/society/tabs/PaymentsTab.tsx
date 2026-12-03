@@ -100,7 +100,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
       rows = ((data ?? []) as unknown) as PaymentRow[];
     }
     if (seq !== loadSeq.current) return;
-    if (loadErr) setError(loadErr.message);
+    setError(loadErr ? loadErr.message : null);
     setPayments(rows);
     setLoading(false);
     // Lines matched in Bank statement match (Pro); empty on other plans
@@ -284,7 +284,7 @@ export const PaymentsTab: React.FC<PaymentsTabProps> = ({ societyId, societyName
 
       {history.length > 0 && (
         <Card>
-          <CardHeader title="History" description={from ? undefined : 'Latest 200 payments'} />
+          <CardHeader title="History" description={from ? 'In this period' : 'Latest 200 payments'} />
           <ul className="divide-y divide-border">
             {history.map(p => (
               <li key={p.id} className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3">

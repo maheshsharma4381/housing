@@ -18,6 +18,8 @@ import { todayIST } from '../../../lib/payment-details';
 import { useEntryGuard } from '../../../context/useEntryGuard';
 import { usePeriodOptional } from '../../../context/PeriodContext';
 import { loadPeriodExpenses } from '../../../lib/period-expenses';
+import { expenseDate } from '../../../lib/pending';
+import { fyFor, fyLabel } from '../../../lib/period';
 
 const STATUS_STYLES: Record<ExpenseStatus, string> = {
   draft: 'bg-surface-muted text-fg',
@@ -54,7 +56,6 @@ interface ExpensesTabProps {
   focusId?: string | null;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
 const gross = (e: Expense) => Number(e.subtotal) + Number(e.gst_amount);
 const outstanding = (e: Expense) => Math.max(gross(e) - Number(e.amount_settled ?? 0), 0);
 const tdsLeft = (e: Expense) => Math.max(Number(e.tds_amount) - Number(e.tds_deducted ?? 0), 0);
@@ -99,7 +100,22 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   // allExpenses changes whenever the dashboard reloads after a change, which reloads this list too
   }, [societyId, from, to, allExpenses]);
   // inside a period only the period's list is shown (empty with a spinner while it loads); the all-time list only without one
-  const expenses: (Expense & { yearTag?: string })[] = useMemo(() => (from ? (periodExpenses ?? []) : allExpenses), [from, periodExpenses, allExpenses]);
+  const baseExpenses: (Expense & { yearTag?: string })[] = useMemo(() => (from ? (periodExpenses ?? []) : allExpenses), [from, periodExpenses, allExpenses]);
+  // a notification's bill that is not in the list (paid or voided, another year, past the 500 cap): fetched alone, shown first with its year
+  const [focusedBill, setFocusedBill] = useState<(Expense & { yearTag?: string }) | null>(null);
+  const focusListed = !!focusId && baseExpenses.some(e => e.id === focusId);
+  const listReady = !from || periodExpenses !== null;
+  useEffect(() => {
+    if (!focusId || focusListed || !listReady || !supabase) { setFocusedBill(null); return; }
+    let cancelled = false;
+    supabase.from('expenses').select('*').eq('society_id', societyId).eq('id', focusId).maybeSingle().then(({ data }) => {
+      if (cancelled || !data) return;
+      const row = data as Expense;
+      setFocusedBill({ ...row, yearTag: fyLabel(fyFor(expenseDate(row))) });
+    });
+    return () => { cancelled = true; };
+  }, [focusId, focusListed, listReady, societyId]);
+  const expenses = useMemo(() => (focusedBill && !focusListed && focusedBill.id === focusId ? [focusedBill, ...baseExpenses] : baseExpenses), [focusedBill, focusListed, focusId, baseExpenses]);
   const listLoading = !!from && (periodLoading || periodExpenses === null);
   const [showVendors, setShowVendors] = useState(false);
   const [lit, setLit] = useState<string | null>(null);
@@ -165,8 +181,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
   };
 
   const live = expenses.filter(e => e.status !== 'voided' && e.status !== 'rejected');
-  // what the society owes is a running balance too: every approved bill, not only the period's
-  const payables = allExpenses.filter(e => e.status === 'approved');
+  // what the society owes: inside a period the period list's approved rows (complete, unlike the capped dashboard list)
+  const payables = (from ? (periodExpenses ?? []) : allExpenses).filter(e => e.status === 'approved');
   const payableTotal = payables.reduce((s, e) => s + outstanding(e), 0);
   // TDS to deposit is a running balance (deducted so far less deposited so far), so it uses every bill, not the period
   const tdsPayable = Math.max(allExpenses.filter(e => e.status !== 'voided' && e.status !== 'rejected').reduce((s, e) => s + Number(e.tds_deducted ?? 0), 0) - challansTotal, 0);
@@ -634,7 +650,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       <label className="space-y-1"><span className="text-fg-muted">UTR / cheque no.</span>
                         <input value={paying.reference} onChange={e => setPaying({ ...paying, reference: e.target.value })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">Paid on</span>
-                        <input type="date" max={today()} value={paying.date} onChange={e => setPaying({ ...paying, date: e.target.value })} className={inputClass} /></label>
+                        <input type="date" max={todayIST()} value={paying.date} onChange={e => setPaying({ ...paying, date: e.target.value })} className={inputClass} /></label>
                       <label className="space-y-1"><span className="text-fg-muted">Proof (optional)</span>
                         <input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e => setPaying({ ...paying, proof: e.target.files?.[0] ?? null })}
                           className="w-full text-fg file:mr-2 file:px-2 file:py-1.5 file:rounded-lg file:border file:border-border-strong file:bg-surface-muted file:text-fg" /></label>
