@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { committeeMode, committeeRow } from '../../src/lib/committee-mode.ts';
+import { canChangeCommitteeRoles, committeeMode, committeeRow } from '../../src/lib/committee-mode.ts';
 import { societyNav } from '../../src/lib/society-nav.ts';
 
 const base = { ticked: false, societyHasWorker: false, planHasManager: false };
@@ -94,4 +94,8 @@ test('an ended Manager row never hides the user\'s other societies', async () =>
   assert.equal(portalFor([resident]), '/resident');
   assert.equal(liveFirst([ended, secretary])[0].id, 'C');
   assert.equal(liveFirst([ended, resident])[0].id, 'B');
+});
+
+test('committee roles can be changed by the Society Admin, Secretary or Chairman only', () => {
+  assert.deepEqual(['society_admin', 'secretary', 'chairman', 'treasurer', 'committee_member', 'manager', undefined].map(r => canChangeCommitteeRoles(r as never)), [true, true, true, false, false, false, false]);
 });

@@ -65,7 +65,7 @@ export const PeriodButton: React.FC<{ compact?: boolean; className?: string }> =
         aria-label={`Period: ${periodLabel(period)}`}
         className={cn('inline-flex items-center gap-2 rounded-lg border border-border-strong bg-surface text-fg font-semibold shadow-card hover:bg-surface-muted cursor-pointer whitespace-nowrap',
           'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
-          compact ? 'min-h-11 md:min-h-0 md:h-8 px-2 text-xs gap-1' : 'min-h-11 md:min-h-0 md:h-9 px-3 text-[13px]')}>
+          compact ? 'relative h-8 px-2 text-xs gap-1 before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[""] md:before:hidden' : 'relative h-9 px-3 text-[13px] before:absolute before:-inset-y-1 before:inset-x-0 before:content-[""] md:before:hidden')}>
         <CalendarDays className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
         {periodLabel(period)}
         <ChevronDown className="w-3.5 h-3.5 text-fg-subtle" aria-hidden="true" />

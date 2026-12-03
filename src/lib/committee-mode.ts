@@ -43,6 +43,10 @@ export function committeeMode({ role, ticked, societyHasWorker, planHasManager }
 /** Governance (approve, pay, plan, settings, committee roles) follows the role, never the Approve / Work switch. */
 export const canGovern = (role: SocietyRole | undefined | null): boolean => Boolean(role && APPROVER_ROLES.includes(role));
 
+/** Who may change committee roles: matches change_committee_role in 050_audit_fixes_2.sql (Treasurer is refused there). */
+export const canChangeCommitteeRoles = (role: SocietyRole | undefined | null): boolean =>
+  role === 'society_admin' || role === 'secretary' || role === 'chairman';
+
 const COMMITTEE_SIDE: SocietyRole[] = [...APPROVER_ROLES, 'committee_member', 'manager'];
 
 /** Any role that works on the committee side: approvers, a committee member or the Manager. */

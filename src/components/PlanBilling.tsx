@@ -243,7 +243,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
 };
 
 /** Shown in place of a module the current plan does not include. */
-export const FeatureGate: React.FC<{ plan: SocietyPlan | null; feature: string; label: string; planName: string; onUpgrade: () => void; children: React.ReactNode }> =
+export const FeatureGate: React.FC<{ plan: SocietyPlan | null; feature: string; label: string; planName: string; onUpgrade?: () => void; children: React.ReactNode }> =
   ({ plan, feature, label, planName, onUpgrade, children }) => {
     if (!plan || plan.features.includes(feature as SocietyPlan['features'][number])) return <>{children}</>;
     return (
@@ -251,7 +251,9 @@ export const FeatureGate: React.FC<{ plan: SocietyPlan | null; feature: string; 
         <div className="w-12 h-12 mx-auto rounded-xl bg-warning-soft flex items-center justify-center"><Sparkles className="w-6 h-6 text-warning" /></div>
         <div className="text-lg font-semibold text-fg">{label} is on {planName}</div>
         <p className="text-fg-muted">You are on the {plan.plan_name} plan. Anything recorded earlier is kept and comes back as soon as you upgrade.</p>
-        <button onClick={onUpgrade} className="px-5 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">See plans</button>
+        {onUpgrade
+          ? <button onClick={onUpgrade} className="px-5 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">See plans</button>
+          : <p className="text-fg-muted font-semibold">Ask the Secretary to upgrade</p>}
       </div>
     );
   };

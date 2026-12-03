@@ -405,7 +405,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
       <div className={`grid grid-cols-1 gap-3 ${invoicePending.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
         <button onClick={() => setFilter('to_pay')} className="p-4 rounded-xl bg-surface border border-border text-left cursor-pointer hover:border-brand">
           <div className="text-fg-muted">Society owes vendors</div>
-          <div className="text-xl font-semibold text-fg">{formatINR(payableTotal)}</div>
+          <div className="text-xl font-semibold text-fg">{from && periodExpenses === null ? '—' : formatINR(payableTotal)}</div>
           <div className="text-fg-subtle">{payables.length} approved bill{payables.length === 1 ? '' : 's'}</div>
         </button>
         <div className="p-4 rounded-xl bg-surface border border-border">

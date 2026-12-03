@@ -29,7 +29,7 @@ import { OpeningBalanceEditor } from '../../components/OpeningBalanceEditor';
 import { ChartOfAccounts } from '../../components/ChartOfAccounts';
 import { PartyLedgers } from '../../components/PartyLedgers';
 import { BillTypes } from '../../components/BillTypes';
-import { canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, saveWorkMode, type WorkMode } from '../../lib/committee-mode';
+import { canChangeCommitteeRoles, canGovern as roleCanGovern, committeeMode, committeeRow, readWorkMode, saveWorkMode, type WorkMode } from '../../lib/committee-mode';
 import { societyNav, societyTabFor, GROUP_LABELS, PHONE_BAR, MONEY_TABS, type SocietyTab } from '../../lib/society-nav';
 import { HomeCards } from '../../components/HomeCards';
 import { toast } from '../../components/ui/feedback';
@@ -563,11 +563,11 @@ export const SocietyDashboardPage: React.FC = () => {
         )}
         {showPeriod && <PeriodLine />}
         {planBanner && activeTab !== 'plan' && (
-          <button onClick={() => goTo('plan')} className={cn('mb-4 w-full text-left p-3 rounded-xl border text-[13px] cursor-pointer print:hidden',
+          <button onClick={() => { if (canGovern) goTo('plan'); }} className={cn('mb-4 w-full text-left p-3 rounded-xl border text-[13px] print:hidden', canGovern ? 'cursor-pointer' : 'cursor-default',
             planBanner.tone === 'rose' ? 'bg-danger-soft border-danger/20 text-danger'
               : planBanner.tone === 'sky' ? 'bg-info-soft border-info/20 text-info' : 'bg-warning-soft border-warning/20 text-warning',
           )}>
-            {planBanner.text} <span className="underline font-semibold">See plans →</span>
+            {planBanner.text} {canGovern ? <span className="underline font-semibold">See plans →</span> : <span className="font-semibold">Ask the Secretary to upgrade</span>}
           </button>
         )}
 
@@ -666,8 +666,8 @@ export const SocietyDashboardPage: React.FC = () => {
               />
             ) : (
               <MembersTab societyId={activeSociety.id} societyName={activeSociety.name} currentUserId={user?.id} units={units}
-                canChooseAccountant={canGovern} canGovern={canGovern} canManage={!viewOnly} onGoPlan={() => goTo('plan')}
-                canChangeRoles={['society_admin', 'secretary', 'chairman'].includes(role ?? '')} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
+                canChooseAccountant={canGovern} canGovern={canGovern} canManage={!viewOnly} onGoPlan={canGovern ? () => goTo('plan') : undefined}
+                canChangeRoles={canChangeCommitteeRoles(role)} onAccountantChanged={(id) => { if (id === user?.id) refreshUserData(activeSociety.id); }} />
             )}
           </div>
         )}
@@ -699,7 +699,7 @@ export const SocietyDashboardPage: React.FC = () => {
         )}
 
         {activeTab === 'assets' && activeSociety && (
-          <FeatureGate plan={plan} feature="asset_register" label="The asset register" planName={featurePlan('asset_register')} onUpgrade={() => goTo('plan')}>
+          <FeatureGate plan={plan} feature="asset_register" label="The asset register" planName={featurePlan('asset_register')} onUpgrade={canGovern ? () => goTo('plan') : undefined}>
             <AssetRegister societyId={activeSociety.id} canManage={isAccountant || !viewOnly} />
           </FeatureGate>
         )}
@@ -768,13 +768,13 @@ export const SocietyDashboardPage: React.FC = () => {
 
         {/* PROFESSIONALS */}
         {activeTab === 'professionals' && activeSociety && (
-          <FeatureGate plan={plan} feature="ca_portal" label="CA & auditor access" planName={featurePlan('ca_portal')} onUpgrade={() => goTo('plan')}>
+          <FeatureGate plan={plan} feature="ca_portal" label="CA & auditor access" planName={featurePlan('ca_portal')} onUpgrade={canGovern ? () => goTo('plan') : undefined}>
             <ProfessionalsTab societyId={activeSociety.id} currentUserId={user?.id} />
           </FeatureGate>
         )}
 
         {activeTab === 'bank' && activeSociety && (
-          <FeatureGate plan={plan} feature="bank_match" label="Bank statement match" planName={featurePlan('bank_match')} onUpgrade={() => goTo('plan')}>
+          <FeatureGate plan={plan} feature="bank_match" label="Bank statement match" planName={featurePlan('bank_match')} onUpgrade={canGovern ? () => goTo('plan') : undefined}>
             <BankReconciliation societyId={activeSociety.id} canManage={isAccountant || !viewOnly} canVerify={!viewOnly || isAccountant} canSetupAccounts={!isManager && navMode === 'approve'} />
           </FeatureGate>
         )}

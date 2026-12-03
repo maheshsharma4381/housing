@@ -12,9 +12,9 @@ const FALLBACK: PublicPlan[] = [
   { tier_code: 'free', name: 'Free', monthly_rate_per_unit_inr: 0, show_ads: true, description: 'Everything to run the society, including the CA portal. Residents see a few local offers.',
     features_included: ['Billing & UPI collection', 'Receipts', 'Notices & tickets', 'Double-entry books', 'CA & auditor portal', 'Asset register & depreciation'] },
   { tier_code: 'basic', name: 'Basic', monthly_rate_per_unit_inr: 10, show_ads: false, description: 'Everything in Free, without ads.',
-    features_included: ['Everything in Free', 'No ads'] },
+    features_included: ['Everything in Free', 'No ads', 'Manager login (staff or agency)'] },
   { tier_code: 'pro', name: 'Pro', monthly_rate_per_unit_inr: 18, show_ads: false, description: 'For GST-registered and larger societies.',
-    features_included: ['Everything in Basic', 'GSTR-2B reconciliation', 'TDS register', 'Bank statement match', 'Tally export'] },
+    features_included: ['Everything in Basic', 'GSTR-2B reconciliation', 'TDS register', 'Bank statement match', 'Tally export', 'Manager login (staff or agency)'] },
 ];
 
 export const PricingPage: React.FC = () => {
