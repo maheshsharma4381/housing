@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Confirm your new email</title>
+</head>
+<body style="margin:0;padding:0;background:#F5F5F4">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0">Confirm the change of your Hisho email address.</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F5F5F4">
+    <tr>
+      <td align="center" style="padding:32px 16px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px">
+          <tr>
+            <td style="padding:0 4px 20px">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td style="vertical-align:middle"><img src="https://hisho.in/icons/icon-192.png" width="40" height="40" alt="Hisho" style="display:block;border:0;border-radius:10px"></td>
+                  <td style="vertical-align:middle;padding-left:10px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:24px;font-weight:800;letter-spacing:-0.5px;color:#1C1917">hisho</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#FFFFFF;border-radius:16px;border-top:4px solid #EA580C;padding:32px 32px 28px">
+          <h1 style="margin:0 0 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:22px;line-height:30px;font-weight:700;color:#1C1917">Confirm your new email</h1>
+          <p style="margin:0 0 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:24px;color:#1C1917">You asked to change the email on your Hisho account from <strong>{{ .Email }}</strong> to <strong>{{ .NewEmail }}</strong>.</p>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px">
+            <tr>
+              <td bgcolor="#C2410C" style="border-radius:10px">
+                <a href="{{ .ConfirmationURL }}" target="_blank"
+                   style="display:inline-block;padding:14px 28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:10px">Confirm new email</a>
+              </td>
+            </tr>
+          </table>
+          <p style="margin:0 0 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:#57534E">
+            Button not working? Copy this link into your browser:<br>
+            <a href="{{ .ConfirmationURL }}" style="color:#C2410C;word-break:break-all">{{ .ConfirmationURL }}</a>
+          </p>
+          <p style="margin:0;padding-top:16px;border-top:1px solid #E7E5E4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:#57534E">If you didn't ask for this change, ignore this email and your email stays the same. Write to support@hisho.in if you think someone else is using your account.</p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:20px 16px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#78716C">
+              <strong style="color:#57534E">Hisho</strong> &middot; your society's secretary<br>
+              Need help? Write to <a href="mailto:support@hisho.in" style="color:#C2410C;text-decoration:none">support@hisho.in</a><br>
+              <a href="https://hisho.in" style="color:#78716C;text-decoration:none">hisho.in</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

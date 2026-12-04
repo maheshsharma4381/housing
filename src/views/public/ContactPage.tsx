@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { supabase } from '../../lib/supabase/client';
-import { Mail, Phone, MapPin, CheckCircle2, Send, Loader2 } from 'lucide-react';
+import { Mail, MapPin, CheckCircle2, Send, Loader2 } from 'lucide-react';
 
 const CONTACT_EMAIL = 'support@hisho.in';
 
@@ -83,18 +83,10 @@ export const ContactPage: React.FC = () => {
                 </div>
               </div>
               <div className="flex items-start gap-3">
-                <Phone className="w-4 h-4 text-brand shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-semibold text-fg">Call Support</div>
-                  <div className="text-fg-muted">+91 (022) 2780-9900</div>
-                  <div className="text-xs text-fg-subtle">Mon - Sat (9:30 AM - 6:30 PM IST)</div>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
                 <MapPin className="w-4 h-4 text-brand shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold text-fg">Headquarters</div>
-                  <div className="text-fg-muted">Sector 19A, Nerul West, Navi Mumbai, Maharashtra 400706</div>
+                  <div className="font-semibold text-fg">Location</div>
+                  <div className="text-fg-muted">Thane, Mumbai</div>
                 </div>
               </div>
             </div>
