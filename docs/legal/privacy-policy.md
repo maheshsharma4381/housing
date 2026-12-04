@@ -4,7 +4,7 @@
 
 Last updated: [date of publishing]
 
-This policy explains what personal data Hisho collects, why, who it is shared with, and the choices you have. Hisho is run by Mahesh Sharma & Associates ("Hisho", "we", "us"), [full postal address], Thane, Maharashtra, India.
+This policy explains what personal data Hisho collects, why, who it is shared with, and the choices you have. Hisho is run by Mahesh Sharma & Associates ("Hisho", "we", "us"), based in Thane, Mumbai, Maharashtra, India.
 
 Hisho is software for housing societies in India. It is used by managing committees, society managers, accountants and auditors, and by the members and residents of those societies.
 
@@ -109,7 +109,7 @@ The app uses essential cookies and browser storage to keep you signed in and rem
 
 Email: **support@hisho.in**
 
-Grievance Officer: [name], Grievance Officer, Hisho. Email: support@hisho.in (subject: "Grievance"). Address: as in the first paragraph. We will acknowledge a grievance within 48 hours and resolve it within 30 days.
+Grievance Officer: [name], Grievance Officer, Hisho. Email: support@hisho.in (subject: "Grievance"). Location: Thane, Mumbai, Maharashtra. We will acknowledge a grievance within 48 hours and resolve it within 30 days.
 
 If you are not satisfied with our reply, you may complain to the Data Protection Board of India.
 

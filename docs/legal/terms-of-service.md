@@ -4,7 +4,7 @@
 
 Last updated: [date of publishing]
 
-These terms are an agreement between you and Mahesh Sharma & Associates ("Hisho", "we", "us"), [full postal address], Thane, Maharashtra, India. They apply to the website hisho.in and the Hisho app (together, "Hisho"). By creating an account or using Hisho, you agree to these terms. If you use Hisho for a housing society, you confirm that the society has authorised you to do so.
+These terms are an agreement between you and Mahesh Sharma & Associates ("Hisho", "we", "us"), based in Thane, Mumbai, Maharashtra, India. They apply to the website hisho.in and the Hisho app (together, "Hisho"). By creating an account or using Hisho, you agree to these terms. If you use Hisho for a housing society, you confirm that the society has authorised you to do so.
 
 ## 1. What Hisho is
 
