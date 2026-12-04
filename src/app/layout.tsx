@@ -8,6 +8,7 @@ import { NamePrompt } from '../components/NamePrompt';
 import { AddMobilePrompt } from '../components/AddMobilePrompt';
 import { ServiceWorkerRegister } from '../components/ServiceWorkerRegister';
 import { FeedbackHost } from '../components/ui/feedback';
+import { PublicAnalytics } from '../components/PublicAnalytics';
 import { OG_IMAGE, SITE_URL } from '../lib/seo.ts';
 
 const inter = Inter({ subsets: ['latin'], display: 'swap', variable: '--font-inter' });
@@ -64,6 +65,7 @@ export default function RootLayout({
             <AddMobilePrompt />
             <ServiceWorkerRegister />
             <FeedbackHost />
+            <PublicAnalytics />
           </AuthProvider>
         </RouterProvider>
       </body>

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { supabase } from '../../lib/supabase/client';
+import { leadEvent, sendToAnalytics } from '../../lib/analytics.ts';
 import { Mail, MapPin, CheckCircle2, Send, Loader2 } from 'lucide-react';
 
 const CONTACT_EMAIL = 'support@hisho.in';
@@ -52,6 +53,7 @@ export const ContactPage: React.FC = () => {
       );
       return;
     }
+    sendToAnalytics(leadEvent('/contact', formData.units ? Number(formData.units) : null));
     setSubmitted(true);
   };
 
