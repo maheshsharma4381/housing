@@ -1,8 +1,9 @@
-'use client';
-
 import { PublicHeader } from '../../components/PublicHeader';
 import { AccountantsPage } from '../../views/public/AccountantsPage';
 import { PublicFooter } from '../../components/PublicFooter';
+import { pageMetadata } from '../../lib/seo.ts';
+
+export const metadata = pageMetadata('/accountants');
 
 export default function Accountants() {
   return (

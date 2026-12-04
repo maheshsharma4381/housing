@@ -1,8 +1,9 @@
-'use client';
-
 import { PublicHeader } from '../../components/PublicHeader';
 import { FeaturesPage } from '../../views/public/FeaturesPage';
 import { PublicFooter } from '../../components/PublicFooter';
+import { pageMetadata } from '../../lib/seo.ts';
+
+export const metadata = pageMetadata('/features');
 
 export default function Features() {
   return (

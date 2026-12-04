@@ -1,6 +1,9 @@
 import { PublicHeader } from '../../components/PublicHeader';
 import { SecurityPage } from '../../views/public/SecurityPage';
 import { PublicFooter } from '../../components/PublicFooter';
+import { pageMetadata } from '../../lib/seo.ts';
+
+export const metadata = pageMetadata('/security');
 
 export default function Security() {
   return (

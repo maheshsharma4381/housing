@@ -39,7 +39,7 @@ export const PublicFooter: React.FC = () => {
           <div className="space-y-3">
             <h4 className="text-fg font-semibold text-xs">Statutory & Audit</h4>
             <ul className="space-y-2">
-              <li><span className="text-fg-subtle">Model Bye-laws Compliant</span></li>
+              <li><span className="text-fg-subtle">Built around model bye-laws</span></li>
               <li><span className="text-fg-subtle">GSTR-2B Matching Engine</span></li>
               <li><span className="text-fg-subtle">Double-Entry Ledger Audit</span></li>
               <li><span className="text-fg-subtle">Two-Step Voucher Approvals</span></li>

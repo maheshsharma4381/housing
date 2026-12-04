@@ -1,8 +1,9 @@
-'use client';
-
 import { PublicHeader } from '../../components/PublicHeader';
 import { SocietiesPage } from '../../views/public/SocietiesPage';
 import { PublicFooter } from '../../components/PublicFooter';
+import { pageMetadata } from '../../lib/seo.ts';
+
+export const metadata = pageMetadata('/societies');
 
 export default function Societies() {
   return (

@@ -8,6 +8,7 @@ import { NamePrompt } from '../components/NamePrompt';
 import { AddMobilePrompt } from '../components/AddMobilePrompt';
 import { ServiceWorkerRegister } from '../components/ServiceWorkerRegister';
 import { FeedbackHost } from '../components/ui/feedback';
+import { OG_IMAGE, SITE_URL } from '../lib/seo.ts';
 
 const inter = Inter({ subsets: ['latin'], display: 'swap', variable: '--font-inter' });
 
@@ -18,14 +19,20 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
+// Defaults for every page; public pages set their own title, description and canonical (src/lib/seo.ts)
 export const metadata: Metadata = {
-  title: 'Hisho - Housing Society Management',
+  metadataBase: new URL(SITE_URL),
+  title: { default: 'Hisho - Housing Society Management', template: '%s | Hisho' },
   description: 'Maintenance bills, UPI payments, receipts, notices and complaints for housing societies, with double-entry books your CA can trust.',
   openGraph: {
     title: 'Hisho - Housing Society Management',
     description: 'Maintenance bills, UPI payments, receipts, notices and complaints for housing societies, with double-entry books your CA can trust.',
     type: 'website',
+    siteName: 'Hisho',
+    locale: 'en_IN',
+    images: [OG_IMAGE],
   },
+  twitter: { card: 'summary_large_image' },
   appleWebApp: {
     capable: true,
     // 'default': a light status bar; the page starts below it (translucent would put the header under the clock and notch)
