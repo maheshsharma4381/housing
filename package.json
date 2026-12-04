@@ -13,7 +13,10 @@
     "test:unit": "node --test \"tests/unit/*.test.ts\"",
     "test:db": "node --test \"tests/db/*.test.mjs\"",
     "db:bundle": "node scripts/build-sql.mjs",
-    "db:migrate": "node scripts/db-migrate.mjs"
+    "db:migrate": "node scripts/db-migrate.mjs",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "cf:deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",
@@ -32,6 +35,7 @@
     "@electric-sql/pglite": "^0.5.9",
     "@electric-sql/pglite-socket": "^0.2.13",
     "@eslint/eslintrc": "^3.3.7",
+    "@opennextjs/cloudflare": "^1.20.19",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -39,6 +43,7 @@
     "eslint-config-next": "15.5.27",
     "pg": "^8.23.1",
     "tailwindcss": "^4.3.3",
-    "typescript": "~5.8.3"
+    "typescript": "~5.8.3",
+    "wrangler": "^4.171.0"
   }
 }

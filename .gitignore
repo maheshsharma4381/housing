@@ -14,3 +14,7 @@ next-env.d.ts
 sql-bundles/
 
 .superpowers/
+
+# Cloudflare Workers build output
+.open-next/
+.wrangler/
