@@ -61,7 +61,7 @@ test('no auditor: the Secretary marks, the treasurer approves, the year locks wi
   const [a] = await audits(A.s);
   assert.deepEqual([a.id, a.status, a.marked_as, a.marked_by, a.auditor_name, a.audit_date, a.report_path, a.proposal_id],
     [r.audit_id, 'waiting', 'secretary', A.secretary, 'CA Priya Iyer', '2026-09-12', `${A.s}/audit/report.pdf`, r.proposal_id]);
-  assert.deepEqual(a.let_goes.map((l) => [l.item, l.reason, l.by]), [['bank', 'Checked outside Sahvaas for the test', `Secretary ${A.tag}`]]);
+  assert.deepEqual(a.let_goes.map((l) => [l.item, l.reason, l.by]), [['bank', 'Checked outside Hisho for the test', `Secretary ${A.tag}`]]);
   assert.ok(a.let_goes[0].at);
 
   // the committee hears it (not the Secretary who marked); the trail has it
@@ -276,7 +276,7 @@ test('something reopens after marking: approval refused, nothing locked', async 
   await q(K.secretary, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [K.s, FY, 'bank', 'Bank certificate seen by the auditor']);
   await decide(K.treasurer, r.proposal_id);
   assert.deepEqual((await locks(K.s))[0].let_goes.map((l) => [l.item, l.reason]), [['bank', 'Bank certificate seen by the auditor']]);
-  assert.equal((await audits(K.s))[0].let_goes[0].reason, 'Checked outside Sahvaas for the test'); // the snapshot at marking
+  assert.equal((await audits(K.s))[0].let_goes[0].reason, 'Checked outside Hisho for the test'); // the snapshot at marking
 });
 
 test('rejected or withdrawn: the audit can be marked again', async () => {
@@ -485,7 +485,7 @@ test('with no Secretary, the Chairman (else the Treasurer) lets go and marks the
   const chair = await join(db, N.secretary, N.s, `chair@${N.tag}.test`, 'chairman');
   // with a Secretary, the Chairman cannot
   assert.deepEqual([(await checklist(chair, N.s)).can.let_go, (await checklist(chair, N.s)).can.mark], [false, false]);
-  await assert.rejects(q(chair, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [N.s, FY, 'bank', 'Checked outside Sahvaas']),
+  await assert.rejects(q(chair, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [N.s, FY, 'bank', 'Checked outside Hisho']),
     /Only the Secretary can let an item go/);
   await letGoAll(db, N.secretary, N.s, FY);
   await assert.rejects(mark(chair, N.s), /Only the Secretary can mark the audit complete/);

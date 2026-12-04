@@ -1,4 +1,4 @@
-// 046 part 3: the committee approves a submitted books import. In one transaction Sahvaas creates the ledgers,
+// 046 part 3: the committee approves a submitted books import. In one transaction Hisho creates the ledgers,
 // vendors and register assets, posts the opening and every voucher as journals (plus any round-off), turns each
 // flat's and vendor's balance on the cut-off date into the app's payable items (go-live) and fills last year's
 // balance sheet column. Reject sends the draft back with a reason.
@@ -60,7 +60,7 @@ test('approval posts the old books exactly', async () => {
   assert.equal(byCode['1500'], 350000);
   assert.equal(byCode['1590'], -100000);
   assert.equal(byCode['1200'], 5000);
-  // every old trial balance row is what Sahvaas now shows (old rows on one target added)
+  // every old trial balance row is what Hisho now shows (old rows on one target added)
   assert.deepEqual([byName['Income & Expenditure Account'], byCode['4000'], byName['Lift AMC'], byCode['2200'], byCode['2000']],
     [-217000, -3600, 10000, -1000, -8000]);
 
@@ -162,7 +162,7 @@ test("a flat's advance meets the app's own bills after go-live", async () => {
   tbRow(d, 'Income & Expenditure Account').amount = -215000;
   tbRow(d, 'Patil 102').amount = -1000;
 
-  // the society is already billing on Sahvaas: flat 102's October bill, before the import is approved
+  // the society is already billing on Hisho: flat 102's October bill, before the import is approved
   const bill = await db.transaction(async (tx) => {
     const cycle = (await tx.query(`INSERT INTO billing_cycles (society_id, cycle_name, period_start, period_end, due_date, status)
       VALUES ($1,'October 2026','2026-10-01','2026-10-31','2026-10-15','published') RETURNING id`, [s.societyId])).rows[0].id;
@@ -361,14 +361,14 @@ test('a locked year refuses import journals', async () => {
   }
 });
 
-test('an inactive Sahvaas ledger is a problem, so approval never meets one', async () => {
+test('an inactive Hisho ledger is a problem, so approval never meets one', async () => {
   const s = await society();
   const group = (await db.query(`SELECT id FROM account_groups WHERE society_id = $1 AND system_key = 'expenses'`, [s.societyId])).rows[0].id;
   const code = await val(s.ca, 'SELECT public.create_ledger($1,$2,$3)', [s.societyId, group, 'Lift AMC']);
   await q(s.ca, 'SELECT public.set_ledger_active($1,$2,false)', [s.societyId, code]);
   const id = await uploadImport(db, s.ca, s.societyId);
   const problem = (name) => ({ sheet: 'Ledgers', row: ledgerRow(SAMPLE, name).row,
-    message: '"Lift AMC" is inactive in Sahvaas: activate it or map it to another ledger' });
+    message: '"Lift AMC" is inactive in Hisho: activate it or map it to another ledger' });
   const shown = await val(s.ca, 'SELECT public.books_import($1)', [s.societyId]);
   assert.deepEqual(shown.problems, [problem('Lift AMC')]);
   await assert.rejects(q(s.ca, 'SELECT public.submit_books_import($1)', [s.societyId]), { message: 'Fix the problems first' });
@@ -417,10 +417,10 @@ test('the round-off uses an income or expense ledger of that name; one elsewhere
   const off = await val(w.ca, 'SELECT public.create_ledger($1,$2,$3)', [w.societyId, await groupId(w, 'expenses'), 'Round Off']);
   await q(w.ca, 'SELECT public.set_ledger_active($1,$2,false)', [w.societyId, off]);
   await uploadImport(db, w.ca, w.societyId, rounded);
-  assert.deepEqual(pickMatch(await show(w)), [false, '"Round Off" is inactive in Sahvaas: activate it before importing']);
+  assert.deepEqual(pickMatch(await show(w)), [false, '"Round Off" is inactive in Hisho: activate it before importing']);
 });
 
-test('a Ledgers name Sahvaas cannot give a ledger is a problem', async () => {
+test('a Ledgers name Hisho cannot give a ledger is a problem', async () => {
   const s = await society();
   const d = copyOf();
   const add = (name) => d.ledgers.push({ row: d.ledgers.length + 2, name, head: 'expense', flat: null, asset_type: null, put_to_use: null,

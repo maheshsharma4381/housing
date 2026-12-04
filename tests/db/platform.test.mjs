@@ -83,7 +83,7 @@ test('support sees a society read-only for one hour, and the committee is told',
   assert.equal(snap.bills.length, 2);
   const n = await q(ids.a.sec, `SELECT title FROM notifications WHERE kind='support_view'`);
   assert.equal(n.length, 1);
-  assert.match(n[0].title, /^Sahvaas support viewed your society on /);
+  assert.match(n[0].title, /^Hisho support viewed your society on /);
   const views = (await db.query(`SELECT count(*)::int n FROM audit_logs WHERE society_id=$1 AND action LIKE 'support.%'`, [ids.a.id])).rows[0].n;
   assert.equal(views, 2, 'the start and the view are both in the audit log');
   await db.query(`UPDATE support_sessions SET expires_at = now() - interval '1 minute' WHERE society_id = $1`, [ids.a.id]);

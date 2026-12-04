@@ -100,9 +100,9 @@ test('a society with one committee member approves its own vendor bills', async 
   assert.equal(r.status, 'approved', 'one approval is enough even with two-step approval on');
   const audit = (await db.query(`SELECT action FROM audit_logs WHERE entity_id=$1 AND action LIKE 'expense.%'`, [e1])).rows.map((a) => a.action);
   assert.deepEqual(audit, ['expense.self_approved']);
-  // a bill Sahvaas itself created (no maker) — one approval from the only member is enough
+  // a bill Hisho itself created (no maker) — one approval from the only member is enough
   const e0 = (await db.query(`INSERT INTO expenses (society_id, category, title, subtotal, gst_amount, tds_amount, net_payable, status)
-    VALUES ($1,'other','Sahvaas plan',500,90,0,590,'pending_approval') RETURNING id`, [ids.societyId])).rows[0].id;
+    VALUES ($1,'other','Hisho plan',500,90,0,590,'pending_approval') RETURNING id`, [ids.societyId])).rows[0].id;
   assert.equal((await val(ids.secretary, 'SELECT public.decide_expense($1,true,NULL)', [e0])).status, 'approved');
 
   const treasurer = await createUser(db, 'tre@flatbills.test');

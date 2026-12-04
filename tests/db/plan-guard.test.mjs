@@ -15,7 +15,7 @@ const activate = (sid, plan = 'basic') => db.query(
   `UPDATE subscriptions SET plan_id = (SELECT id FROM subscription_plans WHERE tier_code = $2), status = 'active',
      trial_ends_on = current_date - 1, current_period_start = current_date - 1, current_period_end = current_date + 300
    WHERE society_id = $1`, [sid, plan]);
-const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
+const GUARD = /This society's Hisho plan has ended\. The committee can choose a plan in Plan & billing\./;
 
 // Platform and log tables: written by the platform or by the system, never refused because of the plan
 const EXEMPT_SOCIETY = ['audit_logs', 'notifications', 'notification_log', 'access_logs', 'otp_log', 'setup_events',

@@ -7,7 +7,7 @@ import { createDb, createUser, asUser } from './harness.mjs';
 let db;
 let owner;
 const SECRET = 'test-gateway-secret-0123456789abcdef';
-const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
+const GUARD = /This society's Hisho plan has ended\. The committee can choose a plan in Plan & billing\./;
 
 const q = async (user, sql, params = []) => (await asUser(db, user, (tx) => tx.query(sql, params))).rows;
 const val = async (user, sql, params = []) => Object.values((await q(user, sql, params))[0])[0];
@@ -137,7 +137,7 @@ test('trial over without paying: view-only; choosing and paying through the gate
   assert.equal(await societyStatus(S.id), 'active');
   await addFlat(S.admin, S.id, '201');
   const bills = (await db.query(`SELECT status FROM expenses WHERE society_id = $1 AND category = 'software'`, [S.id])).rows;
-  assert.deepEqual(bills, [{ status: 'pending_approval' }], 'the Sahvaas draft bill is booked');
+  assert.deepEqual(bills, [{ status: 'pending_approval' }], 'the Hisho draft bill is booked');
   const after = await val(S.admin, 'SELECT public.society_plan($1)', [S.id]);
   assert.deepEqual([after.plan_code, after.status], ['basic', 'active']);
 });
@@ -210,7 +210,7 @@ test('grace: a plan chosen and paid replaces the unpaid renewal, which can no lo
   assert.deepEqual(inv, { status: 'void', gateway_payment_id: 'pay_G1' }, 'the payment is on record for the platform admin');
   const after = await sub(S.id);
   assert.deepEqual([after.tier_code, after.status, after.ps], ['pro', 'active', today], 'the period is not rolled back');
-  assert.equal(await bills(), before, 'no second Sahvaas bill');
+  assert.equal(await bills(), before, 'no second Hisho bill');
   // the same webhook again: still void
   const again = await asAnon(async (tx) => (await tx.query('SELECT public.gateway_record_payment($1,$2,$3,$4,$5) AS r',
     [SECRET, S.renewal.id, 'order_G1', 'pay_G1', Math.round(Number(S.renewal.total) * 100)])).rows[0].r);

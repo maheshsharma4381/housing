@@ -194,7 +194,7 @@ test('a waiting prior period item keeps "No decision pending" Open', async () =>
 });
 
 // Review fixes
-test('a society that already has a ledger named Prior Period Items gets 5950 as "Prior Period Items (Sahvaas)"', async () => {
+test('a society that already has a ledger named Prior Period Items gets 5950 as "Prior Period Items (Hisho)"', async () => {
   const A = await society('Named Heights');
   const group = (await db.query(`SELECT id FROM account_groups WHERE society_id=$1 AND system_key='expenses'`, [A.s])).rows[0].id;
   const own = await val(A.manager, `SELECT public.create_ledger($1,$2,'Prior Period Items')`, [A.s, group]);
@@ -204,7 +204,7 @@ test('a society that already has a ledger named Prior Period Items gets 5950 as 
     [A.s, own])).rows;
   assert.deepEqual(ledgers, [
     { code: own, name: 'Prior Period Items', is_system: false },
-    { code: '5950', name: 'Prior Period Items (Sahvaas)', is_system: true },
+    { code: '5950', name: 'Prior Period Items (Hisho)', is_system: true },
   ]);
   // made once: a second proposal leaves it as it is
   await propose(A.manager, A.s, '2025-03-31', '2025-07-01', 'Another missed bill', PP(200));

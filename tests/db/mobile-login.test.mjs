@@ -154,7 +154,7 @@ test('the result records the channel and its cost', async () => {
 test('the platform owner blocks numbers and caps the day', async () => {
   await assert.rejects(q(ids.secretary, `SELECT public.block_mobile('+44 7700 900999','spam')`), /Only the platform owner can see OTP costs/);
   await q(ids.admin, `SELECT public.block_mobile('+44 7700 900999','spam')`);
-  assert.equal((await claim('447700900999')).reason, 'This mobile number is blocked — contact Sahvaas support');
+  assert.equal((await claim('447700900999')).reason, 'This mobile number is blocked — contact Hisho support');
   await q(ids.admin, `SELECT public.unblock_mobile('447700900999')`);
   assert.equal((await claim('447700900999')).allowed, true);
 

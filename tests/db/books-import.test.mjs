@@ -1,4 +1,4 @@
-// 046 parts 1 and 2: the books import draft. The CA uploads the workbook's rows; Sahvaas resolves every
+// 046 parts 1 and 2: the books import draft. The CA uploads the workbook's rows; Hisho resolves every
 // ledger name to a ledger, flat, vendor or asset type, lists every problem by sheet and row, matches the
 // old trial balance row by row, and a matching draft is submitted to the committee (or withdrawn).
 import { test, before } from 'node:test';
@@ -51,7 +51,7 @@ test('a flat is found by its label, its number when unique, or its wing and numb
   d.ledgers.push({ ...d.ledgers.find((l) => l.name === 'Om Electricals'), row: d.ledgers.length + 2, name: 'Rao B-101', head: 'member', flat: 'B-101' });
   await upload(G, d);
   const b = await show(G);
-  assert.deepEqual(b.problems, [{ sheet: 'Ledgers', row: row(d, 'Sharma 101').row, message: 'Flat "101" is not in Sahvaas' }]);
+  assert.deepEqual(b.problems, [{ sheet: 'Ledgers', row: row(d, 'Sharma 101').row, message: 'Flat "101" is not in Hisho' }]);
   assert.deepEqual([row(b, 'Rao B-101').action, row(b, 'Rao B-101').sahvaas_name], ['match', 'Flat B-101']);
 });
 
@@ -150,11 +150,11 @@ test('problems name the sheet and row', async () => {
     [{ sheet: 'Transactions', row: lineRow('P-3', 'Security Charges'), message: 'Ledger "Repairs" is not in the Ledgers sheet' }]);
 
   assert.deepEqual(await problemsOf((d) => { d.ledgers.find((l) => l.name === 'Sharma 101').flat = '909'; }),
-    [{ sheet: 'Ledgers', row: ledgerRow('Sharma 101'), message: 'Flat "909" is not in Sahvaas' }]);
+    [{ sheet: 'Ledgers', row: ledgerRow('Sharma 101'), message: 'Flat "909" is not in Hisho' }]);
 
   assert.deepEqual(await problemsOf((d) => { d.ledgers.find((l) => l.name === 'Sinking Fund').head = 'income'; }),
     [{ sheet: 'Ledgers', row: ledgerRow('Sinking Fund'),
-      message: '"Sinking Fund" is already a Capital & Funds ledger in Sahvaas: choose that head, or map it to another ledger' }]);
+      message: '"Sinking Fund" is already a Capital & Funds ledger in Hisho: choose that head, or map it to another ledger' }]);
 
   const next = SAMPLE.lines.length + 2;
   assert.deepEqual(await problemsOf((d) => d.lines.push(
@@ -186,7 +186,7 @@ test('the society state is checked', async () => {
     [B.societyId, JSON.stringify([{ code: '5900', amount: 100 }, { code: '1000', amount: -100 }])]);
   await upload(B, SAMPLE);
   assert.deepEqual((await show(B)).problems, [{ sheet: 'File', row: null,
-    message: 'Sahvaas already has entries dated on or before 30-Sep-2026: choose an earlier cut-off date' }]);
+    message: 'Hisho already has entries dated on or before 30-Sep-2026: choose an earlier cut-off date' }]);
 
   const C = await makeImportSociety(db, 'c');
   await approveOpening(db, { societyId: C.societyId, ca: C.ca, approver: C.treasurer,
@@ -213,7 +213,7 @@ test('the other ledger and file problems', async () => {
   assert.deepEqual(b.problems, [
     { sheet: 'File', row: null, message: 'The books up to 31-Mar-2026 are locked' },
     { sheet: 'File', row: null, message: 'Accumulated depreciation openings (₹1,00,000.00) do not equal the Accumulated depreciation column (₹1,00,500.00)' },
-    { sheet: 'Ledgers', row: at('Om Electricals'), message: 'Two vendors in Sahvaas are named "Om Electricals"' },
+    { sheet: 'Ledgers', row: at('Om Electricals'), message: 'Two vendors in Hisho are named "Om Electricals"' },
     { sheet: 'Ledgers', row: at('HDFC-Bank'), message: 'Two ledgers are named "HDFC-Bank"' },
     { sheet: 'Ledgers', row: at('Pump'), message: 'Choose an asset type from the list' },
     { sheet: 'Ledgers', row: at('Gate'), message: "A fixed asset's opening is its cost, a debit at least its accumulated depreciation" },

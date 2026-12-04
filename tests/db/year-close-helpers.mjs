@@ -67,7 +67,7 @@ export const letGoAll = async (db, user, societyId, fyEnd) => {
   const checklist = (await q(db, user, 'SELECT public.year_end_checklist($1,$2) AS c', [societyId, fyEnd]))[0].c;
   const open = checklist.items.filter((i) => i.state === 'open').map((i) => i.key);
   for (const key of open) {
-    await q(db, user, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [societyId, fyEnd, key, 'Checked outside Sahvaas for the test']);
+    await q(db, user, 'SELECT public.let_go_year_end_item($1,$2,$3,$4)', [societyId, fyEnd, key, 'Checked outside Hisho for the test']);
   }
   return open;
 };

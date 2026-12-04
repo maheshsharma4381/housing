@@ -139,7 +139,7 @@ test('Pro with statement lines counts unmatched lines; manual confirmation is re
   assert.deepEqual([item(c, 'bank').state, item(c, 'bank').count], ['done', 0]);
 });
 
-test('Basic, or Pro without lines: the Manager confirms "Bank reconciled outside Sahvaas"', async () => {
+test('Basic, or Pro without lines: the Manager confirms "Bank reconciled outside Hisho"', async () => {
   const { s, mgr, res } = ids.other;
   let c = await checklist(mgr, s);
   assert.deepEqual([item(c, 'bank').state, c.bank.statement_match, c.bank.lines, c.bank.confirmed_by], ['open', false, 0, null]);

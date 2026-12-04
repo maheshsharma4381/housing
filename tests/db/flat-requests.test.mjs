@@ -241,8 +241,8 @@ test('the dues line follows the flat\'s account', async () => {
   const due = (await db.query(`SELECT sum(balance_due)::numeric AS d FROM bills WHERE unit_id=$1`, [ids.u102])).rows[0].d;
   const r = await ask(ids.owner2, 'gas', { unit: ids.u102, purpose: 'Gas line' });
   const preview = await val(ids.committee, 'SELECT public.noc_preview($1)', [r]);
-  assert.ok(preview.body.includes(`As per the society's accounts in Sahvaas, dues of ₹${Number(due).toLocaleString('en-IN')} are outstanding as on ${todayIst()}.`), preview.body);
-  assert.deepEqual(preview.warnings, ['Opening balances are not entered yet, so dues from before Sahvaas are not counted.']);
+  assert.ok(preview.body.includes(`As per the society's accounts in Hisho, dues of ₹${Number(due).toLocaleString('en-IN')} are outstanding as on ${todayIst()}.`), preview.body);
+  assert.deepEqual(preview.warnings, ['Opening balances are not entered yet, so dues from before Hisho are not counted.']);
   await decide(ids.sec, r, 'approve');
   assert.equal(Number((await letter(r)).dues_amount), Number(due));
   // pay more than is due: an advance is not "dues of ₹-…"
@@ -251,7 +251,7 @@ test('the dues line follows the flat\'s account', async () => {
   const r2 = await ask(ids.owner2, 'gas', { unit: ids.u102, purpose: 'Second gas line' });
   await decide(ids.sec, r2, 'approve');
   const body = (await letter(r2)).body;
-  assert.ok(body.includes(`As per the society's accounts in Sahvaas, there are no dues outstanding as on ${todayIst()}.`), body);
+  assert.ok(body.includes(`As per the society's accounts in Hisho, there are no dues outstanding as on ${todayIst()}.`), body);
   assert.ok(!body.includes('₹-'));
 });
 

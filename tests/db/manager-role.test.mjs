@@ -16,7 +16,7 @@ const setPlan = (societyId, code) => db.query(
      current_period_end = current_date + 300
    WHERE society_id = $1`, [societyId, code]);
 
-const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
+const GUARD = /This society's Hisho plan has ended\. The committee can choose a plan in Plan & billing\./;
 const lapse = (societyId) => db.query(`UPDATE subscriptions SET status = 'lapsed' WHERE society_id = $1`, [societyId]);
 
 const inviteManager = (by, societyId, email, until = null) => q(by,

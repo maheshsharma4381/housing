@@ -211,6 +211,6 @@ test('locking an audited year: manual entries refused, late system entries move 
   assert.deepEqual(lineDates, [{ d: '2026-04-01' }], 'ledger lines follow the journal date');
 
   // The committee cannot unlock
-  await assert.rejects(q(ids.secretary, `SELECT public.unlock_financial_year($1,'2026-03-31','oops')`, [ids.societyId]), /Sahvaas support/);
+  await assert.rejects(q(ids.secretary, `SELECT public.unlock_financial_year($1,'2026-03-31','oops')`, [ids.societyId]), /Hisho support/);
   assert.equal(await val(ids.ca, 'SELECT public.books_locked_until($1)::text', [ids.societyId]), '2026-03-31');
 });

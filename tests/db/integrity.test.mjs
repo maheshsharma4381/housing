@@ -163,7 +163,7 @@ test('M2: two billing cycles in the same month get distinct bill numbers', async
 test('M1: committee cannot change subscription fields; platform RPCs and imports still can', async () => {
   const r = await tryAs(B.admin, (tx) => tx.query(`UPDATE societies SET subscription_status='active' WHERE id=$1`, [B.id]));
   assert.equal(r.ok, false);
-  assert.match(r.error, /managed by Sahvaas/);
+  assert.match(r.error, /managed by Hisho/);
   const units = await tryAs(B.admin, (tx) => tx.query(`UPDATE societies SET total_units=999 WHERE id=$1`, [B.id]));
   assert.equal(units.ok, false);
   // Allowed: editing contact details

@@ -59,7 +59,7 @@ test('owners who joined before 029 get their open period when it is applied', as
 });
 
 test('the secretary records an owner change; the old owner loses the flat; the new owner is invited', async () => {
-  // r1 has owned flat 101 since April 2025 (they joined Sahvaas today)
+  // r1 has owned flat 101 since April 2025 (they joined Hisho today)
   await db.query(`UPDATE unit_ownerships SET from_date = '2025-04-01' WHERE unit_id = $1`, [ids.u101]);
   await q(ids.secretary, `SELECT public.generate_bills($1,'2026-10-01','2026-10-31','2026-10-10')`, [ids.societyId]);
   // generate_bills dates a bill today; this one belongs to October, before the transfer

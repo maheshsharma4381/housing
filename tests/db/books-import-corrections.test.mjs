@@ -1,5 +1,5 @@
 // 046 part 4: correcting an imported voucher after approval. The preparer proposes new lines (or none, to remove
-// it) with a reason; a committee member other than the preparer approves. Sahvaas reverses the voucher's current
+// it) with a reason; a committee member other than the preparer approves. Hisho reverses the voucher's current
 // journal (party lines kept) and posts the new lines, on the voucher's date or the first open day of a locked
 // year, and keeps each flat's dues and each vendor's opening payable in step with its ledger.
 import { test, before } from 'node:test';

@@ -63,7 +63,7 @@ test('only the platform admin manages campaigns; unsafe links and bad pincodes a
 
   ids.pest = await campaign({ sponsor_name: 'Godavari Pest Control', cities: [' NASHIK '], placements: ['home_feed', 'notices'],
     cta_label: 'WhatsApp', cta_url: 'https://wa.me/919800000000', priority: 5 });
-  ids.house = await campaign({ sponsor_name: 'Sahvaas', is_house: true, placements: ['home_feed'] });
+  ids.house = await campaign({ sponsor_name: 'Hisho', is_house: true, placements: ['home_feed'] });
   ids.draft = await campaign({ sponsor_name: 'Draft Co', cities: ['nashik'], status: 'draft' });
   await campaign({ sponsor_name: 'Old Co', cities: ['nashik'], starts_on: '2026-01-01', ends_on: '2026-01-31' });
   ids.pin = await campaign({ sponsor_name: 'Vashi Tiffins', pincodes: ['400706'] });
@@ -71,9 +71,9 @@ test('only the platform admin manages campaigns; unsafe links and bad pincodes a
 });
 
 test('residents of a Free society get sponsors first, house cards fill the slot', async () => {
-  assert.deepEqual(await adsFor(ids.F.resident, ids.F.id), ['Godavari Pest Control', 'Sahvaas']);
+  assert.deepEqual(await adsFor(ids.F.resident, ids.F.id), ['Godavari Pest Control', 'Hisho']);
   assert.deepEqual(await adsFor(ids.F.resident, ids.F.id, 'notices'), ['Godavari Pest Control']);
-  assert.deepEqual(await adsFor(ids.M.resident, ids.M.id), ['Vashi Tiffins', 'Sahvaas'], 'pincode targeting; Nashik sponsor not shown in Navi Mumbai');
+  assert.deepEqual(await adsFor(ids.M.resident, ids.M.id), ['Vashi Tiffins', 'Hisho'], 'pincode targeting; Nashik sponsor not shown in Navi Mumbai');
 });
 
 test('nobody else sees cards: committee, trial, paid plans, other societies', async () => {

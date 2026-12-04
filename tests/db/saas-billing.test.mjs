@@ -14,7 +14,7 @@ const asAnon = (sql, params = []) => db.transaction(async (tx) => {
   await tx.exec('SET LOCAL ROLE anon');
   return (await tx.query(sql, params)).rows;
 });
-const GUARD = /This society's Sahvaas plan has ended\. The committee can choose a plan in Plan & billing\./;
+const GUARD = /This society's Hisho plan has ended\. The committee can choose a plan in Plan & billing\./;
 const iso = (d) => new Date(d).toISOString().slice(0, 10);
 const addDays = (d, n) => iso(new Date(new Date(d).getTime() + n * 86400000));
 // Postgres date + interval 'N months': the day is kept, or clamped to the last day of a shorter month
@@ -115,7 +115,7 @@ test('choosing a plan in the trial: invoice starts after the trial, paid through
     WHERE e.society_id = $1 AND e.category = 'software'`, [ids.A.id])).rows;
   assert.equal(bills.length, 1);
   assert.deepEqual([Number(bills[0].subtotal), Number(bills[0].gst_amount), bills[0].status, bills[0].invoice_number, bills[0].name],
-    [3200, 576, 'pending_approval', r.invoice_number, 'Sahvaas']);
+    [3200, 576, 'pending_approval', r.invoice_number, 'Hisho']);
 });
 
 test('NEFT payments are marked by the platform admin; free months extend the period', async () => {
@@ -176,7 +176,7 @@ test('trial over without paying: view-only; the CA still reads; Basic opens writ
   await q(ids.owner, `SELECT public.platform_mark_invoice_paid($1,'NEFT-C1')`, [r.invoice_id]);
   const basic = await val(C.admin, 'SELECT public.society_plan($1)', [C.id]);
   assert.deepEqual([basic.plan_code, basic.status, basic.show_ads], ['basic', 'active', false]);
-  assert.equal(await val(ca, 'SELECT count(*)::int FROM expenses'), 2, 'CA still sees everything (incl. the Sahvaas bill)');
+  assert.equal(await val(ca, 'SELECT count(*)::int FROM expenses'), 2, 'CA still sees everything (incl. the Hisho bill)');
   await q(C.admin, invite2, [C.id, C.admin]);
   await q(C.admin, oldPump, [C.id]);
   ids.ca = ca;
