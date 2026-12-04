@@ -1,7 +1,7 @@
 # No Free plan — design
 
 Date: 2026-12-03 · Status: decided by the owner ("free wala pura hi hata do", "mujhe free plan dena hi
-nahi hai", "u decide the best") · Migration: 054_no_free_plan.sql (after 053 year close; Gate Lite → 055)
+nahi hai", "u decide the best") · Migration: 054_no_free_plan.sql (after 053 year close; Gate Lite → 055; now 056, after 055 Hisho names)
 
 ## Intent
 

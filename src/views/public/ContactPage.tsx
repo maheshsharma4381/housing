@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { supabase } from '../../lib/supabase/client';
 import { Mail, Phone, MapPin, CheckCircle2, Send, Loader2 } from 'lucide-react';
 
-const CONTACT_EMAIL = 'contact@sahvaas.in';
+const CONTACT_EMAIL = 'support@hisho.in';
 
 export const ContactPage: React.FC = () => {
   const [submitted, setSubmitted] = useState(false);
@@ -79,7 +79,7 @@ export const ContactPage: React.FC = () => {
                 <Mail className="w-4 h-4 text-brand shrink-0 mt-0.5" />
                 <div>
                   <div className="font-semibold text-fg">Email Us</div>
-                  <div className="text-fg-muted">contact@sahvaas.in</div>
+                  <div className="text-fg-muted">support@hisho.in</div>
                 </div>
               </div>
               <div className="flex items-start gap-3">

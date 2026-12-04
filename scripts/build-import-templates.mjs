@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Builds the general Sahvaas import templates (the flats CSV and the books-import workbook) into a folder, then reads
+// Builds the general Hisho import templates (the flats CSV and the books-import workbook) into a folder, then reads
 // the workbook back the way the app does and checks it: it must be v2 and, filled with nothing, ask only for the
 // trial balance's "As on" date, with every group it holds known.
-//   node scripts/build-import-templates.mjs "D:/Sahvaas import templates"
+//   node scripts/build-import-templates.mjs "D:/Hisho import templates"
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,7 +21,7 @@ if (!out) {
 }
 mkdirSync(out, { recursive: true });
 
-writeFileSync(join(out, 'sahvaas-flats-template.csv'), UNIT_CSV_TEMPLATE);
+writeFileSync(join(out, 'hisho-flats-template.csv'), UNIT_CSV_TEMPLATE);
 
 const sheets = buildImportTemplate({
   society_name: 'Your Society',
@@ -41,7 +41,7 @@ const sheets = buildImportTemplate({
   vendors: [],
   asset_types: ASSET_TYPES.map((a) => a.label),
 });
-const file = join(out, 'sahvaas-books-import-template.xlsx');
+const file = join(out, 'hisho-books-import-template.xlsx');
 writeFileSync(file, await writeXlsx(sheets));
 console.log('written to', out);
 

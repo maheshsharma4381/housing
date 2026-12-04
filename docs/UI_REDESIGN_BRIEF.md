@@ -91,7 +91,7 @@ today (section 13 sets the targets). A beautiful screen that needs six taps stil
 ## 5. Design direction and tokens
 
 **Direction:** light, calm, trustworthy fintech. White surfaces on a very light grey canvas,
-one confident blue brand colour, thin borders, very soft shadows, generous whitespace, strong
+one confident orange brand colour, thin borders, very soft shadows, generous whitespace, strong
 typographic hierarchy. Colour is used for meaning (status, money in/out), not for decoration.
 Dark mode is supported through the same tokens, but **light is the default**.
 
@@ -112,9 +112,9 @@ semantic tokens (`bg-surface`, `text-fg-muted`, `border-border`, `bg-brand`…).
 | `fg` | `#101828` | headings and main text |
 | `fg-muted` | `#475467` | secondary text, labels |
 | `fg-subtle` | `#667085` | hints, timestamps (still ≥ 4.5:1 on white) |
-| `brand` | `#2563EB` (hover `#1D4ED8`, soft `#EFF4FF`, text-on-soft `#1E40AF`) | primary buttons, links, active nav, focus ring |
+| `brand` | `#C2410C` (`brand-strong` `#C2410C` for solid fills, hover `#9A3412`, soft `#FFF7ED`, text-on-soft `#9A3412`; the logo artwork keeps its own `#EA580C`) | primary buttons, links, active nav, focus ring |
 | `success` | text `#067647`, soft `#ECFDF3`, solid `#12B76A` | paid, verified, collected, money in |
-| `warning` | text `#B54708`, soft `#FFFAEB`, solid `#F79009` | pending, due soon, trial ending |
+| `warning` | amber: text `#A16207`, soft `#FEFCE8`, solid `#EAB308` | pending, due soon, trial ending |
 | `danger` | text `#B42318`, soft `#FEF3F2`, solid `#F04438` | overdue, rejected, destructive actions |
 | `info` | text `#175CD3`, soft `#EFF8FF` | neutral notices |
 
@@ -313,7 +313,7 @@ error (Alert with retry), no permission (calm explanation, who can do it), read-
 - [ ] Shared prompts: `NamePrompt`, `AddMobilePrompt`, `PWAInstallButton`, `OfflineIndicator`, `NotificationBell`, `WorkspaceSelector`, `SignOutMenu`.
 
 ### Brand
-- [x] A simple, professional logo mark + "Sahvaas" wordmark as SVG (replace the "S" square);
+- [x] A simple, professional logo mark + "Hisho" wordmark as SVG (replace the "S" square);
       update `public/icon.svg` and the PNG icons, favicon, manifest, `themeColor`.
 
 ## 10. Copy rules

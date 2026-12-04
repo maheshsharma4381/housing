@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- New migration file `src/db/migrations/053_year_close.sql` (Free-plan removal is 054, Gate Lite 055). After every change to it run `node scripts/build-sql.mjs` to rebuild `ALL_MIGRATIONS_CONSOLIDATED.sql`. Never run `bun run db:migrate --apply`; the owner applies live SQL himself.
+- New migration file `src/db/migrations/053_year_close.sql` (Free-plan removal is 054, Gate Lite 055; now 056). After every change to it run `node scripts/build-sql.mjs` to rebuild `ALL_MIGRATIONS_CONSOLIDATED.sql`. Never run `bun run db:migrate --apply`; the owner applies live SQL himself.
 - Every function redefined in 053 starts from its latest body (search `ALL_MIGRATIONS_CONSOLIDATED.sql` for the last `CREATE OR REPLACE FUNCTION public.<name>`) with a `-- from 0NN_…; + <change>` comment, and changes only what the task names.
 - Every DB function `SECURITY DEFINER SET search_path = public` with an explicit permission check (internal helpers: `REVOKE ALL … FROM PUBLIC, anon, authenticated`); every new table `ENABLE ROW LEVEL SECURITY` with a select policy and no direct write policy.
 - DB tests one file at a time: `TZ=UTC node --test tests/db/<file>.test.mjs` (low RAM). Unit tests one at a time: `node --test tests/unit/<file>.test.ts`; lib files imported by node tests use explicit `.ts` import extensions and stay pure (no React, no supabase import).

@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
   const privateKey = process.env.VAPID_PRIVATE_KEY?.replace(/\\n/g, '\n');
   const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   if (!privateKey || !publicKey) return NextResponse.json({ skipped: 'no VAPID keys', claimed: targets.length });
-  const subject = process.env.VAPID_SUBJECT || 'mailto:support@sahvaas.in';
+  const subject = process.env.VAPID_SUBJECT || 'mailto:support@hisho.in';
 
   let sent = 0;
   const dead: string[] = [];

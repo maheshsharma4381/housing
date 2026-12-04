@@ -1,7 +1,7 @@
 # Closing a year — design (Part 3 of 3)
 
 Date: 2026-12-03 · Status: decided by the owner in conversation; remaining calls made by the builder
-(owner: "u decide the best", away) · Migration: 053_year_close.sql (Free-plan removal is 054, Gate Lite moves to 055)
+(owner: "u decide the best", away) · Migration: 053_year_close.sql (Free-plan removal is 054, Gate Lite moves to 055; now 056)
 Builds on Part 1 (052, approver / maker-checker) and Part 2 (period selector, app only).
 
 ## Intent

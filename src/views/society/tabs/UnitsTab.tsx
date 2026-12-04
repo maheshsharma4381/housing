@@ -134,7 +134,7 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
               Upload a CSV with columns <code className="text-brand">building, wing, floor, unit_number, unit_type, carpet_area_sqft, occupancy_status</code>.
               Existing flats (same wing + number) are updated, not duplicated.
             </p>
-            <a href={templateHref} download="sahvaas-flats-template.csv" className="flex items-center gap-1 text-brand font-semibold hover:underline">
+            <a href={templateHref} download="hisho-flats-template.csv" className="flex items-center gap-1 text-brand font-semibold hover:underline">
               <FileDown className="w-3.5 h-3.5" /> Download template
             </a>
           </div>

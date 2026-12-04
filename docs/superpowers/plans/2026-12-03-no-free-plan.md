@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- One new migration: `src/db/migrations/054_no_free_plan.sql` (053 is year close; Gate Lite becomes 055). Never edit 001–053. A redefined function is copied from its **latest** body in `ALL_MIGRATIONS_CONSOLIDATED.sql` and changed only where this plan says; grants re-stated.
+- One new migration: `src/db/migrations/054_no_free_plan.sql` (053 is year close; Gate Lite becomes 055; now 056, after 055 Hisho names). Never edit 001–053. A redefined function is copied from its **latest** body in `ALL_MIGRATIONS_CONSOLIDATED.sql` and changed only where this plan says; grants re-stated.
 - Rebuild the consolidated SQL with `node scripts/build-sql.mjs`. Never run `bun run db:migrate --apply`; the owner runs live SQL.
 - DB tests one file at a time: `TZ=UTC node --test tests/db/<file>.test.mjs` (low RAM). Unit tests one file at a time: `node --test tests/unit/<file>.test.ts`. Lib files imported by node tests use explicit `.ts` extensions and stay pure (no supabase import).
 - `bun run typecheck`; `npx eslint <files>` (never `bun run lint`).
