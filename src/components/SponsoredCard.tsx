@@ -70,7 +70,7 @@ export const SponsoredCard: React.FC<{ societyId: string; placement: 'home_feed'
           if (a.cta_url) window.open(a.cta_url, '_blank', 'noopener,noreferrer');
         };
         return (
-          <section key={a.id} aria-label={a.is_house ? 'From Sahvaas' : 'Sponsored'}
+          <section key={a.id} aria-label={a.is_house ? 'From Hisho' : 'Sponsored'}
             className="rounded-xl bg-surface border border-border shadow-card overflow-hidden">
             {image && (
               // a wide creative on top, cropped to the same shape everywhere
@@ -78,7 +78,7 @@ export const SponsoredCard: React.FC<{ societyId: string; placement: 'home_feed'
             )}
             <div className="p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <Badge tone={a.is_house ? 'brand' : 'neutral'}>{a.is_house ? 'From Sahvaas' : 'Sponsored'}</Badge>
+                <Badge tone={a.is_house ? 'brand' : 'neutral'}>{a.is_house ? 'From Hisho' : 'Sponsored'}</Badge>
                 <button type="button" onClick={() => setWhy(w => !w)} aria-expanded={why}
                   className="flex items-center gap-1 text-xs text-fg-subtle hover:text-fg cursor-pointer">
                   <Info className="w-3.5 h-3.5" aria-hidden="true" /> Why this?
@@ -103,7 +103,7 @@ export const SponsoredCard: React.FC<{ societyId: string; placement: 'home_feed'
               )}
               {why && (
                 <p className="p-3 rounded-lg bg-surface-muted text-xs leading-relaxed text-fg-muted">
-                  Your society uses the free Sahvaas plan, so a few local offers appear here. They are never shown on payments,
+                  Your society uses the free Hisho plan, so a few local offers appear here. They are never shown on payments,
                   bills or receipts, and advertisers get no information about you — only how many times a card was seen in a city.
                 </p>
               )}

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HEADS, TALLY_GROUPS, flatsInName, headForGroup, headForRow, ledgerHead, ledgerKey } from '../../src/lib/ledger-groups.ts';
 
-test('every Sahvaas head label is a group, any case', () => {
+test('every Hisho head label is a group, any case', () => {
   for (const h of HEADS) {
     assert.equal(headForGroup(h.label), h.key, h.label);
     assert.equal(headForGroup(h.label.toUpperCase()), h.key, h.label.toUpperCase());
@@ -102,7 +102,7 @@ test('ledger and group names are keyed by their letters and digits', () => {
   assert.equal(ledgerKey(null), '');
 });
 
-test('groups Sahvaas does not know, and a blank group, are asked', () => {
+test('groups Hisho does not know, and a blank group, are asked', () => {
   for (const g of ['Primary', 'Branch / Divisions', 'Misc', '', null, undefined, '   ']) assert.equal(headForGroup(g), null, String(g));
 });
 

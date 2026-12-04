@@ -40,7 +40,7 @@ export const Tenancies: React.FC<{
   useEffect(() => { void load(); }, [load, refreshKey]);
 
   const end = async (t: TenancyRow) => {
-    if (!supabase || !(await confirmDialog({ title: `End the tenancy of ${t.tenant_name}?`, body: `The tenant loses access to flat ${labels[t.unit_id] ?? ''} in Sahvaas.`, confirmText: 'End tenancy', tone: 'danger' }))) return;
+    if (!supabase || !(await confirmDialog({ title: `End the tenancy of ${t.tenant_name}?`, body: `The tenant loses access to flat ${labels[t.unit_id] ?? ''} in Hisho.`, confirmText: 'End tenancy', tone: 'danger' }))) return;
     setBusy(t.id); setError(null);
     const { error: err } = await supabase.rpc('end_tenancy', { p_tenancy_id: t.id, p_end_date: null });
     setBusy(null);

@@ -42,7 +42,7 @@ export const FeaturesPage: React.FC = () => {
     {
       icon: FileSpreadsheet,
       title: 'GSTR-2B Offline Reconciliation',
-      desc: 'Statutory compliance made effortless. Download GSTR-2B JSON/Excel from the GST portal, upload to Sahvaas, and instantly spot missing supplier credits.',
+      desc: 'Statutory compliance made effortless. Download GSTR-2B JSON/Excel from the GST portal, upload to Hisho, and instantly spot missing supplier credits.',
     },
     {
       icon: ShieldCheck,
@@ -89,7 +89,7 @@ export const FeaturesPage: React.FC = () => {
         {/* Feature Comparison Box */}
         <div className="p-8 rounded-2xl bg-surface/60 border border-border space-y-6 max-w-4xl mx-auto">
           <h3 className="text-xl font-semibold text-fg text-center">
-            How Sahvaas Differs From Traditional Accounting Software
+            How Hisho Differs From Traditional Accounting Software
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div className="p-4 rounded-xl bg-canvas border border-border/80 space-y-2">
@@ -103,7 +103,7 @@ export const FeaturesPage: React.FC = () => {
             </div>
 
             <div className="p-4 rounded-xl bg-brand-soft border border-brand/60 space-y-2">
-              <span className="font-semibold text-brand text-xs">Sahvaas Operating System</span>
+              <span className="font-semibold text-brand text-xs">Hisho Operating System</span>
               <ul className="space-y-1.5 text-fg">
                 <li>✓ Real-world events trigger automatic double-entry ledgers</li>
                 <li>✓ Full mobile PWA optimized for Secretary and Treasurer</li>

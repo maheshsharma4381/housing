@@ -63,7 +63,7 @@ const STATUSES: Record<string, { label: string; tone: BadgeTone }> = {
   match: { label: 'Match', tone: 'success' },
   mismatch: { label: 'Mismatch', tone: 'danger' },
   only_theirs: { label: 'Only in the old software', tone: 'warning' },
-  only_ours: { label: 'Only in Sahvaas', tone: 'warning' },
+  only_ours: { label: 'Only in Hisho', tone: 'warning' },
 };
 const th = 'py-1.5 pr-3 font-medium text-fg-subtle';
 
@@ -249,7 +249,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
   return (
     <div className="space-y-5 text-xs">
       <p className="text-fg-muted">
-        Bring the old software&apos;s books into Sahvaas from an Excel file. The committee approves it before anything reaches the books.
+        Bring the old software&apos;s books into Hisho from an Excel file. The committee approves it before anything reaches the books.
       </p>
       <Banner tone="error">{error}</Banner>
       {data.status === 'submitted' && <Banner tone="info">Waiting for the committee</Banner>}
@@ -306,13 +306,13 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
 
       {!details && fileProblems.length === 0 && data.ledgers.length > 0 && (
         <Card>
-          <CardHeader title="3. Ledgers" description="Each ledger in the file is matched to a Sahvaas ledger or created. Pick an existing ledger to change the choice." />
+          <CardHeader title="3. Ledgers" description="Each ledger in the file is matched to a Hisho ledger or created. Pick an existing ledger to change the choice." />
           <CardBody className="overflow-x-auto">
             <p className="pb-2 text-fg-muted">
               {num(ledgerRows.problem)} need a choice · {num(ledgerRows.create)} will be created · {num(ledgerRows.match)} matched
             </p>
             <table className="w-full text-left">
-              <thead><tr><th className={th}>Name</th><th className={th}>Head</th><th className={th}>Status</th><th className={th}>Sahvaas ledger</th></tr></thead>
+              <thead><tr><th className={th}>Name</th><th className={th}>Head</th><th className={th}>Status</th><th className={th}>Hisho ledger</th></tr></thead>
               <tbody className="divide-y divide-border">
                 {ledgerRows.shown.map(l => {
                   const a = ACTIONS[l.action];
@@ -345,7 +345,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
 
       {!details && fileProblems.length === 0 && match && (
         <Card>
-          <CardHeader title="4. Trial balance match" description={`Old software: Dr ${formatINR(match.their_debit)} / Cr ${formatINR(match.their_credit)}. Sahvaas: Dr ${formatINR(match.our_debit)} / Cr ${formatINR(match.our_credit)}. Total difference ${formatINR(match.total_difference)}.`} />
+          <CardHeader title="4. Trial balance match" description={`Old software: Dr ${formatINR(match.their_debit)} / Cr ${formatINR(match.their_credit)}. Hisho: Dr ${formatINR(match.our_debit)} / Cr ${formatINR(match.our_credit)}. Total difference ${formatINR(match.total_difference)}.`} />
           <CardBody className="space-y-3">
             <div className="flex gap-2">
               {(['all', 'problems'] as const).map(m => (
@@ -354,7 +354,7 @@ export const BooksImport: React.FC<{ societyId: string; canManage: boolean; onCh
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left">
-                <thead><tr><th className={th}>Name</th><th className={th}>Old software</th><th className={th}>Sahvaas</th><th className={th}>Difference</th><th className={th}>Hint</th></tr></thead>
+                <thead><tr><th className={th}>Name</th><th className={th}>Old software</th><th className={th}>Hisho</th><th className={th}>Difference</th><th className={th}>Hint</th></tr></thead>
                 <tbody className="divide-y divide-border">
                   {rows.slice(0, SHOWN).map(r => {
                     const s = STATUSES[r.status] ?? STATUSES.mismatch;

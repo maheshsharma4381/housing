@@ -1,4 +1,4 @@
-/* Sahvaas service worker.
+/* Hisho service worker.
    - Push (Phase 3A): pushes carry no payload, so the lock screen never shows amounts or names.
    - Offline (Phase 7): a page load that fails offline gets /offline.html. Nothing else is cached:
      API calls, Supabase and other sites always go to the network (src/lib/sw-policy.ts is the same rule). */
@@ -26,7 +26,7 @@ self.addEventListener('fetch', (event) => {
 });
 
 self.addEventListener('push', (event) => {
-  event.waitUntil(self.registration.showNotification('Sahvaas', {
+  event.waitUntil(self.registration.showNotification('Hisho', {
     body: 'You have a new message',
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',

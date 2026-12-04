@@ -1,6 +1,6 @@
 /**
  * Database Entity Types & Multi-Tenant Schema Definitions
- * Housing Society Management & Operations Platform (Sahvaas)
+ * Housing Society Management & Operations Platform (Hisho)
  */
 
 export type PlatformRole = 'super_admin' | 'platform_support' | 'billing_admin';
@@ -376,7 +376,7 @@ export interface Bill {
   late_fee_held?: Record<string, number>;
   /** What the late fee was charged on (047) */
   late_fee_charged_on?: number | null;
-  /** Arrears carried in from before Sahvaas (posted via opening balances, not as income) */
+  /** Arrears carried in from before Hisho (posted via opening balances, not as income) */
   is_opening_balance?: boolean;
   created_at: string;
   updated_at: string;
@@ -511,7 +511,7 @@ export type AssetAccountCode = string;
 
 export interface ExpenseCategory {
   id: string;
-  society_id: string | null; // null = Sahvaas default
+  society_id: string | null; // null = Hisho default
   key: string;
   label: string;
   account_code: string;
@@ -522,7 +522,7 @@ export interface ExpenseCategory {
   is_active: boolean;
 }
 
-/** One entry of bill_types() (024): the society's own row for a key, else the Sahvaas default. */
+/** One entry of bill_types() (024): the society's own row for a key, else the Hisho default. */
 export interface BillType {
   key: string;
   label: string;

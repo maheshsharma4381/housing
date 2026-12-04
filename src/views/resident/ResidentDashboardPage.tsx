@@ -223,7 +223,7 @@ export const ResidentDashboardPage: React.FC = () => {
     loadResidentData();
   }, [loadResidentData]);
 
-  // 054: a lapsed society is view-only, so residents cannot pay or record a payment through Sahvaas (false until known)
+  // 054: a lapsed society is view-only, so residents cannot pay or record a payment through Hisho (false until known)
   const [planEnded, setPlanEnded] = useState(false);
   useEffect(() => {
     setPlanEnded(false);

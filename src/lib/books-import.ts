@@ -81,7 +81,7 @@ export const NOT_A_FLAT = '__not_a_flat__';
 
 export type LedgerNeed = 'flat' | 'asset_type' | 'put_to_use' | 'acc_dep';
 
-/** One group of the file and the head its ledgers take: Sahvaas's reading (auto) unless one was chosen */
+/** One group of the file and the head its ledgers take: Hisho's reading (auto) unless one was chosen */
 export interface GroupRead {
   key: string;
   group: string | null; // as first written in the file
@@ -151,7 +151,7 @@ const TXN_HEADERS = ['Date', 'Voucher type', 'Voucher no', 'Ledger', 'Debit', 'C
 const TB_HEADERS = ['Name', 'Debit', 'Credit'];
 
 const LEDGER_LIST_ROWS = 2000;
-const NOT_TEMPLATE = 'This is not the Sahvaas import template: download it again from Sahvaas';
+const NOT_TEMPLATE = 'This is not the Hisho import template: download it again from Hisho';
 const BAD_DATE = 'is not a date (use DD-MM-YYYY)';
 
 // ---------------------------------------------------------------- cells
@@ -412,7 +412,7 @@ export function parseImportWorkbook(sheets: Sheet[], opts: { flats?: string[] } 
   const txnSheet = findSheet(sheets, 'Transactions');
   const tbSheet = findSheet(sheets, 'Trial Balance');
   for (const [s, name] of [[ledgerSheet, 'Ledgers'], [txnSheet, 'Transactions'], [tbSheet, 'Trial Balance']] as const) {
-    if (!s) problems.push({ sheet: 'File', row: null, message: `The "${name}" sheet is missing: download the template again from Sahvaas` });
+    if (!s) problems.push({ sheet: 'File', row: null, message: `The "${name}" sheet is missing: download the template again from Hisho` });
   }
   if (!ledgerSheet || !txnSheet || !tbSheet) return out;
 
@@ -424,7 +424,7 @@ export function parseImportWorkbook(sheets: Sheet[], opts: { flats?: string[] } 
   headersMatch(txnSheet, 0, TXN_HEADERS, problems, 'Transactions');
   const txnRows = txnSheet.rows.map((r, i) => ({ r, i })).filter(x => x.i > 0 && !x.r.every(isBlank));
   if (txnRows.length > LINE_LIMIT) {
-    problems.push({ sheet: 'Transactions', row: null, message: 'More than 50,000 transaction lines: ask Sahvaas support' });
+    problems.push({ sheet: 'Transactions', row: null, message: 'More than 50,000 transaction lines: ask Hisho support' });
   } else {
     for (const { r, i } of txnRows) {
       const row = i + 1;
@@ -473,8 +473,8 @@ const HOW_TO_FILL: Cell[][] = [
   [null],
   ['1. Fill the three sheets: Ledgers, Transactions and Trial Balance. Do not rename or delete any sheet.'],
   ['2. One import covers one financial year: openings as on the 31 March before it, then every voucher from 1 April up to the "As on" date.'],
-  ['3. Ledgers: one row per account: its name, its Group and its opening balance, as your old software lists them (a ledger list copied out of Tally fits as it is). The Group can be a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Sahvaas head from the list. After upload Sahvaas shows the head it read for each group, and you can change it. Opening balance goes in Opening debit or Opening credit, never both.'],
-  ['4. Flat and asset details are asked after upload. Sahvaas finds each member\'s flat in the ledger name (for example "A-101 Sharma"), shows the flats it found to check, and asks for any it cannot find; for each fixed asset it asks the Asset type, the Put-to-use date and the Accumulated depreciation. Enter a fixed asset\'s cost as its Opening debit, and the accumulated depreciation as one row in the Fixed Assets group with "depreciation" in its name and the total as its Opening credit.'],
+  ['3. Ledgers: one row per account: its name, its Group and its opening balance, as your old software lists them (a ledger list copied out of Tally fits as it is). The Group can be a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Hisho head from the list. After upload Hisho shows the head it read for each group, and you can change it. Opening balance goes in Opening debit or Opening credit, never both.'],
+  ['4. Flat and asset details are asked after upload. Hisho finds each member\'s flat in the ledger name (for example "A-101 Sharma"), shows the flats it found to check, and asks for any it cannot find; for each fixed asset it asks the Asset type, the Put-to-use date and the Accumulated depreciation. Enter a fixed asset\'s cost as its Opening debit, and the accumulated depreciation as one row in the Fixed Assets group with "depreciation" in its name and the total as its Opening credit.'],
   ['   If your books keep only the written-down value, enter that value as the cost and 0 as the accumulated depreciation.'],
   ['5. Transactions: one row per line of a voucher. Lines with the same Voucher no make one voucher, and its debits must equal its credits.'],
   ['6. Trial Balance: type the "As on" date in cell B1, then list every ledger with its closing balance. Put each member and each vendor on its own row, named as in Ledgers; leave out group totals such as Sundry Debtors.'],
@@ -519,7 +519,7 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
       name: 'Ledgers',
       rows: ledgerRows,
       widths: [36, 26, 16, 16],
-      // the Sahvaas heads as a dropdown, but any other group (Tally's own) may be typed or pasted
+      // the Hisho heads as a dropdown, but any other group (Tally's own) may be typed or pasted
       lists: [{ range: `B2:B${LEDGER_LIST_ROWS}`, source: listRef('A', HEADS.length), allowOther: true }],
     },
     {
@@ -540,7 +540,7 @@ export function buildImportTemplate(data: TemplateData): WriteSheet[] {
 // ---------------------------------------------------------------- ledgers card
 
 /**
- * The Ledgers rows the card lists, at most `limit`: rows that need a choice first, then rows Sahvaas will create,
+ * The Ledgers rows the card lists, at most `limit`: rows that need a choice first, then rows Hisho will create,
  * then matched rows, each in sheet order (so a row to fix is never past the cut), with how many of each there are
  */
 export function ledgerRowsFirst<T extends { row: number; action: string }>(rows: T[], limit: number) {

@@ -91,7 +91,7 @@ export const OpeningBalanceReview: React.FC<{ societyId: string; canDecide: bool
         <>
           <p className="text-fg-muted">
             Prepared by {ob.prepared_by_name ?? 'your CA'}, submitted {showDate(ob.submitted_at)}.
-            Audited balance sheet as on {showDate(ob.audited_as_of)}; society started using Sahvaas on {showDate(ob.live_on)}.
+            Audited balance sheet as on {showDate(ob.audited_as_of)}; society started using Hisho on {showDate(ob.live_on)}.
           </p>
           <div className="grid gap-6 lg:grid-cols-2">
             {sideList('liabilities', 'Liabilities & funds')}

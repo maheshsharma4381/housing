@@ -1,4 +1,4 @@
-// GST on Sahvaas's own invoices: the same state gets CGST + SGST, another state IGST.
+// GST on Hisho's own invoices: the same state gets CGST + SGST, another state IGST.
 // Societies typed their state freely before the list, so names are matched by GST state code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

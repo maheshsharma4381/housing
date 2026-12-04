@@ -16,7 +16,7 @@ const invoice = (view_only_on: string | null): SocietyPlan['open_invoice'] => ({
 });
 
 test('view-only banner wins and links only for approvers', () => {
-  const text = "This society's plan has ended. Sahvaas is view-only until the committee chooses a plan.";
+  const text = "This society's plan has ended. Hisho is view-only until the committee chooses a plan.";
   assert.deepEqual(planBanner(lapsed, '2027-01-10', true), { tone: 'rose', text, showLink: true });
   assert.deepEqual(planBanner(lapsed, '2027-01-10', false), { tone: 'rose', text, showLink: false });
   // lapsed wins over an unpaid renewal invoice still on the books
@@ -28,7 +28,7 @@ test('view-only banner wins and links only for approvers', () => {
 
 test('renewal unpaid names the view-only date', () => {
   const b = planBanner(plan({ status: 'past_due', open_invoice: invoice('2027-02-05') }), '2027-01-10', false);
-  assert.deepEqual(b, { tone: 'rose', text: 'Sahvaas renewal is unpaid — the society becomes view-only on 05 Feb 2027.', showLink: false });
+  assert.deepEqual(b, { tone: 'rose', text: 'Hisho renewal is unpaid — the society becomes view-only on 05 Feb 2027.', showLink: false });
 });
 
 test('renewal banner only with an unpaid renewal (never "view-only on —")', () => {
@@ -37,7 +37,7 @@ test('renewal banner only with an unpaid renewal (never "view-only on —")', ()
   // a newer invoice (a plan chosen in grace) still carries the renewal's date
   const chosen = { ...invoice('2027-02-05')!, kind: 'new' as const };
   assert.equal(planBanner(plan({ status: 'past_due', open_invoice: chosen }), '2027-01-10', false)?.text,
-    'Sahvaas renewal is unpaid — the society becomes view-only on 05 Feb 2027.');
+    'Hisho renewal is unpaid — the society becomes view-only on 05 Feb 2027.');
 });
 
 test('a paid plan needs a price of at least 1', () => {
@@ -50,12 +50,12 @@ test('a paid plan needs a price of at least 1', () => {
 test('trial banner from 7 days down to today', () => {
   const trial = (ends: string) => plan({ plan_code: 'trial', plan_name: 'Trial', status: 'trial', in_trial: true, trial_ends_on: ends });
   assert.deepEqual(planBanner(trial('2027-01-17'), '2027-01-10', true),
-    { tone: 'sky', text: 'Trial ends in 7 days. Choose a plan to keep using Sahvaas.', showLink: true });
-  assert.equal(planBanner(trial('2027-01-11'), '2027-01-10', true)?.text, 'Trial ends in 1 day. Choose a plan to keep using Sahvaas.');
-  assert.equal(planBanner(trial('2027-01-10'), '2027-01-10', true)?.text, 'Trial ends today. Choose a plan to keep using Sahvaas.');
+    { tone: 'sky', text: 'Trial ends in 7 days. Choose a plan to keep using Hisho.', showLink: true });
+  assert.equal(planBanner(trial('2027-01-11'), '2027-01-10', true)?.text, 'Trial ends in 1 day. Choose a plan to keep using Hisho.');
+  assert.equal(planBanner(trial('2027-01-10'), '2027-01-10', true)?.text, 'Trial ends today. Choose a plan to keep using Hisho.');
   assert.equal(planBanner(trial('2027-01-18'), '2027-01-10', true), null);
   // across a month end
-  assert.equal(planBanner(trial('2027-02-02'), '2027-01-30', false)?.text, 'Trial ends in 3 days. Choose a plan to keep using Sahvaas.');
+  assert.equal(planBanner(trial('2027-02-02'), '2027-01-30', false)?.text, 'Trial ends in 3 days. Choose a plan to keep using Hisho.');
   // nothing for an active paid plan or no plan
   assert.equal(planBanner(base, '2027-01-10', true), null);
   assert.equal(planBanner(null, '2027-01-10', true), null);
@@ -78,5 +78,5 @@ test('planDate', () => {
 });
 
 test('resident text', () => {
-  assert.equal(RESIDENT_LAPSED_TEXT, "The society's Sahvaas plan has ended — you can view your bills but not pay through Sahvaas right now.");
+  assert.equal(RESIDENT_LAPSED_TEXT, "The society's Hisho plan has ended — you can view your bills but not pay through Hisho right now.");
 });

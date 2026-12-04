@@ -1,4 +1,4 @@
-// Books import v2: what Sahvaas works out from a ledger list copied out of Tally or similar software (name, group
+// Books import v2: what Hisho works out from a ledger list copied out of Tally or similar software (name, group
 // and opening only). The group gives the head; a member's flat is found in its name. Pure functions.
 
 export type HeadKey =
@@ -120,7 +120,7 @@ const RULES: ((t: Words) => HeadKey | null)[] = [
   t => (any(t, LIABILITY_WORDS) ? 'other_liability' : null),
 ];
 
-/** The head a group names: a Sahvaas head label, a Tally group, or keywords in a custom group; null when not known */
+/** The head a group names: a Hisho head label, a Tally group, or keywords in a custom group; null when not known */
 export function headForGroup(group: string | null | undefined): HeadKey | null {
   if (!group) return null;
   const exact = EXACT.get(key(group));

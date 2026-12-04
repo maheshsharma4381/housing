@@ -161,7 +161,7 @@ export const PlatformDashboardPage: React.FC = () => {
       <main className="flex-1 min-w-0 w-full max-w-[1440px] mx-auto px-4 py-5 md:px-6 md:py-6 lg:px-8 lg:py-8 space-y-6">
         <PageHeader
           title={nav.find(n => n.id === activeTab)?.label}
-          description="Sahvaas platform console"
+          description="Hisho platform console"
           actions={<Button variant="secondary" onClick={load} loading={loading} leftIcon={<RefreshCw className="w-4 h-4" />}>Refresh</Button>}
         />
         <Banner tone="error">{error}</Banner>

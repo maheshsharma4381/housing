@@ -72,7 +72,7 @@ export const MobileOtpLogin: React.FC<{ onSignedIn?: (redirectPath: string) => v
           <span>Send code on WhatsApp</span>
         </button>
         <p className="text-fg-subtle text-center">Numbers outside India: type the country code, e.g. +65. They get the code on WhatsApp only.</p>
-        <p className="text-fg-subtle text-center">Already use Sahvaas with email? Log in with email first and add your mobile, so you keep one account.</p>
+        <p className="text-fg-subtle text-center">Already use Hisho with email? Log in with email first and add your mobile, so you keep one account.</p>
       </form>
     );
   }

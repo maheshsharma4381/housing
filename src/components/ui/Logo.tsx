@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from './cn';
 
-/** The Sahvaas mark: a roof over a home on the brand blue. */
+/** The Hisho mark: a roof over a home on the brand blue. */
 export const LogoMark: React.FC<{ size?: number; className?: string }> = ({ size = 28, className }) => (
   <svg width={size} height={size} viewBox="0 0 512 512" aria-hidden="true" className={cn('shrink-0', className)}>
     <rect width="512" height="512" rx="112" fill="#2563EB" />
@@ -9,10 +9,10 @@ export const LogoMark: React.FC<{ size?: number; className?: string }> = ({ size
   </svg>
 );
 
-/** Mark + "Sahvaas" wordmark. */
+/** Mark + "Hisho" wordmark. */
 export const Logo: React.FC<{ size?: number; className?: string }> = ({ size = 28, className }) => (
   <span className={cn('inline-flex items-center gap-2.5', className)}>
     <LogoMark size={size} />
-    <span className="text-[17px] font-semibold tracking-tight text-fg">Sahvaas</span>
+    <span className="text-[17px] font-semibold tracking-tight text-fg">Hisho</span>
   </span>
 );

@@ -21,7 +21,7 @@ function lastEndedFy(d = new Date()) {
 
 /**
  * Last year's audited trial balance, typed in once so the reports can show comparatives
- * for the first year on Sahvaas. Does not post anything to the books.
+ * for the first year on Hisho. Does not post anything to the books.
  */
 export const PriorYearEditor: React.FC<{ societyId: string; canEdit: boolean }> = ({ societyId, canEdit }) => {
   const latest = lastEndedFy();

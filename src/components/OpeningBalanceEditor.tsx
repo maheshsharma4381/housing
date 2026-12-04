@@ -239,7 +239,7 @@ const SummaryEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ so
   return (
     <div className="space-y-5 text-xs">
       <p className="text-fg-muted">
-        Enter the last audited balance sheet exactly as it is, then each flat&apos;s dues on the day the society started using Sahvaas.
+        Enter the last audited balance sheet exactly as it is, then each flat&apos;s dues on the day the society started using Hisho.
         The committee approves it before anything reaches the books.
       </p>
       <Banner tone="error">{error}</Banner>
@@ -256,7 +256,7 @@ const SummaryEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ so
           </select>
         </label>
         <label className="space-y-1">
-          <div className="text-fg-muted">Started using Sahvaas on</div>
+          <div className="text-fg-muted">Started using Hisho on</div>
           <input type="date" value={liveOn} min={auditedAsOf} max={todayIso()} disabled={!editable} onChange={e => setLiveOn(e.target.value)} className={inputClass} />
         </label>
       </div>

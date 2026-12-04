@@ -19,7 +19,7 @@ export interface SendResult {
  */
 export async function sendEmails(emails: OutgoingEmail[]): Promise<SendResult> {
   const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.EMAIL_FROM; // e.g. "Sahvaas <noreply@yourdomain.in>" (domain verified in Resend)
+  const from = process.env.EMAIL_FROM; // e.g. "Hisho <noreply@yourdomain.in>" (domain verified in Resend)
   if (!apiKey || !from) return { configured: false, sent: 0, failed: 0 };
 
   let sent = 0;

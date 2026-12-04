@@ -75,7 +75,7 @@ export const BooksImportDetails: React.FC<{
   return (
     <Card>
       <CardHeader title="Complete the details"
-        description="Check how Sahvaas read the file and fill in what is missing. Nothing is saved until you press Save import." />
+        description="Check how Hisho read the file and fill in what is missing. Nothing is saved until you press Save import." />
       <CardBody className="space-y-5">
         {saveBar}
 
@@ -104,7 +104,7 @@ export const BooksImportDetails: React.FC<{
         {checkFlats.length > 0 && (
           <section className="space-y-1">
             <h3 className="font-semibold text-fg">Matched flats — check them ({checkFlats.length})</h3>
-            <p className="text-fg-muted">Sahvaas found these flats in the ledger names. Each opening balance goes to the flat shown: change any that is wrong.</p>
+            <p className="text-fg-muted">Hisho found these flats in the ledger names. Each opening balance goes to the flat shown: change any that is wrong.</p>
             <ul className="divide-y divide-border">
               {checkFlats.map(m => <MatchedRow key={m.row} draft={byRow.get(m.row)!} chosen={m.chosen} flats={flats} onAnswer={answer} />)}
             </ul>

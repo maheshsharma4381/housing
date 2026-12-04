@@ -110,7 +110,7 @@ test('shape problems name the sheet and Excel row', () => {
 test('a workbook without the version sheet is refused', () => {
   const r = parseImportWorkbook(book([], []).slice(0, 3));
   assert.deepEqual(r.problems, [
-    { sheet: 'File', row: null, message: 'This is not the Sahvaas import template: download it again from Sahvaas' },
+    { sheet: 'File', row: null, message: 'This is not the Hisho import template: download it again from Hisho' },
   ]);
   assert.equal(r.ledgers.length + r.lines.length + r.tb.length, 0);
 });
@@ -124,7 +124,7 @@ test('blank rows are skipped and more than 50,000 lines are refused', () => {
 
   const many: Cell[][] = Array.from({ length: 50001 }, () => ['01-05-2026', 'Bill', 'B-1', 'Repairs', 10, null, null, null]);
   const r = parseImportWorkbook(book([], many));
-  assert.deepEqual(r.problems, [{ sheet: 'Transactions', row: null, message: 'More than 50,000 transaction lines: ask Sahvaas support' }]);
+  assert.deepEqual(r.problems, [{ sheet: 'Transactions', row: null, message: 'More than 50,000 transaction lines: ask Hisho support' }]);
   assert.equal(r.lines.length, 0);
 });
 
@@ -154,7 +154,7 @@ test('the template pre-fills ledgers, flats and vendors with a 4-column Ledgers 
   assert.equal(led.length, 6);
   assert.equal(by('Ledgers').textColumns, undefined);
 
-  // the Group dropdown offers the Sahvaas heads but takes any other group (pasted from Tally)
+  // the Group dropdown offers the Hisho heads but takes any other group (pasted from Tally)
   const groupList = by('Ledgers').lists!.find(l => l.range === 'B2:B2000')!;
   assert.equal(groupList.source, '=_sahvaas!$A$3:$A$16');
   assert.equal(groupList.allowOther, true);
@@ -361,7 +361,7 @@ test('a v1 workbook still parses as before and needs no details', () => {
   // another version is not the template
   const other = book([], []);
   other[3] = { name: '_sahvaas', hidden: true, rows: [['template', 'books-import-v3']] };
-  assert.equal(parseImportWorkbook(other).problems[0].message, 'This is not the Sahvaas import template: download it again from Sahvaas');
+  assert.equal(parseImportWorkbook(other).problems[0].message, 'This is not the Hisho import template: download it again from Hisho');
 });
 
 test('chunks splits rows', () => {
@@ -428,7 +428,7 @@ test('the template keeps dates as text and explains groups, the details asked af
   for (const line of [
     /One import covers one financial year/,
     /3\. Ledgers: one row per account: its name, its Group and its opening balance/,
-    /a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Sahvaas head from the list/,
+    /a Tally group such as Sundry Debtors, Bank Accounts or Duties & Taxes, or a Hisho head from the list/,
     /4\. Flat and asset details are asked after upload/,
     /only the written-down value, enter that value as the cost and 0 as the accumulated depreciation/,
     /Put each member and each vendor on its own row, named as in Ledgers; leave out group totals/,

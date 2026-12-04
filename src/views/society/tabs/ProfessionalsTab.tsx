@@ -97,8 +97,8 @@ export const ProfessionalsTab: React.FC<ProfessionalsTabProps> = ({ societyId, c
     setBusy(null);
     setError(null);
     setNotice(mobileDigits && PHONE_LOGIN_ON
-      ? `Invite saved. ${formatMobile(mobileDigits)} logs in at Sahvaas with this mobile and accepts the invitation (valid 30 days).`
-      : `Invite saved.${describeNotify(emailed, 'person')} ${email.trim()} signs up at Sahvaas with this email, verifies it and accepts the invitation (valid 30 days).`);
+      ? `Invite saved. ${formatMobile(mobileDigits)} logs in at Hisho with this mobile and accepts the invitation (valid 30 days).`
+      : `Invite saved.${describeNotify(emailed, 'person')} ${email.trim()} signs up at Hisho with this email, verifies it and accepts the invitation (valid 30 days).`);
     setEmail('');
     setMobile('');
     load();

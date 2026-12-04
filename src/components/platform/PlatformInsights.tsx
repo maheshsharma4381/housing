@@ -99,7 +99,7 @@ interface Snapshot {
   complaints: { title: string; status: string }[];
 }
 
-/** Read-only, one hour, audit-logged; the committee gets "Sahvaas support viewed your society on <date>". */
+/** Read-only, one hour, audit-logged; the committee gets "Hisho support viewed your society on <date>". */
 const SupportView: React.FC<{ society: HealthRow; onClose: () => void }> = ({ society, onClose }) => {
   const [reason, setReason] = useState('');
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -199,7 +199,7 @@ export const RevenuePanel: React.FC = () => {
   const tiles: [string, string][] = [
     ['Monthly recurring revenue', formatINR(Number(r.mrr))],
     ['Trials ending this week', String(r.trials_ending_this_week)],
-    ['Unpaid Sahvaas invoices', `${r.unpaid_invoices.count} · ${formatINR(Number(r.unpaid_invoices.total))}`],
+    ['Unpaid Hisho invoices', `${r.unpaid_invoices.count} · ${formatINR(Number(r.unpaid_invoices.total))}`],
     ['Ads this month vs OTP cost', `${formatINR(Number(r.ads_this_month))} vs ${formatINR(Number(r.otp_cost_this_month))}`],
   ];
   return (

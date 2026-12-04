@@ -75,7 +75,7 @@ export const NotificationBell: React.FC<{ onOpen?: (link: string, refId?: string
     const result = await enablePush();
     setPushState(result === 'enabled' ? 'Phone notifications are on.'
       : result === 'denied' ? 'Notifications are blocked in this browser’s settings.'
-      : result === 'unsupported' ? 'This browser cannot show phone notifications. On iPhone, add Sahvaas to the Home Screen first.'
+      : result === 'unsupported' ? 'This browser cannot show phone notifications. On iPhone, add Hisho to the Home Screen first.'
       : 'Phone notifications are not set up yet.');
   };
 
@@ -118,7 +118,7 @@ export const NotificationBell: React.FC<{ onOpen?: (link: string, refId?: string
             </ul>
           )}
           {iphoneHint && !pushState && (
-            <p className="p-3 border-t border-border text-fg-muted">To get notifications on iPhone, add Sahvaas to the Home Screen (Share → Add to Home Screen), then open it from there.</p>
+            <p className="p-3 border-t border-border text-fg-muted">To get notifications on iPhone, add Hisho to the Home Screen (Share → Add to Home Screen), then open it from there.</p>
           )}
           {(showPushButton || pushState) && (
             <div className="p-3 border-t border-border space-y-1">

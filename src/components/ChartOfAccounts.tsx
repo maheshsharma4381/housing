@@ -280,7 +280,7 @@ export const ChartOfAccounts: React.FC<{ societyId: string; canManage: boolean }
           {(childrenOf.get(null) ?? []).map(g => renderGroup(g, 0))}
         </div>
       )}
-      <p className="text-fg-subtle">Assets, liabilities and funds show the balance today; income and expense ledgers show this financial year (Dr / Cr). Members&apos; dues, creditors and member advances get their ledgers from Sahvaas automatically; fixed-asset ledgers come from the asset register.</p>
+      <p className="text-fg-subtle">Assets, liabilities and funds show the balance today; income and expense ledgers show this financial year (Dr / Cr). Members&apos; dues, creditors and member advances get their ledgers from Hisho automatically; fixed-asset ledgers come from the asset register.</p>
     </div>
   );
 };

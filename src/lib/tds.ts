@@ -51,7 +51,7 @@ export function explainTds(s: TdsSuggestion): string {
     case 'no_category': return 'Pick a category to work out TDS.';
     case 'no_tds': return 'No TDS for this kind of payment.';
     case 'goods': return 'Purchase of goods — no TDS.';
-    case 'no_rule': return 'No TDS rule is set for this payment type yet (ask the Sahvaas admin).';
+    case 'no_rule': return 'No TDS rule is set for this payment type yet (ask the Hisho admin).';
     case 'below_limits': {
       const limits = [
         s.single_limit ? `one bill above ${inr(s.single_limit)}` : '',

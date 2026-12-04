@@ -203,7 +203,7 @@ export const SocietyDashboardPage: React.FC = () => {
   const [seeAll, setSeeAll] = useState(false);
   useEffect(() => { setSeeAll(false); }, [societyId]);
   const chooseMode = (m: WorkMode) => { setSeeAll(false); setWorkPick(m); if (societyId) saveWorkMode(societyId, m); };
-  // The Sahvaas plan (society_plan). A lapsed society (054: trial or renewal grace over, nothing paid) is view-only:
+  // The Hisho plan (society_plan). A lapsed society (054: trial or renewal grace over, nothing paid) is view-only:
   // reading, export and download stay, every create / edit control goes, and only Plan & billing still works.
   const [plan, setPlan] = useState<SocietyPlan | null>(null);
   // the platform owner (no committee role) keeps every write control: the database lets the platform admin write

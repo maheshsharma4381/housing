@@ -19,7 +19,7 @@ export const PWAInstallButton: React.FC = () => {
   // Chromium / Android / Desktop flow
   if (isInstallable) {
     return (
-      <Button size="sm" onClick={install} title="Add Sahvaas to your home screen" leftIcon={<Download className="w-4 h-4" />}>
+      <Button size="sm" onClick={install} title="Add Hisho to your home screen" leftIcon={<Download className="w-4 h-4" />}>
         <span className="sr-only sm:not-sr-only">Install app</span>
       </Button>
     );
@@ -49,7 +49,7 @@ export const PWAInstallButton: React.FC = () => {
                 {[
                   <>Tap the <strong className="text-fg">Share</strong> button in Safari&apos;s toolbar.</>,
                   <>Scroll down and tap <strong className="text-fg">Add to Home Screen</strong>.</>,
-                  <>Tap <strong className="text-fg">Add</strong> at the top right. Sahvaas opens full screen from your home screen.</>,
+                  <>Tap <strong className="text-fg">Add</strong> at the top right. Hisho opens full screen from your home screen.</>,
                 ].map((step, i) => (
                   <li key={i} className="flex items-start gap-3">
                     <span className="w-6 h-6 rounded-full bg-brand-soft text-brand-ink text-xs font-semibold flex items-center justify-center shrink-0">{i + 1}</span>

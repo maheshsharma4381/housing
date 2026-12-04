@@ -14,7 +14,7 @@ interface BankDetails { bank_name?: string; bank_account?: string; bank_ifsc?: s
 
 const d = planDate;
 
-/** Committee screen: trial / plan status, choose a plan, pay Sahvaas invoices. */
+/** Committee screen: trial / plan status, choose a plan, pay Hisho invoices. */
 export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPlanChanged?: () => void }> = ({ societyId, canManage, onPlanChanged }) => {
   const [plan, setPlan] = useState<SocietyPlan | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
@@ -112,7 +112,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
         <section className={`p-4 rounded-xl border ${lapsed || plan.status === 'past_due' ? 'bg-danger-soft border-danger/40' : plan.in_trial ? 'bg-brand-soft border-brand' : 'bg-surface border-border'}`}>
           {lapsed && (
             <><div className="text-xl font-semibold text-fg">Plan ended</div>
-              <div className="text-fg">Sahvaas is view-only until the committee chooses a plan. Nothing has been deleted — choose Basic or Pro below and pay the invoice to open everything again.</div></>
+              <div className="text-fg">Hisho is view-only until the committee chooses a plan. Nothing has been deleted — choose Basic or Pro below and pay the invoice to open everything again.</div></>
           )}
           {plan.in_trial && plan.plan_code === 'trial' && (
             <><div className="text-brand font-semibold text-xs">Trial · all features</div>
@@ -155,12 +155,12 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
             <div className="p-3 rounded-xl bg-canvas border border-border space-y-1 text-fg">
               {bank.bank_account ? (
                 <>
-                  <div>Account name: <strong className="text-fg">{bank.seller_name || 'Sahvaas'}</strong></div>
+                  <div>Account name: <strong className="text-fg">{bank.seller_name || 'Hisho'}</strong></div>
                   <div>Bank: {bank.bank_name} · A/c <span className="font-mono">{bank.bank_account}</span> · IFSC <span className="font-mono">{bank.bank_ifsc}</span></div>
                   {bank.bank_upi && <div>UPI: <span className="font-mono">{bank.bank_upi}</span></div>}
-                  <div className="text-fg-subtle">Put {open.invoice_number} in the remarks. The plan starts once Sahvaas confirms the transfer (usually 1 working day).</div>
+                  <div className="text-fg-subtle">Put {open.invoice_number} in the remarks. The plan starts once Hisho confirms the transfer (usually 1 working day).</div>
                 </>
-              ) : <div>Bank details will be shared by Sahvaas support. Reply to the invoice email with the UTR after paying.</div>}
+              ) : <div>Bank details will be shared by Hisho support. Reply to the invoice email with the UTR after paying.</div>}
             </div>
           )}
         </section>

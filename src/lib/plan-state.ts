@@ -1,9 +1,9 @@
-// The committee's view of the Sahvaas plan (054: no Free plan). A society whose trial or renewal grace has ended is
+// The committee's view of the Hisho plan (054: no Free plan). A society whose trial or renewal grace has ended is
 // 'lapsed': view-only until the committee chooses and pays a plan. Pure: the node tests import it directly.
 import type { SocietyPlan } from '../types/database.ts';
 
 /** Shown to residents of a lapsed society (spec goal 7). */
-export const RESIDENT_LAPSED_TEXT = "The society's Sahvaas plan has ended — you can view your bills but not pay through Sahvaas right now.";
+export const RESIDENT_LAPSED_TEXT = "The society's Hisho plan has ended — you can view your bills but not pay through Hisho right now.";
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -34,18 +34,18 @@ export interface PlanBannerInfo { tone: 'rose' | 'sky'; text: string; showLink: 
 export function planBanner(plan: SocietyPlan | null, today: string, canGovern: boolean): PlanBannerInfo | null {
   if (!plan) return null;
   if (isLapsed(plan)) {
-    return { tone: 'rose', text: "This society's plan has ended. Sahvaas is view-only until the committee chooses a plan.", showLink: canGovern };
+    return { tone: 'rose', text: "This society's plan has ended. Hisho is view-only until the committee chooses a plan.", showLink: canGovern };
   }
   if (plan.status === 'past_due') {
     // the date comes from the unpaid renewal (society_plan); without one there is nothing to warn about
     const on = plan.open_invoice?.view_only_on;
-    return on ? { tone: 'rose', text: `Sahvaas renewal is unpaid — the society becomes view-only on ${planDate(on)}.`, showLink: canGovern } : null;
+    return on ? { tone: 'rose', text: `Hisho renewal is unpaid — the society becomes view-only on ${planDate(on)}.`, showLink: canGovern } : null;
   }
   if (plan.plan_code === 'trial') {
     const left = daysBetween(today, plan.trial_ends_on);
     if (left != null && left >= 0 && left <= 7) {
       const when = left === 0 ? 'today' : `in ${left} day${left === 1 ? '' : 's'}`;
-      return { tone: 'sky', text: `Trial ends ${when}. Choose a plan to keep using Sahvaas.`, showLink: canGovern };
+      return { tone: 'sky', text: `Trial ends ${when}. Choose a plan to keep using Hisho.`, showLink: canGovern };
     }
   }
   return null;

@@ -180,7 +180,7 @@ export const LoginPage: React.FC = () => {
         </div>
 
         <div className="text-center text-xs text-fg-subtle">
-          New to Sahvaas?{' '}
+          New to Hisho?{' '}
           <Link href={returnUrl ? `/signup?returnUrl=${encodeURIComponent(returnUrl)}` : '/signup'} className="text-brand hover:underline">
             Create an account
           </Link>

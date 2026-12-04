@@ -38,7 +38,7 @@ const STEPS = [
 ];
 
 const FAQ = [
-  { q: 'Do residents have to install an app?', a: 'No. Sahvaas opens in the phone’s browser, and anyone can add it to the home screen like an app.' },
+  { q: 'Do residents have to install an app?', a: 'No. Hisho opens in the phone’s browser, and anyone can add it to the home screen like an app.' },
   { q: 'Who can see our society’s data?', a: 'Only your members. Each society’s data is kept apart, a resident sees only their own flat, and a CA sees only the modules your committee allows.' },
   { q: 'What does it cost?', a: 'Basic is ₹10 per flat per month and Pro is ₹18 (minimum 20 flats), with two months free when you pay yearly. New societies get a 30-day trial of everything, no card needed.' },
   { q: 'Do we need to know accounting?', a: 'No. You record bills and payments; the ledgers, receipts and reports are made for you, and your CA can check them.' },

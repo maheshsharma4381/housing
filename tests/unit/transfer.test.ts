@@ -21,10 +21,10 @@ test('application checks', () => {
 test('while mobile login is off, the buyer needs an email to join with', () => {
   const ok = { buyer_name: 'Neha Joshi', buyer_mobile: '98765 43210', buyer_email: '', deed_date: '2026-11-20', deed_number: '' };
   const today = '2026-11-25';
-  assert.equal(transferDraftError(ok, today, false), "Enter the buyer's email: they join Sahvaas with it");
+  assert.equal(transferDraftError(ok, today, false), "Enter the buyer's email: they join Hisho with it");
   assert.equal(transferDraftError({ ...ok, buyer_email: 'neha@x.in' }, today, false), null);
   assert.equal(transferDraftError(ok, today, true), null, 'with mobile login on, the mobile is enough');
-  assert.equal(transferDraftError(ok, today), "Enter the buyer's email: they join Sahvaas with it", 'mobile login is off by default');
+  assert.equal(transferDraftError(ok, today), "Enter the buyer's email: they join Hisho with it", 'mobile login is off by default');
 });
 
 test('fee checks', () => {

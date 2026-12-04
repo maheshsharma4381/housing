@@ -96,7 +96,7 @@ export const AdsConsole: React.FC = () => {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-fg flex items-center gap-2"><Megaphone className="w-4 h-4 text-brand-ink" /> Sponsors</h2>
-          <p className="text-fg-muted">Dormant: Sahvaas has no Free plan, so no society shows local offers. Campaigns are kept for the record.</p>
+          <p className="text-fg-muted">Dormant: Hisho has no Free plan, so no society shows local offers. Campaigns are kept for the record.</p>
         </div>
         {!form && <button onClick={() => setForm(blank())} className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer"><Plus className="w-3.5 h-3.5" /> New campaign</button>}
       </div>
@@ -132,7 +132,7 @@ export const AdsConsole: React.FC = () => {
                   onChange={e => setForm({ ...form, placements: e.target.checked ? [...form.placements, p] : form.placements.filter(x => x !== p) })} />
                   {p === 'home_feed' ? 'Resident home feed' : 'Notices list'}</label>
               ))}
-              <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" className="accent-brand" checked={form.is_house} onChange={e => setForm({ ...form, is_house: e.target.checked })} /> Sahvaas house card</label>
+              <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" className="accent-brand" checked={form.is_house} onChange={e => setForm({ ...form, is_house: e.target.checked })} /> Hisho house card</label>
               <label className="flex items-center gap-1.5">Priority <input type="number" value={form.priority} onChange={e => setForm({ ...form, priority: Number(e.target.value) })} className="w-16 bg-surface border border-border-strong rounded-lg px-2 py-1 text-fg" /></label>
             </div>
             <label className="space-y-1 sm:col-span-2"><span className="text-fg-muted">Image (JPG / PNG / WEBP, 2 MB)</span>
@@ -153,7 +153,7 @@ export const AdsConsole: React.FC = () => {
               {imageUrl(form.image_path) && <img src={imageUrl(form.image_path)!} alt="" className="w-full aspect-[2/1] object-cover bg-surface-muted" />}
               <div className="p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`px-2 py-0.5 rounded-lg text-xs font-medium ${form.is_house ? 'bg-brand-soft text-brand-ink' : 'bg-surface-muted text-fg-muted'}`}>{form.is_house ? 'From Sahvaas' : 'Sponsored'}</span>
+                  <span className={`px-2 py-0.5 rounded-lg text-xs font-medium ${form.is_house ? 'bg-brand-soft text-brand-ink' : 'bg-surface-muted text-fg-muted'}`}>{form.is_house ? 'From Hisho' : 'Sponsored'}</span>
                   <span className="text-xs text-fg-subtle">Why this?</span>
                 </div>
                 <div className="flex gap-3 items-start">

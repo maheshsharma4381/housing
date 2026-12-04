@@ -53,7 +53,7 @@ const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () 
 
   return (
     <div className="space-y-2">
-      <Banner tone="info">Check this wording with your society&apos;s legal adviser. Words in {'{braces}'} are filled in by Sahvaas: {'{member_name} (the flat owners) {applicant_name} (who asked) {flat} {share_certificate_no} {dues_line} {date} {purpose} {addressee} {society_name} {registration_number} {society_address}'}.</Banner>
+      <Banner tone="info">Check this wording with your society&apos;s legal adviser. Words in {'{braces}'} are filled in by Hisho: {'{member_name} (the flat owners) {applicant_name} (who asked) {flat} {share_certificate_no} {dues_line} {date} {purpose} {addressee} {society_name} {registration_number} {society_address}'}.</Banner>
       {!edit && (
         <>
           {types.map(t => (

@@ -126,7 +126,7 @@ export const YearEndChecklist: React.FC<{
                 {bankManual && canConfirmBank && item.state !== 'done' && (
                   <Button variant="secondary" size="md" loading={busy === 'bank-on'}
                     onClick={() => act('bank-on', 'set_bank_reconciled', { p_society_id: societyId, p_fy_end: c.fy_end, p_on: true }, 'Bank marked as reconciled')}>
-                    Bank reconciled outside Sahvaas
+                    Bank reconciled outside Hisho
                   </Button>
                 )}
                 {bankManual && canConfirmBank && item.state === 'done' && (

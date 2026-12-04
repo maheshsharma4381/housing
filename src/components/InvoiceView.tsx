@@ -7,12 +7,12 @@ import { PlatformInvoice } from '../types/database';
 
 const d = (iso: string | null) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 
-/** Printable Sahvaas tax invoice (white sheet, prints on its own). */
+/** Printable Hisho tax invoice (white sheet, prints on its own). */
 export const InvoiceView: React.FC<{ invoice: PlatformInvoice }> = ({ invoice: inv }) => (
   <article className="bg-white text-slate-900 rounded-xl border border-slate-200 p-6 sm:p-8 space-y-5 text-[13px] leading-5 tabular-nums print:rounded-none print:border-0 print:p-0">
     <header className="flex flex-wrap justify-between gap-4 border-b-2 border-slate-900 pb-5">
       <div>
-        <div className="text-xl font-semibold tracking-tight">{inv.seller.name || 'Sahvaas'}</div>
+        <div className="text-xl font-semibold tracking-tight">{inv.seller.name || 'Hisho'}</div>
         {inv.seller.address && <div className="text-slate-600">{inv.seller.address}</div>}
         <div className="text-slate-600">GSTIN {inv.seller.gstin || '— (to be added)'} · SAC {inv.seller.sac || '—'}</div>
       </div>
@@ -32,7 +32,7 @@ export const InvoiceView: React.FC<{ invoice: PlatformInvoice }> = ({ invoice: i
       <tbody>
         <tr>
           <td className="py-1">
-            Sahvaas {inv.plan_code.charAt(0).toUpperCase() + inv.plan_code.slice(1)} plan ({inv.kind === 'upgrade' ? 'upgrade, prorated' : inv.billing_term}) · {d(inv.period_start)} – {d(inv.period_end)}
+            Hisho {inv.plan_code.charAt(0).toUpperCase() + inv.plan_code.slice(1)} plan ({inv.kind === 'upgrade' ? 'upgrade, prorated' : inv.billing_term}) · {d(inv.period_start)} – {d(inv.period_end)}
             <div className="text-slate-500">{inv.billable_units} flats × {formatINR(inv.rate)} × {Number(inv.months_charged)} month{Number(inv.months_charged) === 1 ? '' : 's'}</div>
           </td>
           <td className="py-1 text-right align-top">{formatINR(inv.gross)}</td>

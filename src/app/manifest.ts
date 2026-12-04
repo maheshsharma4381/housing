@@ -5,8 +5,8 @@ import type { MetadataRoute } from 'next';
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: '/',
-    name: 'Sahvaas - Housing Society Management',
-    short_name: 'Sahvaas',
+    name: 'Hisho - Housing Society Management',
+    short_name: 'Hisho',
     description: 'Maintenance bills, payments, notices and complaints for your housing society',
     // the installed app opens on login, which sends a signed-in person straight to their screen
     start_url: '/login',

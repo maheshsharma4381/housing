@@ -226,7 +226,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
       mobileDigits && PHONE_LOGIN_ON
         ? `Invite saved for ${formatMobile(mobileDigits)}. They log in with this mobile and tap Accept on the invitation. Use "WhatsApp" below to send them the link.`
         : `Invite saved for ${email.trim()}.${describeNotify(emailed, 'person')} ` +
-          'They sign up at Sahvaas with this email, verify it and tap Accept on the invitation. Use "WhatsApp" below to send them the link.'
+          'They sign up at Hisho with this email, verify it and tap Accept on the invitation. Use "WhatsApp" below to send them the link.'
     );
     setEmail('');
     setMobile('');
@@ -254,7 +254,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     }
     const emailed = await notify('member_invite', created.id);
     setMgrBusy(false);
-    setNotice(`Manager invite saved for ${to}.${describeNotify(emailed, 'person')} They sign up at Sahvaas with this email, verify it and tap Accept on the invitation.`);
+    setNotice(`Manager invite saved for ${to}.${describeNotify(emailed, 'person')} They sign up at Hisho with this email, verify it and tap Accept on the invitation.`);
     setMgrEmail(''); setMgrName(''); setMgrUntil(''); setShowManager(false);
     load();
   };
@@ -304,7 +304,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
     const { error: rpcErr } = await supabase.rpc('set_accountant', { p_society_id: societyId, p_user_id: m.user_id, p_on: on });
     if (rpcErr) return setError(rpcErr.message);
     setError(null);
-    setNotice(on ? `${m.profiles?.full_name ?? 'The member'} now does the society's work in Sahvaas.` : `${m.profiles?.full_name ?? 'The member'} no longer does the society's work.`);
+    setNotice(on ? `${m.profiles?.full_name ?? 'The member'} now does the society's work in Hisho.` : `${m.profiles?.full_name ?? 'The member'} no longer does the society's work.`);
     await load();
     onAccountantChanged?.(m.user_id);
   };
@@ -345,7 +345,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
 
   const deactivateMember = async (m: MemberRow) => {
     if (!supabase) return;
-    if (!(await confirmDialog({ title: `Remove ${m.profiles?.full_name ?? 'this member'} from the society?`, body: 'They lose access to this society in Sahvaas.', confirmText: 'Remove member', tone: 'danger' }))) return;
+    if (!(await confirmDialog({ title: `Remove ${m.profiles?.full_name ?? 'this member'} from the society?`, body: 'They lose access to this society in Hisho.', confirmText: 'Remove member', tone: 'danger' }))) return;
     // 049: memberships change only through functions (a committee admin can no longer write the table)
     const { error: rpcErr } = await supabase.rpc('remove_member', { p_membership_id: m.id });
     if (rpcErr) setError(rpcErr.message);

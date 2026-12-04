@@ -9,7 +9,7 @@ test('bill text has amount in Indian format and a readable due date', () => {
 
 test('invite text mentions the exact email to sign up with', () => {
   const t = inviteText({ societyName: 'Palm Heights', role: 'Resident (Owner)', email: 'r@x.in', appUrl: 'https://app.sahvaas.in', flat: 'B-2' });
-  assert.match(t, /^Hello,\nPalm Heights has invited you to Sahvaas as Resident \(Owner\) for flat B-2\./);
+  assert.match(t, /^Hello,\nPalm Heights has invited you to Hisho as Resident \(Owner\) for flat B-2\./);
   assert.match(t, /Sign up with r@x\.in at https:\/\/app\.sahvaas\.in\/signup/);
 });
 

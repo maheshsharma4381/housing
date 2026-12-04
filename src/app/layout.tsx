@@ -18,10 +18,10 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'Sahvaas - Housing Society Management',
+  title: 'Hisho - Housing Society Management',
   description: 'Maintenance bills, UPI payments, receipts, notices and complaints for housing societies, with double-entry books your CA can trust.',
   openGraph: {
-    title: 'Sahvaas - Housing Society Management',
+    title: 'Hisho - Housing Society Management',
     description: 'Maintenance bills, UPI payments, receipts, notices and complaints for housing societies, with double-entry books your CA can trust.',
     type: 'website',
   },
@@ -29,7 +29,7 @@ export const metadata: Metadata = {
     capable: true,
     // 'default': a light status bar; the page starts below it (translucent would put the header under the clock and notch)
     statusBarStyle: 'default',
-    title: 'Sahvaas',
+    title: 'Hisho',
   },
   icons: {
     icon: [{ url: '/icon.svg', type: 'image/svg+xml' }, { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],

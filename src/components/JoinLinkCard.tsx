@@ -66,7 +66,7 @@ export const JoinLinkCard: React.FC<{ societyId: string; societyName?: string; c
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {copied ? 'Copied' : 'Copy'}
             </button>
             <a
-              href={whatsappLink(`Join ${societyName ?? 'our society'} on Sahvaas: ${link}`)}
+              href={whatsappLink(`Join ${societyName ?? 'our society'} on Hisho: ${link}`)}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-success hover:bg-success/90 text-on-brand font-semibold"

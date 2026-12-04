@@ -20,7 +20,7 @@ export function transferDraftError(d: TransferDraft, today: string, phoneLogin: 
   if (!normalizeMobile(mobile)) return `Mobile ${mobile} is not a valid number`;
   const email = d.buyer_email.trim();
   if (email && (email.indexOf('@') < 1 || email.length > 160)) return 'Enter a valid email for the buyer';
-  if (!email && !phoneLogin) return "Enter the buyer's email: they join Sahvaas with it";
+  if (!email && !phoneLogin) return "Enter the buyer's email: they join Hisho with it";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d.deed_date)) return 'Enter the sale deed date';
   if (d.deed_date > today) return 'The sale deed date cannot be in the future';
   if (squash(d.deed_number).length > 40) return 'The registration number can be up to 40 characters';

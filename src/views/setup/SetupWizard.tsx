@@ -171,7 +171,7 @@ const SocietyStep: React.FC<{ busy: boolean; onCreate: (f: { name: string; pinco
       const res = await fetch(`/api/pincode/${pin}`);
       if (res.ok) {
         const place = await res.json() as { city: string; state: string };
-        // the state as the list spells it, so Sahvaas's GST invoice can tell the same state from another
+        // the state as the list spells it, so Hisho's GST invoice can tell the same state from another
         setF(v => (v.pincode === pin ? { ...v, city: place.city, state: canonicalState(place.state) ?? v.state } : v));
       }
     } catch { /* manual entry */ }

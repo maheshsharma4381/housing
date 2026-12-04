@@ -70,7 +70,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
         <div className="text-center space-y-2">
           <Link href="/" className="inline-flex items-center gap-2">
             <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center text-on-brand font-semibold text-lg">S</div>
-            <span className="font-semibold text-2xl text-fg tracking-tight">Sahvaas</span>
+            <span className="font-semibold text-2xl text-fg tracking-tight">Hisho</span>
           </Link>
           <h1 className="text-xl font-semibold text-fg mt-2">Join your society</h1>
         </div>
@@ -97,7 +97,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
             <div className="space-y-3 text-center">
               <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
               <p className="text-fg text-sm">You are already a member of {status.society_name}.</p>
-              <Link href={getRedirectPath()} className="inline-block px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold">Open Sahvaas</Link>
+              <Link href={getRedirectPath()} className="inline-block px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold">Open Hisho</Link>
             </div>
           ) : status?.status === 'pending' ? (
             <div className="space-y-3 text-center">

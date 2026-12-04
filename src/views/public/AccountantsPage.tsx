@@ -34,7 +34,7 @@ export const AccountantsPage: React.FC = () => {
             </div>
             <h3 className="font-semibold text-fg text-base">GSTR-2B Reconciliation Engine</h3>
             <p className="text-xs text-fg-muted leading-relaxed">
-              Upload monthly GSTR-2B Excel or JSON files directly from the GST portal. Sahvaas compares invoice numbers, supplier GSTINs, and tax values against recorded vendor bills in seconds.
+              Upload monthly GSTR-2B Excel or JSON files directly from the GST portal. Hisho compares invoice numbers, supplier GSTINs, and tax values against recorded vendor bills in seconds.
             </p>
             <div className="text-xs text-warning font-mono pt-2 border-t border-border">
               ✓ Identifies missing ITC before filing deadline
@@ -74,10 +74,10 @@ export const AccountantsPage: React.FC = () => {
             <ShieldCheck className="w-4 h-4" />
             <span>Zero Password Storage Architecture</span>
           </div>
-          <h3 className="text-xl font-semibold text-fg">How Sahvaas Handles GST Safely</h3>
+          <h3 className="text-xl font-semibold text-fg">How Hisho Handles GST Safely</h3>
           <p className="text-xs text-fg leading-relaxed">
             Unlike legacy software that asks users to store sensitive government GST portal passwords on third-party servers, 
-            Sahvaas uses an offline reconciliation engine:
+            Hisho uses an offline reconciliation engine:
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2">
             <div className="p-3 rounded-xl bg-canvas border border-border">
@@ -100,7 +100,7 @@ export const AccountantsPage: React.FC = () => {
             href="/contact"
             className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold text-xs shadow-card transition"
           >
-            <span>Partner with Sahvaas as a CA</span>
+            <span>Partner with Hisho as a CA</span>
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>

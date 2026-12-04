@@ -1,5 +1,5 @@
 // States and union territories of India with their GST state codes (the first two digits of a GSTIN).
-// Used to pick a society's state from a list, and to tell CGST + SGST from IGST on Sahvaas's invoices
+// Used to pick a society's state from a list, and to tell CGST + SGST from IGST on Hisho's invoices
 // even for states typed freely before the list existed ("MH", "maharashtra ", "Orissa").
 
 export const INDIAN_STATES: { code: string; name: string }[] = [

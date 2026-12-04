@@ -29,7 +29,7 @@ const SETTING_FIELDS: { key: string; label: string; numeric?: boolean }[] = [
   { key: 'gst_rate', label: 'GST %', numeric: true },
   { key: 'sac', label: 'SAC code (confirm with CA)' },
   { key: 'seller_name', label: 'Legal name on invoice' },
-  { key: 'seller_gstin', label: 'Sahvaas GSTIN' },
+  { key: 'seller_gstin', label: 'Hisho GSTIN' },
   { key: 'seller_state', label: 'State (for CGST/SGST vs IGST)' },
   { key: 'seller_address', label: 'Address on invoice' },
   { key: 'bank_name', label: 'Bank name (for NEFT)' },

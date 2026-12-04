@@ -71,7 +71,7 @@ export const AuditTrail: React.FC<{ societyId: string }> = ({ societyId }) => {
     <div className="space-y-4 text-sm">
       <div>
         <h2 className="text-2xl font-semibold tracking-tight text-fg">Audit trail</h2>
-        <p className="text-fg-muted">Every change made in Sahvaas for this society: who did it, when, and what changed.</p>
+        <p className="text-fg-muted">Every change made in Hisho for this society: who did it, when, and what changed.</p>
       </div>
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-xs text-fg-muted">From<input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} className={inputClass} /></label>

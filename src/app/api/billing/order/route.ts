@@ -3,7 +3,7 @@ import { createServerSupabaseClient } from '../../../../lib/supabase/server';
 
 /**
  * POST /api/billing/order  { invoiceId }
- * Creates a Razorpay order for an unpaid Sahvaas invoice (committee only) and returns what
+ * Creates a Razorpay order for an unpaid Hisho invoice (committee only) and returns what
  * Razorpay Checkout needs. Without RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET it answers
  * { configured: false } and the page shows bank-transfer details instead.
  */
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
     orderId: order.id,
     amount,
     currency: 'INR',
-    description: `${invoice.invoice_number} · Sahvaas ${invoice.plan_code} plan`,
+    description: `${invoice.invoice_number} · Hisho ${invoice.plan_code} plan`,
     societyName: (invoice.bill_to as { name?: string } | null)?.name ?? '',
     email: user.email ?? '',
     invoiceId: invoice.id,

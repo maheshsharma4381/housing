@@ -6,7 +6,7 @@ import type { Chart, ChartGroup } from './chart';
 /** One row of party_lines(): the flat or vendor a Members Receivable / Sundry Creditors line belongs to. */
 export interface PartyLine { ledger_entry_id: string; kind: 'flat' | 'vendor'; key: string; name: string; amount: number }
 
-export interface TallyLine { code: string; amount: number; party?: string } // debit positive (Sahvaas ledger sign)
+export interface TallyLine { code: string; amount: number; party?: string } // debit positive (Hisho ledger sign)
 
 export interface TallyJournal {
   entry_number: string;
@@ -29,7 +29,7 @@ export function splitPartyLines(lines: { id: string; code: string; amount: numbe
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
-/** Sahvaas system groups → Tally's built-in groups. Other groups are created in Tally under their own name. */
+/** Hisho system groups → Tally's built-in groups. Other groups are created in Tally under their own name. */
 const TALLY_GROUP: Record<string, string> = {
   capital_funds: 'Reserves & Surplus',
   current_liabilities: 'Current Liabilities',

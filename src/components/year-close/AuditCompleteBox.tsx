@@ -16,7 +16,7 @@ import { openYearCloseFile, runYearClose } from './YearEndChecklist';
 const FILE_TYPES = 'application/pdf,image/jpeg,image/png,image/webp';
 
 /**
- * Audit complete: the auditor (or, with no auditor in Sahvaas, the Secretary) records the audit with its report once
+ * Audit complete: the auditor (or, with no auditor in Hisho, the Secretary) records the audit with its report once
  * the checklist is clear; the committee then approves the lock. Whoever marked may withdraw it while it waits.
  */
 export const AuditCompleteBox: React.FC<{ societyId: string; checklist: Checklist; onChanged(): void; planEnded?: boolean }> =

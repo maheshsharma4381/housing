@@ -72,7 +72,7 @@ export const SocietiesPage: React.FC = () => {
 
         {/* Real-world Operations Flow */}
         <div className="bg-surface border border-border rounded-2xl p-8 sm:p-12 space-y-6">
-          <h3 className="text-xl font-semibold text-fg">The Sahvaas Operations Workflow</h3>
+          <h3 className="text-xl font-semibold text-fg">The Hisho Operations Workflow</h3>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
             <div className="p-4 rounded-xl bg-canvas border border-border space-y-2">
               <span className="font-mono text-xs text-brand font-semibold">STEP 01</span>

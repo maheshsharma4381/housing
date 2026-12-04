@@ -50,7 +50,7 @@ export function inviteText(i: InviteMessageInput): string {
   const phoneLogin = i.phoneLogin ?? PHONE_LOGIN_ON;
   return [
     greet(i.inviteeName),
-    `${i.societyName} has invited you to Sahvaas as ${i.role}${i.flat ? ` for flat ${i.flat}` : ''}.`,
+    `${i.societyName} has invited you to Hisho as ${i.role}${i.flat ? ` for flat ${i.flat}` : ''}.`,
     i.mobile && (phoneLogin || !i.email)
       ? phoneLogin
         ? `Log in with your mobile ${formatMobile(i.mobile)} at ${i.appUrl}/login and accept the invitation.`
@@ -108,11 +108,11 @@ function toHtml(text: string, footer: string): string {
   return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#0f172a;max-width:560px">${body}<p style="margin-top:24px;font-size:12px;color:#64748b">${escapeHtml(footer)}</p></div>`;
 }
 
-const FOOTER = 'Sent by Sahvaas on behalf of your housing society. Reply to your society office for questions.';
+const FOOTER = 'Sent by Hisho on behalf of your housing society. Reply to your society office for questions.';
 
 export function inviteEmail(i: InviteMessageInput): EmailContent {
   const text = inviteText(i);
-  return { subject: `${i.societyName} invited you to Sahvaas`, text: `${text}\n\n${FOOTER}`, html: toHtml(text, FOOTER) };
+  return { subject: `${i.societyName} invited you to Hisho`, text: `${text}\n\n${FOOTER}`, html: toHtml(text, FOOTER) };
 }
 
 export function billEmail(b: BillMessageInput): EmailContent {

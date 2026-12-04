@@ -190,7 +190,7 @@ export const RequestDetail: React.FC<{
           <div className="flex items-center gap-1.5 text-success font-semibold"><CheckCircle2 className="w-4 h-4" /> {letter.number}</div>
           <div className="flex flex-wrap gap-3">
             <button onClick={() => openNocLetter(letter, request.society_id)} className="flex items-center gap-1 text-brand cursor-pointer"><Printer className="w-4 h-4" /> Open letter (print or save as PDF)</button>
-            <a href={whatsappLink(`${letter.title} (${letter.number}) for flat ${flatLabel} is ready. Open Sahvaas → Requests to download it.`)}
+            <a href={whatsappLink(`${letter.title} (${letter.number}) for flat ${flatLabel} is ready. Open Hisho → Requests to download it.`)}
               target="_blank" rel="noreferrer" className="flex items-center gap-1 text-success"><Share2 className="w-4 h-4" /> Share on WhatsApp</a>
           </div>
         </div>

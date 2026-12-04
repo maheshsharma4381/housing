@@ -28,7 +28,7 @@ export const OldTenants: React.FC<{ unitIds: string[]; labels: Record<string, st
 
   const remove = async (unit: string, tenants: OldTenant[]) => {
     const names = tenants.map(t => t.name).join(', ');
-    if (!supabase || !(await confirmDialog({ title: `Remove ${names}?`, body: `They lose access to flat ${labels[unit] ?? ''} in Sahvaas.`,
+    if (!supabase || !(await confirmDialog({ title: `Remove ${names}?`, body: `They lose access to flat ${labels[unit] ?? ''} in Hisho.`,
       confirmText: 'Remove access', tone: 'danger' }))) return;
     setBusy(unit); setError(null);
     const { error: err } = await supabase.rpc('remove_old_tenants', { p_unit_id: unit });

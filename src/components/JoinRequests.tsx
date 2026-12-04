@@ -50,7 +50,7 @@ const RequestCard: React.FC<{
     onDone(approve ? `${r.full_name} has joined.` : `${r.full_name}'s request was rejected.`);
   };
 
-  // The flat they named is not in Sahvaas yet: add it, then approve them into it
+  // The flat they named is not in Hisho yet: add it, then approve them into it
   const hint = (r.flat_hint ?? '').trim();
   const createAndApprove = async () => {
     if (!supabase) return;
@@ -97,7 +97,7 @@ const RequestCard: React.FC<{
         </div>
       )}
       {canDecide && !guess && hint && (
-        <p className="text-[13px] text-fg-subtle">Flat {hint} is not in Sahvaas yet. Add it and approve in one step, or choose another flat.</p>
+        <p className="text-[13px] text-fg-subtle">Flat {hint} is not in Hisho yet. Add it and approve in one step, or choose another flat.</p>
       )}
     </li>
   );
