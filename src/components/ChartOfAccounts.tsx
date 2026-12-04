@@ -66,7 +66,7 @@ const DefaultBanks: React.FC<{ societyId: string; canManage: boolean; chart: Cha
         <label className="flex items-center gap-2">Money comes into {select(receipt, setReceipt)}</label>
         <label className="flex items-center gap-2">Bills are paid from {select(payment, setPayment)}</label>
         {canManage && (
-          <button onClick={save} disabled={busy || !changed} className="px-3 py-1 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+          <button onClick={save} disabled={busy || !changed} className="px-3 py-1 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
             Save
           </button>
         )}
@@ -176,7 +176,7 @@ export const ChartOfAccounts: React.FC<{ societyId: string; canManage: boolean }
   const form = (body: React.ReactNode, depth: number) => (
     <form onSubmit={save} className="flex flex-wrap items-center gap-2 py-2" style={{ paddingLeft: 12 + depth * 18 }}>
       {body}
-      <button type="submit" disabled={busy} className="px-3 py-1 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+      <button type="submit" disabled={busy} className="px-3 py-1 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
         {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save'}
       </button>
       <button type="button" onClick={() => setEditor(null)} className="px-3 py-1 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>

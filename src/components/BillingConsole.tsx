@@ -188,7 +188,7 @@ export const BillingConsole: React.FC = () => {
                         <label className="space-y-1"><span className="block text-fg-muted">Flats not billable</span><input value={override.excluded_units} onChange={e => setOverride({ ...override, excluded_units: e.target.value })} className={`w-20 ${cell}`} /></label>
                         <label className="space-y-1"><span className="block text-fg-muted">Valid till</span><input type="date" value={override.valid_till} onChange={e => setOverride({ ...override, valid_till: e.target.value })} className={cell} /></label>
                         <label className="space-y-1 flex-1 min-w-[200px]"><span className="block text-fg-muted">Reason (internal)</span><input value={override.reason} onChange={e => setOverride({ ...override, reason: e.target.value })} className={`w-full ${cell}`} /></label>
-                        <button onClick={() => saveOverride(r.society_id)} disabled={busy !== null || override.reason.trim().length < 3} className="px-3 py-1.5 rounded-lg bg-brand text-on-brand cursor-pointer disabled:opacity-50">Save price</button>
+                        <button onClick={() => saveOverride(r.society_id)} disabled={busy !== null || override.reason.trim().length < 3} className="px-3 py-1.5 rounded-lg bg-brand-strong text-on-brand cursor-pointer disabled:opacity-50">Save price</button>
                         {r.has_override && <button onClick={() => removeOverride(r.society_id)} className="px-3 py-1.5 rounded-lg bg-surface-muted text-fg cursor-pointer">Remove</button>}
                       </div>
                       <div className="space-y-1">
@@ -238,7 +238,7 @@ export const BillingConsole: React.FC = () => {
         </table>
         <div className="p-3 border-t border-border flex items-center justify-end gap-3">
           {!ratesOk && <span role="alert" className="text-danger">{PAID_PLAN_RATE_TEXT}</span>}
-          <button onClick={savePlans} disabled={busy !== null || !ratesOk} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50"><Save className="w-3.5 h-3.5" /> Save plans</button>
+          <button onClick={savePlans} disabled={busy !== null || !ratesOk} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50"><Save className="w-3.5 h-3.5" /> Save plans</button>
         </div>
       </section>
 
@@ -252,7 +252,7 @@ export const BillingConsole: React.FC = () => {
           ))}
         </div>
         <div className="flex justify-end">
-          <button onClick={saveSettings} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50"><Save className="w-3.5 h-3.5" /> Save settings</button>
+          <button onClick={saveSettings} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50"><Save className="w-3.5 h-3.5" /> Save settings</button>
         </div>
       </section>
 
@@ -263,7 +263,7 @@ export const BillingConsole: React.FC = () => {
           <input value={secret} onChange={e => setSecret(e.target.value)} placeholder="Gateway secret (32+ characters)" className={`flex-1 min-w-[260px] font-mono ${cell}`} />
           <button onClick={generateSecret} className="px-3 py-1.5 rounded-lg bg-surface-muted text-fg cursor-pointer">Generate</button>
           <button onClick={() => run('secret', () => supabase!.rpc('platform_set_gateway_secret', { p_secret: secret }), 'Gateway secret saved. Put the same value in Vercel as SAHVAAS_GATEWAY_SECRET.')}
-            disabled={busy !== null || secret.length < 32} className="px-3 py-1.5 rounded-lg bg-brand text-on-brand cursor-pointer disabled:opacity-50">Save secret</button>
+            disabled={busy !== null || secret.length < 32} className="px-3 py-1.5 rounded-lg bg-brand-strong text-on-brand cursor-pointer disabled:opacity-50">Save secret</button>
         </div>
       </section>
 

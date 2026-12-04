@@ -156,7 +156,7 @@ export const Gstr2bPanel: React.FC<{ societyId: string; societyName?: string }> 
                 {parsed.errors.slice(0, 30).map(e => <li key={e}>{e}</li>)}
               </ul>
             )}
-            <button onClick={runImport} disabled={busy || parsed.invoices.length === 0} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+            <button onClick={runImport} disabled={busy || parsed.invoices.length === 0} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} Reconcile {periodLabel(toPeriod(month))}
             </button>
           </div>
@@ -185,7 +185,7 @@ export const Gstr2bPanel: React.FC<{ societyId: string; societyName?: string }> 
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-fg text-sm">Reconciliations</span>
             {uploads.map(u => (
-              <button key={u.id} onClick={() => loadDetail(u.id)} className={`px-3 py-1.5 rounded-lg cursor-pointer ${selected === u.id ? 'bg-brand text-on-brand' : 'bg-surface border border-border text-fg'}`}>
+              <button key={u.id} onClick={() => loadDetail(u.id)} className={`px-3 py-1.5 rounded-lg cursor-pointer ${selected === u.id ? 'bg-brand-strong text-on-brand' : 'bg-surface border border-border text-fg'}`}>
                 {periodLabel(u.return_period)}
               </button>
             ))}

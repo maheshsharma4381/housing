@@ -98,7 +98,7 @@ export const AdsConsole: React.FC = () => {
           <h2 className="text-lg font-semibold text-fg flex items-center gap-2"><Megaphone className="w-4 h-4 text-brand-ink" /> Sponsors</h2>
           <p className="text-fg-muted">Dormant: Hisho has no Free plan, so no society shows local offers. Campaigns are kept for the record.</p>
         </div>
-        {!form && <button onClick={() => setForm(blank())} className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer"><Plus className="w-3.5 h-3.5" /> New campaign</button>}
+        {!form && <button onClick={() => setForm(blank())} className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer"><Plus className="w-3.5 h-3.5" /> New campaign</button>}
       </div>
       <Banner tone="error">{error}</Banner>
       <Banner tone="success">{notice}</Banner>
@@ -140,7 +140,7 @@ export const AdsConsole: React.FC = () => {
                 className="w-full text-fg file:mr-2 file:px-2 file:py-1.5 file:rounded-lg file:border file:border-border-strong file:bg-surface-muted file:text-fg" /></label>
             <div className="sm:col-span-2 flex gap-2">
               <button onClick={save} disabled={busy !== null || !form.sponsor_name.trim() || !form.title.trim() || form.placements.length === 0}
-                className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                 {busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save
               </button>
               <button onClick={() => setForm(null)} className="px-3 rounded-xl bg-surface-muted text-fg cursor-pointer">Cancel</button>

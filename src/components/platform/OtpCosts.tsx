@@ -143,7 +143,7 @@ export const OtpCosts: React.FC = () => {
             </label>
           ))}
         </div>
-        <button onClick={saveSettings} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+        <button onClick={saveSettings} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
           <Save className="w-3.5 h-3.5" /> Save limits
         </button>
       </section>

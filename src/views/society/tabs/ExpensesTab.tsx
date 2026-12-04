@@ -463,7 +463,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
         {([['all', 'All'], ['approval', 'Needs approval'], ['to_pay', 'To pay'], ['invoice_pending', 'Invoice pending'], ['paid', 'Paid']] as [Filter, string][])
           .filter(([f]) => f !== 'invoice_pending' || invoicePending.length > 0).map(([f, label]) => (
           <button key={f} onClick={() => setFilter(f)}
-            className={`px-3 py-1.5 rounded-full font-semibold cursor-pointer ${filter === f ? 'bg-brand text-on-brand' : 'bg-surface border border-border text-fg'}`}>{label}</button>
+            className={`px-3 py-1.5 rounded-full font-semibold cursor-pointer ${filter === f ? 'bg-brand-strong text-on-brand' : 'bg-surface border border-border text-fg'}`}>{label}</button>
         ))}
       </div>
 
@@ -563,13 +563,13 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       <button onClick={() => startFix(exp)} disabled={busy !== null} className="min-h-11 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-muted text-fg font-semibold cursor-pointer disabled:opacity-50">
                         <Pencil className="w-3.5 h-3.5" /> Edit
                       </button>
-                      <button onClick={() => sendAgain(exp)} disabled={busy !== null} className="min-h-11 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                      <button onClick={() => sendAgain(exp)} disabled={busy !== null} className="min-h-11 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                         {busy === exp.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Send again
                       </button>
                     </>
                   )}
                   {exp.status === 'approved' && canGovern && (
-                    <button onClick={() => startPayment(exp)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
+                    <button onClick={() => startPayment(exp)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
                       <Banknote className="w-3.5 h-3.5" /> Record payment
                     </button>
                   )}
@@ -619,7 +619,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                         : <div className="text-fg-muted">Working out TDS…</div>
                     )}
                     <div className="flex gap-2">
-                      <button onClick={() => saveFix(exp)} disabled={busy !== null || (taxBasisChanged(exp, fixing) && !currentSuggestion(fixing, fixSuggestion))} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save changes</button>
+                      <button onClick={() => saveFix(exp)} disabled={busy !== null || (taxBasisChanged(exp, fixing) && !currentSuggestion(fixing, fixSuggestion))} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save changes</button>
                       <button onClick={() => setFixing(null)} className="px-3 py-2 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
                     </div>
                   </div>
@@ -677,7 +677,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({ societyId, currentUser
                       className="col-span-2 sm:col-span-1 text-fg file:mr-2 file:px-2 file:py-1.5 file:rounded-lg file:border file:border-border-strong file:bg-surface-muted file:text-fg" />
                     <input value={attaching.invoiceNumber} onChange={e => setAttaching({ ...attaching, invoiceNumber: e.target.value })} placeholder="Invoice no." className={inputClass} />
                     <input type="date" value={attaching.date} onChange={e => setAttaching({ ...attaching, date: e.target.value })} className={inputClass} />
-                    <button onClick={() => attachInvoice(exp)} disabled={!attaching.file || busy !== null} className="py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Attach</button>
+                    <button onClick={() => attachInvoice(exp)} disabled={!attaching.file || busy !== null} className="py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Attach</button>
                   </div>
                 )}
               </div>

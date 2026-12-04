@@ -141,7 +141,7 @@ export const TaxRulesPanel: React.FC<{ currentUserId?: string }> = ({ currentUse
         </table>
         <div className="p-3 flex flex-wrap items-center justify-between gap-2 border-t border-border">
           <label className="flex items-center gap-2 text-fg">Vendor has no PAN (206AA): <input type="number" min={0} max={100} value={noPanRate} onChange={e => setNoPanRate(Number(e.target.value))} className={`w-20 ${cell}`} /> %</label>
-          <button onClick={saveRules} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+          <button onClick={saveRules} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
             {busy === 'rules' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save rates
           </button>
         </div>
@@ -184,13 +184,13 @@ export const TaxRulesPanel: React.FC<{ currentUserId?: string }> = ({ currentUse
                 <option value="">Never an asset</option>{ASSET_TYPES.map(a => <option key={a.code} value={a.code}>{a.label}</option>)}</select>
               <input type="number" value={newCategory.asset_threshold} onChange={e => setNewCategory({ ...newCategory, asset_threshold: e.target.value })} placeholder="Asset from ₹" className={`w-28 ${cell}`} />
               <button onClick={addCategory} disabled={!/^[a-z0-9_]+$/.test(newCategory.key.trim().toLowerCase()) || !newCategory.label.trim() || busy !== null}
-                className="px-3 py-1.5 rounded-lg bg-brand text-on-brand cursor-pointer disabled:opacity-50">Add</button>
+                className="px-3 py-1.5 rounded-lg bg-brand-strong text-on-brand cursor-pointer disabled:opacity-50">Add</button>
               <button onClick={() => setNewCategory(null)} className="px-3 py-1.5 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>
             </div>
           ) : (
             <button onClick={() => setNewCategory(emptyCategory)} className="flex items-center gap-1 text-brand-ink hover:underline cursor-pointer"><Plus className="w-3.5 h-3.5" /> Add category</button>
           )}
-          <button onClick={saveCategories} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+          <button onClick={saveCategories} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
             {busy === 'categories' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save categories
           </button>
         </div>

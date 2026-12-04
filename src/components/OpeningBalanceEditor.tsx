@@ -358,7 +358,7 @@ const SummaryEditor: React.FC<{ societyId: string; canManage: boolean }> = ({ so
               <button onClick={() => run('save')} disabled={busy} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-muted hover:bg-border text-fg cursor-pointer disabled:opacity-50">
                 {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save draft
               </button>
-              <button onClick={() => run('submit')} disabled={busy || !ties} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand cursor-pointer disabled:opacity-50">
+              <button onClick={() => run('submit')} disabled={busy || !ties} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand cursor-pointer disabled:opacity-50">
                 <Send className="w-3.5 h-3.5" /> Submit for approval
               </button>
             </>
@@ -410,7 +410,7 @@ export const OpeningBalanceEditor: React.FC<{ societyId: string; canManage: bool
         <div className="inline-flex rounded-lg border border-border-strong p-0.5 text-xs" role="group" aria-label="How to enter the opening balance">
           {([['import', 'Import from Excel (full detail)'], ['summary', 'Enter balance sheet (summary)']] as const).map(([k, text]) => (
             <button key={k} type="button" aria-pressed={current === k} onClick={() => setMode(k)}
-              className={`px-3 py-1.5 rounded-md cursor-pointer ${current === k ? 'bg-brand text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{text}</button>
+              className={`px-3 py-1.5 rounded-md cursor-pointer ${current === k ? 'bg-brand-strong text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{text}</button>
           ))}
         </div>
       )}

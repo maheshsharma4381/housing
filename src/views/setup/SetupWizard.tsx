@@ -27,7 +27,7 @@ const ROLES = [
 ];
 
 const input = 'w-full bg-surface border border-border-strong rounded-lg px-3 py-2.5 text-fg outline-none focus:border-brand';
-const primary = 'px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2';
+const primary = 'px-4 py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2';
 const secondary = 'px-4 py-2.5 rounded-lg bg-surface-muted hover:bg-border text-fg font-semibold cursor-pointer';
 const fmt = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -88,7 +88,7 @@ export const SetupWizard: React.FC<{ startNew?: boolean }> = ({ startNew = false
     <div className="space-y-5 text-xs">
       <ol className="flex flex-wrap gap-1.5">
         {STEPS.map((s, i) => (
-          <li key={s.id} className={`px-2.5 py-1 rounded-full font-semibold ${i === current ? 'bg-brand text-on-brand' : i < current ? 'bg-success-soft text-success' : 'bg-surface-muted text-fg-muted'}`}>
+          <li key={s.id} className={`px-2.5 py-1 rounded-full font-semibold ${i === current ? 'bg-brand-strong text-on-brand' : i < current ? 'bg-success-soft text-success' : 'bg-surface-muted text-fg-muted'}`}>
             {i + 2}. {s.label}
           </li>
         ))}
@@ -199,7 +199,7 @@ const SocietyStep: React.FC<{ busy: boolean; onCreate: (f: { name: string; pinco
         <div className="flex flex-wrap gap-2">
           {ROLES.map(r => (
             <button type="button" key={r.value} onClick={() => setF({ ...f, role: r.value })}
-              className={`px-3 py-1.5 rounded-full border cursor-pointer ${f.role === r.value ? 'bg-brand border-brand text-on-brand' : 'border-border-strong text-fg'}`}>{r.label}</button>
+              className={`px-3 py-1.5 rounded-full border cursor-pointer ${f.role === r.value ? 'bg-brand-strong border-brand-strong text-on-brand' : 'border-border-strong text-fg'}`}>{r.label}</button>
           ))}
         </div>
       </div>
@@ -233,7 +233,7 @@ const FlatsStep: React.FC<{ busy: boolean; existing: number; onCreate: (rows: un
         <span className="text-fg-muted">Wings</span>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setWings(noWings ? ['A'] : [''])}
-            className={`px-3 py-1.5 rounded-full border cursor-pointer ${noWings ? 'bg-brand border-brand text-on-brand' : 'border-border-strong text-fg'}`}>
+            className={`px-3 py-1.5 rounded-full border cursor-pointer ${noWings ? 'bg-brand-strong border-brand-strong text-on-brand' : 'border-border-strong text-fg'}`}>
             No wings (101, 102…)
           </button>
           {!noWings && wings.map(w => (
@@ -295,7 +295,7 @@ const MaintenanceStep: React.FC<{ busy: boolean; societyId: string; saved: boole
       <h2 className="text-base font-semibold text-fg">Maintenance</h2>
       <div className="flex gap-2">
         {(['flat', 'sqft'] as const).map(m => (
-          <button key={m} onClick={() => setMode(m)} className={`px-3 py-1.5 rounded-full border cursor-pointer ${mode === m ? 'bg-brand border-brand text-on-brand' : 'border-border-strong text-fg'}`}>
+          <button key={m} onClick={() => setMode(m)} className={`px-3 py-1.5 rounded-full border cursor-pointer ${mode === m ? 'bg-brand-strong border-brand-strong text-on-brand' : 'border-border-strong text-fg'}`}>
             {m === 'flat' ? 'Same for all' : 'Per sq.ft'}
           </button>
         ))}

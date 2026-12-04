@@ -354,7 +354,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
           )}
           <div className="sm:col-span-4 flex justify-end gap-2">
             <button type="button" onClick={() => setNewAccount(null)} className="px-3 py-2 text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
-            <button type="submit" disabled={busy === 'account'} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save account</button>
+            <button type="submit" disabled={busy === 'account'} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save account</button>
           </div>
         </form>
       )}
@@ -408,7 +408,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
           {canManage && !readOnly && (
             <div className="p-4 rounded-xl bg-surface border border-dashed border-border-strong space-y-3">
               <label className="flex flex-wrap items-center gap-3 cursor-pointer">
-                <span className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold"><FileUp className="w-3.5 h-3.5" /> Upload statement</span>
+                <span className="flex items-center gap-1 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold"><FileUp className="w-3.5 h-3.5" /> Upload statement</span>
                 <span className="text-fg-muted">CSV from net banking — SBI, HDFC, ICICI, Axis, Kotak and most others. Re-uploading the same lines is safe.</span>
                 <input type="file" accept=".csv,.txt,text/csv" className="hidden" onChange={e => { pickFile(e.target.files?.[0]); e.target.value = ''; }} />
               </label>
@@ -434,7 +434,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                   </table>
                   <div className="flex justify-end gap-2">
                     <button onClick={() => setFile(null)} className="px-3 py-2 text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
-                    <button onClick={importFile} disabled={busy !== null || file.parsed.rows.length === 0} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                    <button onClick={importFile} disabled={busy !== null || file.parsed.rows.length === 0} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                       {busy === 'import' && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Import {file.parsed.rows.length} lines & match
                     </button>
                   </div>
@@ -452,7 +452,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
               ['all', 'All'],
             ] as const).map(([k, label]) => (
               <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
-                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${filter === k ? 'bg-brand text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{label}</button>
+                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${filter === k ? 'bg-brand-strong text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{label}</button>
             ))}
           </div>
 
@@ -502,7 +502,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                       <div className="flex flex-wrap items-center gap-2">
                         {suggestion && (
                           <button onClick={async () => { if (await rpc(l.id, 'confirm_bank_suggestion', { p_line_id: l.id })) done(`Matched with ${suggestion.label}.`); }} disabled={busy !== null}
-                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                             {busy === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} {suggestionButtonText(l.suggested_kind, suggestion.label)}
                           </button>
                         )}
@@ -544,7 +544,7 @@ export const BankReconciliation: React.FC<BankReconciliationProps> = ({ societyI
                             placeholder="Why? e.g. bank charges, interest, transfer between our accounts" className={`flex-1 ${inputClass}`} />
                         )}
                         <button onClick={() => submitAction(l)} disabled={busy !== null || (acting.kind === 'ignore' ? acting.value.trim().length < 3 : !acting.value)}
-                          className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1">
+                          className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1">
                           {busy === l.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                           {acting.kind === 'record' ? 'Record & verify' : 'Save'}
                         </button>

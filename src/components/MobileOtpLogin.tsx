@@ -89,7 +89,7 @@ export const MobileOtpLogin: React.FC<{ onSignedIn?: (redirectPath: string) => v
           onChange={e => setCode(e.target.value.replace(/\D/g, ''))} required autoFocus
         />
       </label>
-      <button type="submit" disabled={busy || code.length < 6} className="w-full py-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+      <button type="submit" disabled={busy || code.length < 6} className="w-full py-3 rounded-xl bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
         {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
         <span>Log in</span>
       </button>

@@ -38,7 +38,7 @@ export const OwnerContactEdit: React.FC<{
       <input className={inputClass} placeholder="Owner name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
       <input className={inputClass} placeholder="Owner mobile" inputMode="tel" value={form.mobile} onChange={e => setForm(f => ({ ...f, mobile: e.target.value }))} />
       <p className="text-fg-subtle">When this mobile logs in through your joining link, it joins this flat as the owner.</p>
-      <button onClick={save} disabled={busy} className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+      <button onClick={save} disabled={busy} className="px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
         {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save
       </button>
     </div>
@@ -96,7 +96,7 @@ export const OwnerPaste: React.FC<{
       <button
         onClick={save}
         disabled={busy || !parsed || parsed.rows.length === 0}
-        className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+        className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
       >
         {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ClipboardPaste className="w-4 h-4" />}
         <span>Save owners</span>

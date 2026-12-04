@@ -317,7 +317,7 @@ export const FinancialReports: React.FC<FinancialReportsProps> = ({ societyId, s
       <div className="flex flex-wrap gap-1.5 print:hidden">
         {REPORTS.filter(r => r.key !== 'tds' || has('tds_register')).map(r => (
           <button key={r.key} onClick={() => setReport(r.key)}
-            className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition ${report === r.key ? 'bg-brand text-on-brand' : 'bg-surface border border-border text-fg-muted hover:text-fg'}`}>
+            className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition ${report === r.key ? 'bg-brand-strong text-on-brand' : 'bg-surface border border-border text-fg-muted hover:text-fg'}`}>
             {r.label}
           </button>
         ))}

@@ -200,7 +200,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
                                   <option value="wdv">WDV</option><option value="slm">Straight line</option></select></label>
                               <input value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder="Reason (e.g. as advised by CA)" className={`col-span-2 ${inputClass}`} />
                               <button onClick={() => rpc(a.id, 'update_asset', { p_asset_id: a.id, p_name: a.name, p_location: a.location ?? null, p_dep_rate: edit.rate, p_dep_method: edit.method, p_reason: edit.reason || null }, `${a.asset_number} updated.`)}
-                                disabled={busy !== null} className="py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save</button>
+                                disabled={busy !== null} className="py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Save</button>
                             </div>
                           ) : (
                             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
@@ -309,7 +309,7 @@ export const AssetRegister: React.FC<AssetRegisterProps> = ({ societyId, canMana
             <input value={existing.location} onChange={e => setExisting({ ...existing, location: e.target.value })} placeholder="Location (optional)" className={`col-span-2 ${inputClass}`} />
             <div className="col-span-2 flex gap-2">
               <button onClick={saveExisting} disabled={busy !== null || !existing.name.trim() || !existing.purchased || !existing.asOf}
-                className="flex-1 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Add asset</button>
+                className="flex-1 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Add asset</button>
               <button onClick={() => setExisting(null)} className="px-3 rounded-xl bg-surface-muted text-fg cursor-pointer">Cancel</button>
             </div>
           </div>

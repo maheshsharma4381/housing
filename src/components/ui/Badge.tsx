@@ -9,7 +9,7 @@ const TONES: Record<BadgeTone, { cls: string; dot: string }> = {
   warning: { cls: 'bg-warning-soft text-warning', dot: 'bg-warning-solid' },
   danger: { cls: 'bg-danger-soft text-danger', dot: 'bg-danger-solid' },
   info: { cls: 'bg-info-soft text-info', dot: 'bg-info' },
-  brand: { cls: 'bg-brand-soft text-brand-ink', dot: 'bg-brand' },
+  brand: { cls: 'bg-brand-soft text-brand-ink', dot: 'bg-brand-strong' },
 };
 
 /** Small label with a tone; optional dot. */

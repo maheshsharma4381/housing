@@ -97,7 +97,7 @@ const NocTemplates: React.FC<{ societyId: string; types: NocType[]; onSaved: () 
           </div>
           </fieldset>
           <div className="flex gap-2">
-            {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+            {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
             <button onClick={() => setEdit(null)} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">{readOnly ? 'Close' : 'Cancel'}</button>
           </div>
         </div>
@@ -147,7 +147,7 @@ export const FlatRequests: React.FC<{ societyId: string; canManage: boolean; rea
   const shown = useMemo(() => requests.filter(r => status === 'all' || r.status === 'submitted' || r.status === 'changes_asked'), [requests, status]);
   const current = requests.find(r => r.id === selected) ?? null;
   const tab = (id: typeof view, label: string) => (
-    <button onClick={() => setView(id)} className={`px-3 py-1.5 rounded-lg cursor-pointer ${view === id ? 'bg-brand text-on-brand font-semibold' : 'bg-surface text-fg-muted border border-border'}`}>{label}</button>
+    <button onClick={() => setView(id)} className={`px-3 py-1.5 rounded-lg cursor-pointer ${view === id ? 'bg-brand-strong text-on-brand font-semibold' : 'bg-surface text-fg-muted border border-border'}`}>{label}</button>
   );
 
   return (

@@ -245,7 +245,7 @@ export const RequestDetail: React.FC<{
                 })}
                   className="px-3 py-2 rounded-lg bg-success hover:bg-success/90 text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'approve' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Approve'}</button>}
                 <button disabled={busy !== null} onClick={() => run('changes', async () => { await rpc('decide_request', { p_request_id: request.id, p_decision: 'changes', p_note: note }); setNote(''); })}
-                  className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">Ask for changes</button>
+                  className="px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">Ask for changes</button>
               </>
             )}
             <button disabled={busy !== null} onClick={() => run('reject', async () => { await rpc('decide_request', { p_request_id: request.id, p_decision: 'reject', p_note: note }); setNote(''); })}
@@ -258,7 +258,7 @@ export const RequestDetail: React.FC<{
         <div className="flex flex-wrap gap-2">
           {request.status === 'changes_asked' && (
             <button disabled={busy !== null} onClick={() => run('resubmit', async () => { await rpc('resubmit_request', { p_request_id: request.id, p_note: null }); })}
-              className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">Send to the committee again</button>
+              className="px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">Send to the committee again</button>
           )}
           <button disabled={busy !== null} onClick={async () => { if (await confirmDialog({ title: 'Withdraw this request?', confirmText: 'Withdraw', tone: 'danger' })) void run('withdraw', async () => { await rpc('withdraw_request', { p_request_id: request.id }); }); }}
             className="px-3 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">Withdraw</button>

@@ -53,7 +53,7 @@ export const TransferSettings: React.FC<{ societyId: string; readOnly?: boolean 
         <input type="checkbox" checked={v.shifting_required} onChange={e => setV({ ...v, shifting_required: e.target.checked })} />
         Require a shifting booking first: moving in before a tenant is approved, moving out before a sale is approved
       </label>
-      {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+      {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
     </fieldset>
   );
 };

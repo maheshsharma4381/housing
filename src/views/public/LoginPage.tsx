@@ -63,7 +63,7 @@ export const LoginPage: React.FC = () => {
         {/* Brand header */}
         <div className="text-center space-y-2">
           <Link href="/" className="inline-flex items-center gap-2 group">
-            <Logo size={32} />
+            <Logo size={32} tagline />
           </Link>
           <h1 className="text-xl font-semibold text-fg mt-2">Sign in</h1>
           <p className="text-xs text-fg-muted">
@@ -149,7 +149,7 @@ export const LoginPage: React.FC = () => {
             <button
               type="submit"
               disabled={submitting || isLoading}
-              className="w-full mt-2 py-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold text-xs flex items-center justify-center gap-2 shadow-card transition cursor-pointer disabled:opacity-50"
+              className="w-full mt-2 py-3 rounded-xl bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold text-xs flex items-center justify-center gap-2 shadow-card transition cursor-pointer disabled:opacity-50"
             >
               {submitting ? (
                 <>

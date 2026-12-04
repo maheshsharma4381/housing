@@ -50,7 +50,7 @@ export const AddFlatForm: React.FC<{
       </div>
       <div className="flex gap-2">
         <button type="submit" disabled={busy}
-          className={cn('h-9 px-4 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50')}>
+          className={cn('h-9 px-4 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50')}>
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />} Add flat
         </button>
         <button type="button" onClick={onCancel} className="h-9 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>

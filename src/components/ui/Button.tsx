@@ -6,11 +6,11 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'link
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-brand text-on-brand hover:bg-brand-hover shadow-card',
+  primary: 'bg-brand-strong text-on-brand hover:bg-brand-hover shadow-card',
   secondary: 'bg-surface text-fg border border-border-strong hover:bg-surface-muted shadow-card',
   ghost: 'text-fg-muted hover:bg-surface-muted hover:text-fg',
   danger: 'bg-danger-solid text-on-brand hover:bg-danger shadow-card',
-  link: 'text-brand hover:text-brand-hover underline-offset-4 hover:underline px-0',
+  link: 'text-brand hover:text-brand-ink underline-offset-4 hover:underline px-0',
 };
 const SIZES: Record<ButtonSize, string> = {
   sm: 'h-9 px-3 text-[13px] gap-1.5',

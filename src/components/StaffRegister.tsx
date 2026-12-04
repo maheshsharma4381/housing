@@ -154,7 +154,7 @@ export const StaffRegister: React.FC<{ societyId: string; isCommittee: boolean; 
         </div>
         {(canManage || myUnitIds.length > 0) && !draft && (
           <button onClick={() => setDraft({ ...EMPTY, units: canManage ? [] : myUnitIds.slice(0, 1) })}
-            className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer"><Plus className="w-4 h-4" /> Add staff</button>
+            className="px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer"><Plus className="w-4 h-4" /> Add staff</button>
         )}
       </div>
 
@@ -183,7 +183,7 @@ export const StaffRegister: React.FC<{ societyId: string; isCommittee: boolean; 
             </div>
           )}
           <div className="flex gap-2">
-            <button onClick={save} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">
+            <button onClick={save} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">
               {busy === 'save' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}
             </button>
             <button onClick={() => setDraft(null)} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>

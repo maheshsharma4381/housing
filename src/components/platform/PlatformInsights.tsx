@@ -29,7 +29,7 @@ export const SetupFunnel: React.FC = () => {
         {f.steps.map(s => (
           <div key={s.step} className="flex items-center gap-3">
             <span className="w-28 text-fg-muted">{STEP_LABELS[s.step] ?? s.step}</span>
-            <div className="flex-1 h-5 rounded bg-surface-muted overflow-hidden"><div className="h-full bg-brand" style={{ width: `${(100 * s.reached) / top}%` }} /></div>
+            <div className="flex-1 h-5 rounded bg-surface-muted overflow-hidden"><div className="h-full bg-brand-strong" style={{ width: `${(100 * s.reached) / top}%` }} /></div>
             <span className="w-10 text-right text-fg font-semibold">{s.reached}</span>
           </div>
         ))}
@@ -150,7 +150,7 @@ const SupportView: React.FC<{ society: HealthRow; onClose: () => void }> = ({ so
         <div className={`${card} space-y-3`}>
           <p className="text-fg">Read-only for one hour. The society&apos;s committee is told (with your reason), and every view is recorded in the society&apos;s audit log.</p>
           <input className="w-full bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg" placeholder="Why are you opening this society? (e.g. secretary called about bills)" value={reason} onChange={e => setReason(e.target.value)} />
-          <button onClick={open} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+          <button onClick={open} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
             {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Open read-only
           </button>
         </div>
@@ -243,7 +243,7 @@ export const Announcements: React.FC = () => {
         </select>
         <input className={input} placeholder="State (all if empty)" value={f.state} onChange={e => setF({ ...f, state: e.target.value })} />
       </div>
-      <button onClick={send} disabled={busy || f.title.trim().length < 3} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+      <button onClick={send} disabled={busy || f.title.trim().length < 3} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
         {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Send
       </button>
     </div>

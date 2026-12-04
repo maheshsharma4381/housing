@@ -114,7 +114,7 @@ export const PollCard: React.FC<{ poll: PollRow; isCommittee: boolean; canManage
             return (
               <div key={i}>
                 <div className="flex justify-between text-fg"><span>{o}</span><span className="font-mono">{n}</span></div>
-                <div className="h-2 rounded-full bg-surface-muted overflow-hidden"><div className="h-full bg-brand" style={{ width: `${pct}%` }} /></div>
+                <div className="h-2 rounded-full bg-surface-muted overflow-hidden"><div className="h-full bg-brand-strong" style={{ width: `${pct}%` }} /></div>
               </div>
             );
           })}
@@ -143,7 +143,7 @@ export const PollCard: React.FC<{ poll: PollRow; isCommittee: boolean; canManage
                 ))}
               </div>
               <button onClick={() => vote(f.unit_id)} disabled={picked[f.unit_id] === undefined || busy !== null}
-                className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">
+                className="px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">
                 {busy === `vote-${f.unit_id}` ? <Loader2 className="w-4 h-4 animate-spin" /> : f.choice === null ? 'Vote' : 'Change vote'}
               </button>
             </>

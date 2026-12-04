@@ -37,7 +37,7 @@ export const NamePrompt: React.FC = () => {
         <div className="flex gap-2">
           <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Your full name"
             className="flex-1 bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg outline-none focus:border-brand" />
-          <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+          <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
             {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save
           </button>
         </div>

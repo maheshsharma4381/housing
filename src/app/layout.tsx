@@ -12,7 +12,8 @@ import { FeedbackHost } from '../components/ui/feedback';
 const inter = Inter({ subsets: ['latin'], display: 'swap', variable: '--font-inter' });
 
 export const viewport: Viewport = {
-  themeColor: '#2563eb',
+  // the Hisho brand orange (--brand); the app has no dark mode switch yet, so one colour
+  themeColor: '#c2410c',
   width: 'device-width',
   initialScale: 1,
 };

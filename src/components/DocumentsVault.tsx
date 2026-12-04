@@ -132,7 +132,7 @@ export const DocumentsVault: React.FC<DocumentsVaultProps> = ({ societyId, canMa
           <label className="flex items-center gap-2 text-fg cursor-pointer">
             <input type="checkbox" checked={restricted} onChange={e => setRestricted(e.target.checked)} /> Committee only (residents cannot see it)
           </label>
-          <button type="submit" disabled={uploading || !file} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+          <button type="submit" disabled={uploading || !file} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
             {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} Upload (PDF / image, max 10 MB)
           </button>
         </form>

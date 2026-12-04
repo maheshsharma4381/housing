@@ -62,7 +62,7 @@ export const JoinLinkCard: React.FC<{ societyId: string; societyName?: string; c
         <>
           <div className="px-3 py-2 rounded-lg bg-canvas border border-border-strong font-mono text-brand break-all select-all">{link}</div>
           <div className="flex flex-wrap gap-2">
-            <button onClick={copy} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
+            <button onClick={copy} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {copied ? 'Copied' : 'Copy'}
             </button>
             <a

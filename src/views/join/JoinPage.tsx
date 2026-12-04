@@ -69,7 +69,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
       <div className="w-full max-w-md space-y-6">
         <div className="text-center space-y-2">
           <Link href="/" className="inline-flex items-center gap-2">
-            <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center text-on-brand font-semibold text-lg">S</div>
+            <div className="w-10 h-10 rounded-xl bg-brand-strong flex items-center justify-center text-on-brand font-semibold text-lg">S</div>
             <span className="font-semibold text-2xl text-fg tracking-tight">Hisho</span>
           </Link>
           <h1 className="text-xl font-semibold text-fg mt-2">Join your society</h1>
@@ -82,7 +82,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
             <div className="space-y-3 text-center">
               <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
               <p className="text-fg text-sm">You have joined {result.society_name} — Flat {result.flat}.</p>
-              <Link href="/resident" className="inline-block px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold">Go to my flat</Link>
+              <Link href="/resident" className="inline-block px-4 py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold">Go to my flat</Link>
             </div>
           ) : result?.status === 'requested' ? (
             <div className="space-y-3 text-center">
@@ -97,7 +97,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
             <div className="space-y-3 text-center">
               <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
               <p className="text-fg text-sm">You are already a member of {status.society_name}.</p>
-              <Link href={getRedirectPath()} className="inline-block px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold">Open Hisho</Link>
+              <Link href={getRedirectPath()} className="inline-block px-4 py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold">Open Hisho</Link>
             </div>
           ) : status?.status === 'pending' ? (
             <div className="space-y-3 text-center">
@@ -117,7 +117,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
           ) : !isAuthenticated ? (
             <div className="space-y-3 text-center">
               <p className="text-fg">Your society&apos;s committee shared this link. Log in, or create an account, to join.</p>
-              <Link href={`/login?returnUrl=${back}`} className="block w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold">Log in to join</Link>
+              <Link href={`/login?returnUrl=${back}`} className="block w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold">Log in to join</Link>
               <Link href={`/signup?returnUrl=${back}`} className="block text-brand hover:underline">New here? Create an account</Link>
             </div>
           ) : (
@@ -135,7 +135,7 @@ export const JoinPage: React.FC<{ code: string }> = ({ code }) => {
                 <span className="text-fg-muted">Your flat (e.g. A-101)</span>
                 <input className={inputClass} value={form.flat} onChange={e => setForm(f => ({ ...f, flat: e.target.value }))} />
               </label>
-              <button type="submit" disabled={busy} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+              <button type="submit" disabled={busy} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
                 {busy && <Loader2 className="w-4 h-4 animate-spin" />} Join
               </button>
             </form>

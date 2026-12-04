@@ -21,7 +21,7 @@ export default function NotFound() {
           <div className="pt-2">
             <Link
               href="/"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold shadow-card transition"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold shadow-card transition"
             >
               <Home className="w-4 h-4" />
               <span>Back to Homepage</span>

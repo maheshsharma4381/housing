@@ -97,7 +97,7 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
         {canManage && (
           <button
             onClick={() => { setShowAdd(v => !v); setShowImport(false); }}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer"
           >
             {showAdd ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
             <span>{showAdd ? 'Close' : 'Add flat'}</span>
@@ -178,7 +178,7 @@ export const UnitsTab: React.FC<UnitsTabProps> = ({ societyId, societyName, unit
           <button
             onClick={handleImport}
             disabled={importing || !parsed || parsed.rows.length === 0}
-            className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
             <span>{importing ? 'Importing…' : `Import ${parsed?.rows.length ?? 0} Flats`}</span>

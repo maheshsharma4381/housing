@@ -123,7 +123,7 @@ export const NoticesTab: React.FC<NoticesTabProps> = ({ societyId, currentUserId
             <input type="checkbox" checked={pinned} onChange={e => setPinned(e.target.checked)} /> Pin to top
           </label>
         </div>
-        <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+        <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
           {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Publish Notice
         </button>
       </form>}

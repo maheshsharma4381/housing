@@ -103,7 +103,7 @@ const escapeHtml = (s: string) =>
 function toHtml(text: string, footer: string): string {
   const body = escapeHtml(text)
     .split('\n')
-    .map(line => `<p style="margin:0 0 12px">${line.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>')}</p>`)
+    .map(line => `<p style="margin:0 0 12px">${line.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#c2410c">$1</a>')}</p>`)
     .join('');
   return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#0f172a;max-width:560px">${body}<p style="margin-top:24px;font-size:12px;color:#64748b">${escapeHtml(footer)}</p></div>`;
 }

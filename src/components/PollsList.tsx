@@ -88,7 +88,7 @@ export const PollsList: React.FC<{ societyId: string; isCommittee: boolean; canM
           <label className="block text-fg">Closes on
             <input type="datetime-local" value={closes} onChange={e => setCloses(e.target.value)} className={`${inputClass} mt-1`} />
           </label>
-          <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+          <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Vote className="w-4 h-4" />} Open poll
           </button>
         </form>

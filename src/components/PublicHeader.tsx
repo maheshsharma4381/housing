@@ -35,7 +35,7 @@ export const PublicHeader: React.FC = () => {
         <div className="flex items-center justify-between h-16">
           {/* Logo & Brand */}
           <Link href="/" className="flex items-center" aria-label="Hisho home">
-            <Logo size={30} />
+            <Logo size={30} tagline />
           </Link>
 
           {/* Desktop Navigation Links */}
@@ -66,7 +66,7 @@ export const PublicHeader: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Link
                   href={getRedirectPath()}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold shadow-card transition"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold shadow-card transition"
                 >
                   <LayoutDashboard className="w-3.5 h-3.5" />
                   <span>Go to Workspace</span>
@@ -91,7 +91,7 @@ export const PublicHeader: React.FC = () => {
 
                 <Link
                   href="/contact"
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold shadow-card transition"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold shadow-card transition"
                 >
                   <span>Book Demo</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -138,7 +138,7 @@ export const PublicHeader: React.FC = () => {
                 <Link
                   href={getRedirectPath()}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-brand text-on-brand text-xs font-semibold shadow-card"
+                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-brand-strong text-on-brand text-xs font-semibold shadow-card"
                 >
                   <LayoutDashboard className="w-4 h-4" />
                   <span>Go to Workspace</span>
@@ -165,7 +165,7 @@ export const PublicHeader: React.FC = () => {
                 <Link
                   href="/contact"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="w-full text-center py-2.5 rounded-lg bg-brand text-on-brand text-xs font-semibold"
+                  className="w-full text-center py-2.5 rounded-lg bg-brand-strong text-on-brand text-xs font-semibold"
                 >
                   Book Demo
                 </Link>

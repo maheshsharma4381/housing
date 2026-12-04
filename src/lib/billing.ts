@@ -82,7 +82,7 @@ export async function payInvoiceOnline(invoiceId: string): Promise<PayResult> {
       description: order.description,
       notes: { invoice_id: invoiceId },
       prefill: { email: order.email, name: order.societyName },
-      theme: { color: '#0369a1' },
+      theme: { color: '#c2410c' },
       modal: { ondismiss: () => resolve({ kind: 'cancelled' }) },
       handler: async (resp: CheckoutResponse) => {
         const v = await fetch('/api/billing/verify', {

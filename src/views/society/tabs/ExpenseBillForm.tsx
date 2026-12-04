@@ -352,7 +352,7 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
           <div className="flex flex-wrap gap-2">
             {OTHER_ANSWERS.map(([value, label]) => (
               <button key={value} type="button" role="radio" aria-checked={form.otherNature === value} onClick={() => set('otherNature', value)}
-                className={`px-3 py-1.5 rounded-lg border cursor-pointer ${form.otherNature === value ? 'bg-brand border-brand text-on-brand' : 'bg-surface border-border-strong text-fg hover:border-brand'}`}>
+                className={`px-3 py-1.5 rounded-lg border cursor-pointer ${form.otherNature === value ? 'bg-brand-strong border-brand-strong text-on-brand' : 'bg-surface border-border-strong text-fg hover:border-brand'}`}>
                 {label}
               </button>
             ))}
@@ -366,7 +366,7 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
           <input value={newVendor.name} onChange={e => setNewVendor({ ...newVendor, name: e.target.value })} placeholder="Vendor name" className={`col-span-2 ${inputClass}`} />
           <input value={newVendor.phone} onChange={e => setNewVendor({ ...newVendor, phone: e.target.value })} placeholder="Phone" className={inputClass} />
           <input value={newVendor.gstin} onChange={e => setNewVendor({ ...newVendor, gstin: e.target.value })} placeholder="GSTIN (gives PAN)" maxLength={15} className={inputClass} />
-          <button type="button" onClick={saveVendor} className="rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">Save vendor</button>
+          <button type="button" onClick={saveVendor} className="rounded-xl bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">Save vendor</button>
         </div>
       )}
 
@@ -459,7 +459,7 @@ export const ExpenseBillForm: React.FC<ExpenseBillFormProps> = ({ societyId, ven
       <div className="flex flex-wrap items-center justify-between gap-2 text-fg">
         <span>Net payable: <strong className="text-fg">{formatINR(Math.max(gross - form.tds, 0))}</strong>{mode === 'none' && <span className="text-fg-subtle"> · a payment voucher number is created</span>}</span>
       </div>
-      <button type="submit" disabled={busy !== null} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+      <button type="submit" disabled={busy !== null} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
         {busy === 'save' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4" />} Send for approval ({requiredApprovals} needed)
       </button>
     </form>

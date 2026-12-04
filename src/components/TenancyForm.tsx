@@ -49,7 +49,7 @@ export const TenancyForm: React.FC<{
       <input value={d.police_ref} onChange={e => setD({ ...d, police_ref: e.target.value })} maxLength={60} placeholder="Police intimation reference (optional)" className={inputClass} />
       <p className="text-fg-muted">After sending, add the agreement, the police papers and the tenant&apos;s ID on the request. The tenant gets an invite once the committee approves.</p>
       <div className="flex gap-2">
-        <button onClick={submit} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send to the committee'}</button>
+        <button onClick={submit} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send to the committee'}</button>
         <button onClick={onCancel} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>
       </div>
     </div>

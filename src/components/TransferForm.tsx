@@ -41,7 +41,7 @@ export const TransferForm: React.FC<{ unitId: string; flatLabel: string; onDone:
         <label className="text-fg-muted">Registration No. (optional)<input value={d.deed_number} onChange={e => setD({ ...d, deed_number: e.target.value })} maxLength={40} placeholder="As on the Index II" className={`${inputClass} mt-1`} /></label>
       </div>
       <div className="flex gap-2">
-        <button onClick={submit} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send to the committee'}</button>
+        <button onClick={submit} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send to the committee'}</button>
         <button onClick={onCancel} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>
       </div>
     </div>

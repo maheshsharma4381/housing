@@ -72,7 +72,7 @@ export const RuleFlats: React.FC<{
             ))}
           </div>
           <div className="flex gap-2">
-            <button onClick={save} disabled={busy} className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+            <button onClick={save} disabled={busy} className="px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
               {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Charge {chosen.size} flats
             </button>
             <button onClick={() => setOpen(false)} className="px-3 py-1.5 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>

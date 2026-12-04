@@ -49,7 +49,7 @@ const PhonePreview: React.FC = () => (
   <div aria-hidden="true" className="mx-auto w-[280px] rounded-[2rem] border border-border-strong bg-surface p-2 shadow-pop">
     <div className="rounded-[1.6rem] bg-canvas overflow-hidden">
       <div className="flex items-center gap-2 px-4 py-3 bg-surface border-b border-border">
-        <span className="w-7 h-7 rounded-lg bg-brand" />
+        <span className="w-7 h-7 rounded-lg bg-brand-strong" />
         <div>
           <div className="text-[13px] font-semibold text-fg">Your society</div>
           <div className="text-xs text-fg-subtle">Flat A-101 · Owner</div>
@@ -60,7 +60,7 @@ const PhonePreview: React.FC = () => (
           <div className="text-xs text-fg-muted">December maintenance</div>
           <div className="text-2xl font-semibold text-fg tabular-nums">₹2,000</div>
           <Badge tone="warning" dot>Due 10 Dec</Badge>
-          <div className="mt-3 h-10 rounded-lg bg-brand text-on-brand text-[13px] font-semibold flex items-center justify-center">Pay ₹2,000 via UPI</div>
+          <div className="mt-3 h-10 rounded-lg bg-brand-strong text-on-brand text-[13px] font-semibold flex items-center justify-center">Pay ₹2,000 via UPI</div>
         </div>
         <div className="rounded-xl bg-surface border border-border p-3 space-y-2">
           <div className="text-[12px] font-semibold text-fg">Paid already? Enter the UTR</div>
@@ -122,7 +122,7 @@ export const HomePage: React.FC = () => {
                     <li key={pt} className="flex items-start gap-2"><CheckCircle2 className="w-4 h-4 mt-0.5 text-success shrink-0" aria-hidden="true" />{pt}</li>
                   ))}
                 </ul>
-                <Link href={p.href} className="mt-5 inline-flex items-center gap-1.5 text-sm font-semibold text-brand hover:text-brand-hover">
+                <Link href={p.href} className="mt-5 inline-flex items-center gap-1.5 text-sm font-semibold text-brand hover:text-brand-ink">
                   {p.link} <ArrowRight className="w-4 h-4" />
                 </Link>
               </article>
@@ -139,7 +139,7 @@ export const HomePage: React.FC = () => {
           <ol className="mt-10 grid gap-6 md:grid-cols-3">
             {STEPS.map(s => (
               <li key={s.n} className="space-y-2">
-                <span className="w-9 h-9 rounded-full bg-brand text-on-brand font-semibold flex items-center justify-center">{s.n}</span>
+                <span className="w-9 h-9 rounded-full bg-brand-strong text-on-brand font-semibold flex items-center justify-center">{s.n}</span>
                 <h3 className="text-lg font-semibold">{s.title}</h3>
                 <p className="text-sm text-fg-muted leading-relaxed">{s.body}</p>
               </li>

@@ -117,7 +117,7 @@ export const PriorYearEditor: React.FC<{ societyId: string; canEdit: boolean }> 
           {Math.abs(diff) < 0.005 ? '✓ Debits equal credits' : `Debits and credits differ by ${formatINR(Math.abs(diff))} — fine if you only entered Income & Expenditure`}
         </span>
         {canEdit && (
-          <button onClick={save} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+          <button onClick={save} disabled={busy !== null} className="flex items-center gap-1 px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
             {busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save {fyLabel(fyEnd)}
           </button>
         )}

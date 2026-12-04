@@ -113,7 +113,7 @@ export const TransferDetails: React.FC<{
                 <label className="text-fg-muted">Transfer premium (₹)<input type="number" min={0} max={25000} value={fees.premium} onChange={e => setFees({ ...fees, premium: e.target.value })} className={inputClass} /></label>
               </div>
               <div className="text-fg-subtle">Many bye-laws charge no premium when the flat goes to a family member. Enter 0 for no charge.</div>
-              <button onClick={billFees} disabled={busy !== null} className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">
+              <button onClick={billFees} disabled={busy !== null} className="px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">
                 {busy === 'fees' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Bill transfer fees'}</button>
             </div>
           )}

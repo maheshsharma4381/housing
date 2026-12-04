@@ -118,7 +118,7 @@ export const ComplaintThread: React.FC<ComplaintThreadProps> = ({ complaint, cur
       {complaint.status !== 'closed' && !readOnly && (
         <form onSubmit={send} className="flex gap-2">
           <input value={message} onChange={e => setMessage(e.target.value)} maxLength={2000} placeholder="Add an update…" className={`flex-1 ${inputClass}`} />
-          <button type="submit" disabled={sending || !message.trim()} className="px-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand cursor-pointer disabled:opacity-50">
+          <button type="submit" disabled={sending || !message.trim()} className="px-3 rounded-xl bg-brand-strong hover:bg-brand-hover text-on-brand cursor-pointer disabled:opacity-50">
             {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
         </form>

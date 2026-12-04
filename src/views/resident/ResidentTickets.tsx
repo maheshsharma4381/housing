@@ -78,7 +78,7 @@ export const ResidentTickets: React.FC<ResidentTicketsProps> = ({ societyId, uni
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold text-fg">My Helpdesk Tickets</h2>
         {!readOnly && (
-          <button onClick={() => setShowForm(v => !v)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
+          <button onClick={() => setShowForm(v => !v)} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
             {showForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
             <span>{showForm ? 'Close' : 'New Ticket'}</span>
           </button>
@@ -102,7 +102,7 @@ export const ResidentTickets: React.FC<ResidentTicketsProps> = ({ societyId, uni
           </div>
           <input value={title} onChange={e => setTitle(e.target.value)} maxLength={191} placeholder="Short title, e.g. Water leaking from ceiling" className={inputClass} />
           <textarea rows={4} value={description} onChange={e => setDescription(e.target.value)} placeholder="Details: where, since when, best time to visit…" className={inputClass} />
-          <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+          <button type="submit" disabled={saving} className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Raise Ticket
           </button>
         </form>

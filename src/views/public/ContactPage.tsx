@@ -234,7 +234,7 @@ export const ContactPage: React.FC = () => {
                 <button
                   type="submit"
                   disabled={sending}
-                  className="w-full py-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold text-xs flex items-center justify-center gap-2 shadow-card transition cursor-pointer disabled:opacity-50"
+                  className="w-full py-3 rounded-xl bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold text-xs flex items-center justify-center gap-2 shadow-card transition cursor-pointer disabled:opacity-50"
                 >
                   {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                   <span>{sending ? 'Sending…' : 'Submit Consultation Request'}</span>

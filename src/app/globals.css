@@ -13,17 +13,21 @@
   --fg: #101828;
   --fg-muted: #475467;
   --fg-subtle: #667085;
-  --brand: #2563eb;
-  --brand-hover: #1d4ed8;
-  --brand-soft: #eff4ff;
-  --brand-ink: #1e40af;
+  /* Hisho orange. --brand is brand text, borders and focus rings; --brand-strong is solid brand fills
+     (buttons, selected chips) under --on-brand text. Same in light, split in dark for contrast. */
+  --brand: #c2410c;
+  --brand-strong: #c2410c;
+  --brand-hover: #9a3412;
+  --brand-soft: #fff7ed;
+  --brand-ink: #9a3412;
   --on-brand: #ffffff;
   --success: #067647;
   --success-soft: #ecfdf3;
   --success-solid: #12b76a;
-  --warning: #b54708;
-  --warning-soft: #fffaeb;
-  --warning-solid: #f79009;
+  /* amber-yellow, so a warning never reads as the orange brand */
+  --warning: #a16207;
+  --warning-soft: #fefce8;
+  --warning-solid: #eab308;
   --danger: #b42318;
   --danger-soft: #fef3f2;
   --danger-solid: #f04438;
@@ -42,10 +46,15 @@
   --fg: #e6e9ef;
   --fg-muted: #a3acba;
   --fg-subtle: #8a94a6;
-  --brand-soft: rgba(37, 99, 235, 0.12);
-  --brand-ink: #93b4ff;
+  /* brand text on dark surfaces is a light orange (7.9:1 on surface); white on --brand-strong is 5.2:1 */
+  --brand: #fb923c;
+  --brand-strong: #c2410c;
+  --brand-hover: #9a3412;
+  --brand-soft: rgba(234, 88, 12, 0.14);
+  --brand-ink: #fdba74;
   --success-soft: rgba(18, 183, 106, 0.12);
-  --warning-soft: rgba(247, 144, 9, 0.12);
+  --warning: #facc15;
+  --warning-soft: rgba(234, 179, 8, 0.12);
   --danger-soft: rgba(240, 68, 56, 0.12);
   --info-soft: rgba(46, 144, 250, 0.12);
 }
@@ -62,6 +71,7 @@
   --color-fg-muted: var(--fg-muted);
   --color-fg-subtle: var(--fg-subtle);
   --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
   --color-brand-hover: var(--brand-hover);
   --color-brand-soft: var(--brand-soft);
   --color-brand-ink: var(--brand-ink);

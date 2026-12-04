@@ -78,7 +78,7 @@ export const OwnerChange: React.FC<{ societyId: string; unitId: string; unitLabe
           <label className="space-y-1"><span className="text-fg-muted">Transfer date</span>
             <input type="date" max={todayIso()} value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} className={inputClass} /></label>
           <button onClick={save} disabled={busy || form.name.trim().length < 2 || ((!PHONE_LOGIN_ON || !form.mobile.trim()) && !form.email.includes('@')) || !form.date}
-            className="sm:col-span-2 flex items-center justify-center gap-1.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+            className="sm:col-span-2 flex items-center justify-center gap-1.5 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
             {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Record owner change
           </button>
         </div>

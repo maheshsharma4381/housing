@@ -97,7 +97,7 @@ export const PeriodButton: React.FC<{ compact?: boolean; className?: string }> =
           </div>
           <div className="px-1.5 pb-1">
             <button type="button" disabled={bad} onClick={() => choose({ from, to })}
-              className="w-full h-11 md:h-9 rounded-lg bg-brand text-on-brand text-sm font-semibold hover:bg-brand-hover cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+              className="w-full h-11 md:h-9 rounded-lg bg-brand-strong text-on-brand text-sm font-semibold hover:bg-brand-hover cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
               Apply
             </button>
           </div>

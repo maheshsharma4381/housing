@@ -65,7 +65,7 @@ export const FlatStatement: React.FC<{ unitId: string; societyName: string }> = 
       <div className="flex flex-wrap items-center gap-2">
         {(['this', 'last', 'custom'] as const).map(p => (
           <button key={p} onClick={() => setPeriod(p)}
-            className={`px-3 py-1.5 rounded-full border cursor-pointer ${period === p ? 'bg-brand border-brand text-on-brand' : 'border-border-strong text-fg'}`}>
+            className={`px-3 py-1.5 rounded-full border cursor-pointer ${period === p ? 'bg-brand-strong border-brand-strong text-on-brand' : 'border-border-strong text-fg'}`}>
             {p === 'this' ? 'This year' : p === 'last' ? 'Last year' : 'Custom'}
           </button>
         ))}
@@ -108,7 +108,7 @@ export const FlatStatement: React.FC<{ unitId: string; societyName: string }> = 
       )}
       {st && (
         <div className="flex gap-2">
-          <button onClick={print} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
+          <button onClick={print} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">
             <Printer className="w-3.5 h-3.5" /> Download PDF
           </button>
           <a href={whatsappLink(`${societyName}: Flat ${st.flat} statement ${fmt(st.from)} – ${fmt(st.to)}. Closing balance: ${balanceText(Number(st.closing))}.`)}

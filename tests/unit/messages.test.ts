@@ -48,7 +48,7 @@ test('emails escape HTML from user-controlled names and link URLs', () => {
   const e = billEmail({ societyName: '<script>alert(1)</script> CHS', flat: '1', billNumber: 'B1', amount: 100, dueDate: '2026-10-10', appUrl: 'https://app.sahvaas.in' });
   assert.ok(!e.html.includes('<script>'));
   assert.ok(e.html.includes('&lt;script&gt;'));
-  assert.ok(e.html.includes('<a href="https://app.sahvaas.in/resident">'));
+  assert.ok(e.html.includes('<a href="https://app.sahvaas.in/resident" style="color:#c2410c">'));
   assert.match(e.subject, /bill B1 — ₹100 due 10 Oct 2026/);
 
   const r = receiptEmail({ societyName: 'S', flat: '1', receiptNumber: 'RCPT-2026-00001', amount: 500, utr: '123456789012', receiptUrl: 'https://app.sahvaas.in/receipt/abc' });

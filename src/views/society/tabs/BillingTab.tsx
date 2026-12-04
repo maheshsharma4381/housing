@@ -334,7 +334,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({ societyId, bills: allBil
                     {i > 0 && <li aria-hidden="true" className="w-6 h-px bg-border-strong" />}
                     <li aria-current={current ? 'step' : undefined} className={cn('flex items-center gap-1.5 font-medium', done ? 'text-success' : current ? 'text-brand-ink' : 'text-fg-subtle')}>
                       <span className={cn('w-5 h-5 rounded-full flex items-center justify-center text-xs',
-                        done ? 'bg-success-soft' : current ? 'bg-brand text-on-brand' : 'bg-surface-muted')}>
+                        done ? 'bg-success-soft' : current ? 'bg-brand-strong text-on-brand' : 'bg-surface-muted')}>
                         {done ? <Check className="w-3 h-3" /> : n}
                       </span>
                       {label}

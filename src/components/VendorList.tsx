@@ -67,7 +67,7 @@ const VendorEdit: React.FC<{
       )}
       <div className="flex gap-2">
         <button type="submit" disabled={busy}
-          className="h-8 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+          className="h-8 px-3 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} {vendor ? 'Save' : 'Add vendor'}
         </button>
         <button type="button" onClick={onCancel} className="h-8 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
@@ -105,7 +105,7 @@ export const VendorList: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div className="font-semibold text-fg">Vendors ({vendors.length})</div>
         {canEdit && editing !== 'new' && (
-          <button onClick={() => setEditing('new')} className="h-8 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+          <button onClick={() => setEditing('new')} className="h-8 px-3 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
             <Plus className="w-3.5 h-3.5" /> Add vendor
           </button>
         )}

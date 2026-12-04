@@ -51,7 +51,7 @@ export const EditFlatForm: React.FC<{ flat: Unit; units: Unit[]; onSaved: (msg: 
       </div>
       <div className="flex gap-2">
         <button type="submit" disabled={busy}
-          className="h-8 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+          className="h-8 px-3 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save
         </button>
         <button type="button" onClick={onCancel} className="h-8 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>

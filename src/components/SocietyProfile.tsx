@@ -61,7 +61,7 @@ export const SocietyProfile: React.FC<{ societyId: string; viewOnly?: boolean }>
           </label>
         ))}
       </div>
-      {!viewOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+      {!viewOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
         {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save profile
       </button>}
     </section>

@@ -56,7 +56,7 @@ export const TenancySettings: React.FC<{ societyId: string; readOnly?: boolean }
           </div>
         ))}
         {items.length < 10 && !readOnly && <button onClick={() => setItems([...items, { key: '', label: '', required: false }])} className="flex items-center gap-1 text-brand cursor-pointer"><Plus className="w-4 h-4" /> Add a document</button>}
-        {!readOnly && <button onClick={saveList} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'list' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save list'}</button>}
+        {!readOnly && <button onClick={saveList} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'list' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save list'}</button>}
       </div>
       <div className="p-4 rounded-xl bg-surface border border-border space-y-2">
         <div className="font-semibold text-fg">Non-occupancy charges</div>
@@ -64,7 +64,7 @@ export const TenancySettings: React.FC<{ societyId: string; readOnly?: boolean }
         <div className="flex gap-2 items-center">
           <input type="number" min={0} max={10} step={0.5} value={pct} onChange={e => setPct(e.target.value)} className="w-24 bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg" />
           <span className="text-fg">%</span>
-          {!readOnly && <button onClick={savePct} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'pct' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+          {!readOnly && <button onClick={savePct} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy === 'pct' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
         </div>
       </div>
     </fieldset>

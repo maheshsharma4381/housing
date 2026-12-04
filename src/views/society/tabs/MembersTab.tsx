@@ -367,7 +367,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
           <p className="text-fg-muted">{people.length} people • {invites.length} pending invites</p>
         </div>
         <button type="button" onClick={() => setShowInvite(v => !v)} aria-expanded={inviteOpen}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer">
+          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer">
           {inviteOpen ? <XCircle className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />} {inviteOpen ? 'Close' : 'Invite a member'}
         </button>
       </div>
@@ -426,7 +426,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
         <button
           type="submit"
           disabled={sending}
-          className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
         >
           {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
           <span>{sending ? 'Saving…' : 'Save invite'}</span>
@@ -455,7 +455,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                   <input type="date" value={mgrUntil} onChange={e => setMgrUntil(e.target.value)} className={inputClass} /></label>
               </div>
               <div className="flex gap-2">
-                <button type="submit" disabled={mgrBusy} className="px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50">
+                <button type="submit" disabled={mgrBusy} className="px-4 py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50">
                   {mgrBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />} Save invite
                 </button>
                 <button type="button" onClick={() => setShowManager(false)} className="px-3 py-2.5 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
@@ -582,7 +582,7 @@ export const MembersTab: React.FC<MembersTabProps> = ({ societyId, societyName, 
                               <option value="resident_tenant">Tenant</option>
                             </select>
                             <button type="button" onClick={() => sendOwnFlatInvite(person.committee!)} disabled={ownFlatBusy}
-                              className="h-9 flex items-center gap-1 px-3 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                              className="h-9 flex items-center gap-1 px-3 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                               {ownFlatBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Send invite
                             </button>
                             <button type="button" onClick={() => setOwnFlatFor(null)} className="h-9 px-3 rounded-lg text-fg-muted hover:text-fg cursor-pointer">Cancel</button>

@@ -117,7 +117,7 @@ export const FeaturesPage: React.FC = () => {
         <div className="text-center pt-6">
           <Link
             href="/contact"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold text-xs shadow-card transition"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold text-xs shadow-card transition"
           >
             <span>Schedule a Demo for Your Committee</span>
             <ArrowRight className="w-4 h-4" />

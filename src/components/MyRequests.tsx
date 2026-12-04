@@ -79,7 +79,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
         {!readOnly && <div className="flex flex-wrap gap-2 justify-end">
           {!form && !tenantFor && unitIds.length > 0 && (
             <button onClick={() => { const unit = unitIds[0]; setForm({ unit, type: allowed(unit)[0]?.id ?? '', purpose: '', addressee: '' }); setDone(null); }}
-              className="px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer"><Plus className="w-4 h-4" /> New NOC request</button>
+              className="px-3 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center gap-1.5 cursor-pointer"><Plus className="w-4 h-4" /> New NOC request</button>
           )}
           {!form && !tenantFor && !shiftFor && unitIds.length > 0 && (
             <button onClick={() => { setShiftFor(unitIds[0]); setDone(null); }}
@@ -160,7 +160,7 @@ export const MyRequests: React.FC<{ societyId: string; userId: string; flats: My
           {(() => { const t = types.find(x => x.id === form.type); return t && t.checklist.length > 0
             ? <div className="text-fg-muted">You will be asked for: {t.checklist.map(c => c.label + (c.required ? '' : ' (optional)')).join(', ')}</div> : null; })()}
           <div className="flex gap-2">
-            <button onClick={submit} disabled={busy || !form.type} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send request'}</button>
+            <button onClick={submit} disabled={busy || !form.type} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send request'}</button>
             <button onClick={() => setForm(null)} className="px-4 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">Cancel</button>
           </div>
         </div>

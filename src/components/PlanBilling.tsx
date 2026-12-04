@@ -144,7 +144,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
             <div className="flex gap-2">
               <button onClick={() => setViewing(open)} className="px-3 py-2 rounded-lg bg-surface-muted text-fg cursor-pointer">View invoice</button>
               {canManage && (
-                <button onClick={() => pay(open)} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1">
+                <button onClick={() => pay(open)} disabled={busy !== null} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1">
                   {busy === open.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : `Pay ${formatINR(open.total)}`}
                 </button>
               )}
@@ -202,7 +202,7 @@ export const PlanBilling: React.FC<{ societyId: string; canManage: boolean; onPl
               {canManage && (
                 <button onClick={() => choose(p.tier_code)} disabled={busy !== null || paidInTrial || current}
                   title={paidInTrial && !current ? `You can change plan once your paid period starts on ${d(plan?.period_start)}` : undefined}
-                  className="py-2 rounded-lg font-semibold cursor-pointer disabled:opacity-50 bg-brand hover:bg-brand-hover text-on-brand">
+                  className="py-2 rounded-lg font-semibold cursor-pointer disabled:opacity-50 bg-brand-strong hover:bg-brand-hover text-on-brand">
                   {busy === p.tier_code ? <Loader2 className="w-3.5 h-3.5 animate-spin mx-auto" /> : current ? 'Current plan' : `Choose ${p.name}`}
                 </button>
               )}
@@ -250,7 +250,7 @@ export const FeatureGate: React.FC<{ plan: SocietyPlan | null; feature: string; 
         <div className="text-lg font-semibold text-fg">{label} is on {planName}</div>
         <p className="text-fg-muted">{isLapsed(plan) ? "The society's plan has ended." : `You are on the ${plan.plan_name} plan.`} Anything recorded earlier is kept and comes back as soon as you upgrade.</p>
         {onUpgrade
-          ? <button onClick={onUpgrade} className="px-5 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">See plans</button>
+          ? <button onClick={onUpgrade} className="px-5 py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">See plans</button>
           : <p className="text-fg-muted font-semibold">Ask the Secretary to upgrade</p>}
       </div>
     );

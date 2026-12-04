@@ -57,7 +57,7 @@ export const ShiftingSettings: React.FC<{ societyId: string; readOnly?: boolean 
         <label className="text-fg-muted">until<input type="time" value={v.shifting_to} onChange={e => setV({ ...v, shifting_to: e.target.value })} className="w-full mt-1 bg-surface border border-border-strong rounded-lg px-3 py-2 text-fg" /></label>
       </div>
       <p className="text-fg-muted">The refundable deposit is kept in the ledger &ldquo;Deposits received&rdquo; until it is refunded; any amount kept goes to &ldquo;Damage recovery&rdquo;.</p>
-      {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
+      {!readOnly && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold disabled:opacity-50 cursor-pointer">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</button>}
     </fieldset>
   );
 };

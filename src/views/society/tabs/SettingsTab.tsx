@@ -171,7 +171,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ societyId, viewOnly = 
       {!viewOnly && <button
         type="submit"
         disabled={saving}
-        className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+        className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
       >
         {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
         <span>{saving ? 'Saving…' : 'Save Settings'}</span>
@@ -214,7 +214,7 @@ const ReminderSchedule: React.FC<{ societyId: string; viewOnly: boolean }> = ({ 
       <fieldset disabled={viewOnly} className="flex flex-wrap items-center gap-2 text-fg min-w-0">
         Remind <input type="number" min={1} max={60} value={first} onChange={e => setFirst(e.target.value)} className={box} /> days after the due date,
         then every <input type="number" min={1} max={60} value={every} onChange={e => setEvery(e.target.value)} className={box} /> days.
-        {!viewOnly && <button onClick={save} className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">Save</button>}
+        {!viewOnly && <button onClick={save} className="px-3 py-1.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer">Save</button>}
       </fieldset>
       {message && <p className={message.ok ? 'text-success' : 'text-danger'}>{message.text}</p>}
     </section>

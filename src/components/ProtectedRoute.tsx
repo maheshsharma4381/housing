@@ -111,7 +111,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
         {canRedirect ? (
           <button
             onClick={() => navigate(fallbackPath, { replace: true })}
-            className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer"
+            className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer"
           >
             Return to My Workspace
           </button>

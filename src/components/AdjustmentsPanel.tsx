@@ -288,7 +288,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
             <div role="radiogroup" className="flex gap-1 p-1 rounded-xl bg-canvas border border-border">
               {([['journal', 'Journal entry'], ['capitalise', 'Move an expense to assets'], ['bank_move', 'Move to another bank'], ...(lockedFys.length > 0 ? [['prior_period', 'Prior period']] : [])] as [typeof kind, string][]).map(([k, label]) => (
                 <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => pickKind(k)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${kind === k ? 'bg-brand text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{label}</button>
+                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${kind === k ? 'bg-brand-strong text-on-brand' : 'text-fg-muted hover:text-fg'}`}>{label}</button>
               ))}
             </div>
           </div>
@@ -367,7 +367,7 @@ export const AdjustmentsPanel: React.FC<AdjustmentsPanelProps> = ({ societyId, c
             <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason the committee will read (required)" className={inputClass} />
           </div>
           <button type="submit" disabled={busy !== null || reason.trim().length < 5 || (isLines ? (Math.abs(dr - cr) >= 0.005 || dr <= 0 || (kind === 'prior_period' && !corrects)) : kind === 'bank_move' ? !move.entryId || !move.toId : !cap.expenseId)}
-            className="w-full py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2">
+            className="w-full py-2.5 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2">
             {busy === 'propose' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />} Send to committee for approval
           </button>
         </form>

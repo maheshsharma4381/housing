@@ -140,7 +140,7 @@ export const BillTypes: React.FC<{ societyId: string; canManage: boolean }> = ({
           <input autoFocus required value={adding.label} onChange={e => setAdding({ ...adding, label: e.target.value })} placeholder="Name, e.g. Water tanker" className={inputClass} />
           {ledgerSelect(adding.account_code, v => setAdding({ ...adding, account_code: v }), false)}
           {tdsSelect(adding.tds_nature, v => setAdding({ ...adding, tds_nature: v }), false)}
-          <button type="submit" disabled={busy !== null} className="px-3 py-1 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Add</button>
+          <button type="submit" disabled={busy !== null} className="px-3 py-1 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">Add</button>
           <button type="button" onClick={() => setAdding(null)} className="px-2 py-1 text-fg-muted hover:text-fg cursor-pointer">Cancel</button>
         </form>
       )}
@@ -170,7 +170,7 @@ export const BillTypes: React.FC<{ societyId: string; canManage: boolean }> = ({
                       {canManage && (
                         <div className="flex flex-wrap items-center justify-end gap-3">
                           {changed(t) && (
-                            <button onClick={() => save(t)} disabled={busy !== null} className="flex items-center gap-1 px-2 py-1 rounded-lg bg-brand hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
+                            <button onClick={() => save(t)} disabled={busy !== null} className="flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-strong hover:bg-brand-hover text-on-brand font-semibold cursor-pointer disabled:opacity-50">
                               <Save className="w-3 h-3" /> Save
                             </button>
                           )}
