@@ -4,7 +4,7 @@
 
 Last updated: [date of publishing]
 
-This policy explains what personal data Hisho collects, why, who it is shared with, and the choices you have. Hisho is run by [legal name of the owner or company, exactly as on PAN / GST] ("Hisho", "we", "us"), [full postal address], Thane, Maharashtra, India.
+This policy explains what personal data Hisho collects, why, who it is shared with, and the choices you have. Hisho is run by Mahesh Sharma & Associates ("Hisho", "we", "us"), [full postal address], Thane, Maharashtra, India.
 
 Hisho is software for housing societies in India. It is used by managing committees, society managers, accountants and auditors, and by the members and residents of those societies.
 
