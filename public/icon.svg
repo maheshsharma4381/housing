@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Sahvaas mark: a roof over a home, on the brand blue (safe zone kept for maskable crops) -->
-  <rect width="512" height="512" rx="112" fill="#2563EB"/>
-  <path d="M128 266 256 150l128 116M174 238v124h164V238" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Hisho mark (logo D): a lowercase h with a dot on the logo orange. Source for scripts/build-icons.mjs -->
+  <rect width="512" height="512" rx="112" fill="#EA580C"/>
+  <path d="M176 128v252M176 270c0-48 36-82 80-82s80 34 80 82v110" stroke="#FFFFFF" stroke-width="46" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="256" cy="128" r="26" fill="#FED7AA"/>
 </svg>
