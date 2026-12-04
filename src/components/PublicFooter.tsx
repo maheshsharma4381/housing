@@ -61,7 +61,7 @@ export const PublicFooter: React.FC = () => {
 
         <div className="mt-12 pt-6 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-fg-subtle">
           <div>
-            &copy; {new Date().getFullYear()} Hisho Technologies Pvt. Ltd. All rights reserved.
+            &copy; {new Date().getFullYear()} Hisho. All rights reserved.
           </div>
           <div className="flex items-center gap-4">
             <span>Server Location: Mumbai, India</span>
