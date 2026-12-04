@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { vapidJwt, pushHeaders, endpointAudience, deadSubscription } from '../../../../lib/web-push';
+import { vapidJwt, pushHeaders, endpointAudience, deadSubscription, normalizePrivateKey } from '../../../../lib/web-push';
 
 // Sends a payload-free web push to every user with notifications not yet pushed (Phase 3A).
 // Called by pg_cron (pg_net) or any scheduler with `Authorization: Bearer ${CRON_SECRET}`.
@@ -25,7 +25,8 @@ export async function POST(request: NextRequest) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   const targets = (subs ?? []) as { sub_id: string; user_id: string; endpoint: string }[];
 
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.replace(/\\n/g, '\n');
+  const rawKey = process.env.VAPID_PRIVATE_KEY;
+  const privateKey = rawKey ? normalizePrivateKey(rawKey) : undefined;
   const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   if (!privateKey || !publicKey) return NextResponse.json({ skipped: 'no VAPID keys', claimed: targets.length });
   const subject = process.env.VAPID_SUBJECT || 'mailto:support@hisho.in';

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
-import { vapidJwt, pushHeaders, deadSubscription, endpointAudience } from '../../src/lib/web-push.ts';
+import { vapidJwt, pushHeaders, deadSubscription, endpointAudience, normalizePrivateKey } from '../../src/lib/web-push.ts';
 
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -31,4 +31,12 @@ test('403 means the subscription is dead (made with another server key)', () => 
   assert.equal(deadSubscription(410), true);
   assert.equal(deadSubscription(500), false);
   assert.equal(deadSubscription(429), false);
+});
+
+test('a pasted private key without the PEM lines, or with spaces for line breaks, still signs', () => {
+  const body = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, '').replace(/\s+/g, ' ').trim();
+  for (const k of [body, body.replace(/ /g, ''), pem.replace(/\n/g, '\n'), pem]) {
+    const jwt = vapidJwt('https://fcm.googleapis.com', 'mailto:support@hisho.in', normalizePrivateKey(k), 3600, 1_700_000_000_000);
+    assert.equal(jwt.split('.').length, 3);
+  }
 });

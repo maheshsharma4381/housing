@@ -4,6 +4,16 @@ import { sign } from 'node:crypto';
 
 const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 
+/**
+ * The VAPID private key as a PKCS8 PEM, however it was pasted into a hosting dashboard: with real or `\n` line
+ * breaks, with spaces for line breaks, or as the bare base64 body without the BEGIN / END lines.
+ */
+export function normalizePrivateKey(raw: string): string {
+  const body = raw.replace(/\\n/g, '\n').replace(/-----(BEGIN|END) PRIVATE KEY-----/g, '').replace(/\s+/g, '');
+  const lines = body.match(/.{1,64}/g) ?? [];
+  return `-----BEGIN PRIVATE KEY-----\n${lines.join('\n')}\n-----END PRIVATE KEY-----\n`;
+}
+
 /** An ES256 JWT for the push service at `audience` (the endpoint's origin) */
 export function vapidJwt(audience: string, subject: string, privateKeyPem: string, expiresInSec = 12 * 3600, now = Date.now()): string {
   const header = b64url(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
